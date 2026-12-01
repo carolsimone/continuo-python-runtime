@@ -28,6 +28,10 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   allowed and acknowledged lists. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``probe_views``: try each view of ``PROBE_VIEWS`` with a zero-row read and report
   which ones no longer bind. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
+- ``drop_dependents``: after a seed's production table is reloaded on a
+  ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
+  reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
+  ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
   The inputs and the result block of each op are in its own module.
 
 The engine adapter is discovered from the single installed
@@ -49,7 +53,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 )
 from continuo_python_runtime.csv_readers import reader_for
 from continuo_python_runtime.csv_source import check_header, parse_csv_uri
-from continuo_python_runtime.validation import dependents_check, probe_views, s3
+from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views, s3
 
 logger = logging.getLogger("validation_runner")
 
@@ -121,7 +125,12 @@ def load_candidate_spec() -> dict:
 
 _NODE_OPS = ("build_from_sql", "build_from_prod", "build_from_columns", "check_binds")
 _SCHEMA_OPS = ("ensure_schema", "drop_schema")
-_WAREHOUSE_READ_OPS = ("dependents_check", "probe_views")
+# The ops on a seed's dependents: each reads its own inputs and needs no candidate schema.
+_DEPENDENTS_OPS = {
+    "dependents_check": dependents_check.run_dependents_check,
+    "probe_views": probe_views.run_probe_views,
+    "drop_dependents": drop_dependents.run_drop_dependents,
+}
 
 
 def main() -> None:
@@ -135,8 +144,8 @@ def main() -> None:
     Schema ops (``ensure_schema``/``drop_schema``) act on the whole candidate
     schema — the executor schedules them as one-shot engine-image Jobs to own
     the candidate-schema lifecycle without connecting to the warehouse itself —
-    and take no table. The warehouse-read ops (``dependents_check``/``probe_views``)
-    read the warehouse and change nothing; they read their own inputs, need no
+    and take no table. The ops on a seed's dependents (``dependents_check``,
+    ``probe_views``, ``drop_dependents``) read their own inputs, need no
     candidate schema and exit with the code their own module's function
     returns. An unknown op is refused before any input is read.
     """
@@ -144,18 +153,15 @@ def main() -> None:
         level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s"
     )
     op = os.environ.get("VALIDATION_OP", "build_from_sql")
-    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_WAREHOUSE_READ_OPS):
+    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_DEPENDENTS_OPS):
         target_schema = os.environ.get("DBT_TARGET_SCHEMA", "")
         unique_id = _node_id() or (f"schema.{target_schema}" if target_schema else "")
         logger.error("unknown VALIDATION_OP %r", op)
         print(result.result_block("error", f"unknown VALIDATION_OP {op!r}",
                                   unique_id=unique_id), flush=True)
         sys.exit(2)
-    if op in _WAREHOUSE_READ_OPS:
-        if op == "dependents_check":
-            code = dependents_check.run_dependents_check(os.environ)
-        else:
-            code = probe_views.run_probe_views(os.environ)
+    if op in _DEPENDENTS_OPS:
+        code = _DEPENDENTS_OPS[op](os.environ)
         if code:
             sys.exit(code)
         return

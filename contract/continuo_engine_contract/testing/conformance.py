@@ -1,9 +1,11 @@
 """Conformance tests for the engine contract.
 
 One test class per capability, plus :class:`StartupConformance`, which every
-adapter runs. An adapter's integration suite subclasses ``StartupConformance``
-and the classes for exactly the capabilities it declares, and runs them against
-its real engine; a bring-your-own adapter can do the same::
+adapter runs: :class:`IntrospectionConformance`, :class:`AppendConformance`,
+:class:`UpsertConformance`, :class:`DependentsConformance` and
+:class:`DependentsRemovalConformance`. An adapter's integration suite subclasses
+``StartupConformance`` and the classes for exactly the capabilities it declares,
+and runs them against its real engine; a bring-your-own adapter can do the same::
 
     from continuo_engine_contract.testing.conformance import AppendConformance
 
@@ -449,13 +451,13 @@ class UpsertConformance(ConformanceBase):
         )
 
 
-class DependentsConformance(ConformanceBase):
-    """For an adapter that is a ``DependentsIntrospection``.
+class ViewsConformanceBase(ConformanceBase):
+    """Helpers for the classes whose cases build views on a table.
 
-    Views are created through :meth:`create_view`; an engine whose view syntax
-    differs from ANSI overrides it. Tables are made by ``ensure_table`` with an
-    ``id`` column, and every view and schema a case makes is dropped with the
-    ``schema`` fixture or in the case's own ``finally``.
+    Views are created through :meth:`create_view` and :meth:`create_union_view`;
+    an engine whose view syntax differs from ANSI overrides them. Tables are made
+    by ``ensure_table`` with an ``id`` column, and every view and schema a case
+    makes is dropped with the ``schema`` fixture or in the case's own ``finally``.
     """
 
     def create_view(
@@ -466,6 +468,16 @@ class DependentsConformance(ConformanceBase):
             f"CREATE VIEW {quote(view_schema)}.{quote(view)} AS "
             f"SELECT {quote('id')} FROM {quote(table_schema)}.{quote(table)}"
         )
+
+    def create_union_view(
+        self, adapter: Any, view_schema: str, view: str, sources: Sequence[tuple[str, str]]
+    ) -> None:
+        """Create ``view_schema.view`` as the ``UNION ALL`` of the ``id`` column of each ``(schema, name)``."""
+        union = " UNION ALL ".join(
+            f"SELECT {quote('id')} FROM {quote(source_schema)}.{quote(source)}"
+            for source_schema, source in sources
+        )
+        adapter.fetch(f"CREATE VIEW {quote(view_schema)}.{quote(view)} AS {union}")
 
     def expect_dependents(
         self,
@@ -504,6 +516,10 @@ class DependentsConformance(ConformanceBase):
         )
         if actual != wanted:
             raise AssertionError(f"dependents({schema}.{table}) lists {actual}, expected {wanted}")
+
+
+class DependentsConformance(ViewsConformanceBase):
+    """For an adapter that is a ``DependentsIntrospection`` (view hooks: see :class:`ViewsConformanceBase`)."""
 
     def test_dependents_of_a_table_nothing_reads_is_empty(self, adapter, schema):
         table = self.new_table(adapter, schema, COLUMNS)
@@ -547,3 +563,101 @@ class DependentsConformance(ConformanceBase):
                 f"dependents({schema}.{table}) lists {listed}, which read {schema}.{extended}: "
                 f"a table whose name extends {table!r} is not {table!r}"
             )
+
+    def test_dependents_lists_a_view_on_a_view_at_depth_two_and_not_an_unrelated_view(
+        self, adapter, schema
+    ):
+        table = self.new_table(adapter, schema, COLUMNS)
+        other = self.new_table(adapter, schema, COLUMNS)
+        suffix = uuid.uuid4().hex[:8]
+        first, second, unrelated = f"conf_v1_{suffix}", f"conf_v2_{suffix}", f"conf_un_{suffix}"
+        self.create_view(adapter, schema, first, schema, table)
+        self.create_view(adapter, schema, second, schema, first)
+        self.create_view(adapter, schema, unrelated, schema, other)
+        self.expect_dependents(
+            adapter, schema, table, [(schema, first, "view", 1), (schema, second, "view", 2)]
+        )
+
+    def test_dependents_lists_each_view_of_a_diamond_once(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        suffix = uuid.uuid4().hex[:8]
+        left, right, both = f"conf_l_{suffix}", f"conf_r_{suffix}", f"conf_b_{suffix}"
+        self.create_view(adapter, schema, left, schema, table)
+        self.create_view(adapter, schema, right, schema, table)
+        self.create_union_view(adapter, schema, both, [(schema, left), (schema, right)])
+        self.expect_dependents(
+            adapter, schema, table,
+            [(schema, left, "view", 1), (schema, right, "view", 1), (schema, both, "view", 2)],
+        )
+
+
+def _names_of(dependents: Iterable[Any]) -> list[tuple[str, str, int]]:
+    """``(schema, name, depth)`` of each dependent, in lower case, in its order."""
+    return [(found.schema.lower(), found.name.lower(), found.depth) for found in dependents]
+
+
+class DependentsRemovalConformance(ViewsConformanceBase):
+    """For an adapter that is a ``DependentsRemoval`` (view hooks: see :class:`ViewsConformanceBase`).
+
+    Each case asks ``drop_dependents`` to drop views, checks what it reports,
+    and checks through ``dependents`` which views are left.
+    """
+
+    def expect_drop(
+        self,
+        result: Any,
+        dropped: Sequence[tuple[str, str, int]],
+        skipped: Sequence[str] = (),
+    ) -> None:
+        """Fail unless *result* dropped exactly *dropped* in that order, failed nothing, and skipped *skipped*."""
+        actual = _names_of(result.dropped)
+        wanted = [(schema.lower(), name.lower(), depth) for schema, name, depth in dropped]
+        failed = [(f.dependent.schema, f.dependent.name, str(f.error)) for f in result.failed]
+        if actual != wanted or failed or list(result.skipped) != list(skipped):
+            raise AssertionError(
+                f"drop_dependents dropped {actual}, failed {failed}, skipped {list(result.skipped)}; "
+                f"expected dropped {wanted}, failed [], skipped {list(skipped)}"
+            )
+
+    def test_drop_dependents_drops_the_requested_views_deepest_first(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        suffix = uuid.uuid4().hex[:8]
+        first, second = f"conf_v1_{suffix}", f"conf_v2_{suffix}"
+        self.create_view(adapter, schema, first, schema, table)
+        self.create_view(adapter, schema, second, schema, first)
+        result = adapter.drop_dependents(schema, table, [f"{schema}.{first}", f"{schema}.{second}"])
+        self.expect_drop(result, [(schema, second, 2), (schema, first, 1)])
+        self.expect_dependents(adapter, schema, table, [])
+
+    def test_drop_dependents_skips_a_view_that_does_not_read_the_table_and_leaves_it(
+        self, adapter, schema
+    ):
+        table = self.new_table(adapter, schema, COLUMNS)
+        other = self.new_table(adapter, schema, COLUMNS)
+        suffix = uuid.uuid4().hex[:8]
+        on_table, unrelated = f"conf_v_{suffix}", f"conf_un_{suffix}"
+        self.create_view(adapter, schema, on_table, schema, table)
+        self.create_view(adapter, schema, unrelated, schema, other)
+        result = adapter.drop_dependents(
+            schema, table, [f"{schema}.{unrelated}", f"{schema}.{on_table}"]
+        )
+        self.expect_drop(result, [(schema, on_table, 1)], skipped=[f"{schema}.{unrelated}"])
+        self.expect_dependents(adapter, schema, other, [(schema, unrelated, "view", 1)])
+
+    def test_drop_dependents_leaves_a_view_nobody_asked_for(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        suffix = uuid.uuid4().hex[:8]
+        asked, kept = f"conf_a_{suffix}", f"conf_k_{suffix}"
+        self.create_view(adapter, schema, asked, schema, table)
+        self.create_view(adapter, schema, kept, schema, table)
+        result = adapter.drop_dependents(schema, table, [f"{schema}.{asked}"])
+        self.expect_drop(result, [(schema, asked, 1)])
+        self.expect_dependents(adapter, schema, table, [(schema, kept, "view", 1)])
+
+    def test_drop_dependents_matches_an_entry_in_another_letter_case(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        view = f"conf_v_{uuid.uuid4().hex[:8]}"
+        self.create_view(adapter, schema, view, schema, table)
+        result = adapter.drop_dependents(schema, table, [f"{schema}.{view}".upper()])
+        self.expect_drop(result, [(schema, view, 1)])
+        self.expect_dependents(adapter, schema, table, [])

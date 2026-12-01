@@ -29,6 +29,8 @@ if TYPE_CHECKING:  # pragma: no cover
 class FakeLakeGateway(LakeGateway):
     """Records every call as ``(method_name, *args)``; can raise on demand."""
 
+    catalog_name = "lake"
+
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.existing: set[tuple[str, str]] = set()
@@ -36,6 +38,7 @@ class FakeLakeGateway(LakeGateway):
         self.fail_on: dict[str, Exception] = {}
         self.fetch_result = None
         self.live_columns: list = []
+        self.lake_views: list = []
 
     def names(self) -> list[str]:
         return [call[0] for call in self.calls]
@@ -102,6 +105,13 @@ class FakeLakeGateway(LakeGateway):
 
     def merge_arrow(self, table, data, key):
         self._do("merge_arrow", table, data, tuple(key))
+
+    def views(self):
+        self._do("views")
+        return list(self.lake_views)
+
+    def drop_view(self, view):
+        self._do("drop_view", view)
 
     def close(self):
         self._do("close")

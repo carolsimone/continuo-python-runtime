@@ -16,6 +16,7 @@ from continuo_engine_contract.testing.conformance import (
     AppendConformance,
     ConformanceBase,
     DependentsConformance,
+    DependentsRemovalConformance,
     IntrospectionConformance,
     StartupConformance,
     UpsertConformance,
@@ -108,3 +109,7 @@ class TestTrinoDependents(DependentsConformance):
             f'CREATE VIEW "iceberg"."{view_schema}"."{view}" AS '
             f'SELECT "id" FROM "iceberg"."{table_schema}"."{table}"'
         )
+
+
+class TestTrinoDependentsRemoval(DependentsRemovalConformance):
+    pass

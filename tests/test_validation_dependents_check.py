@@ -72,12 +72,28 @@ def test_report_never_fails_and_says_what_a_check_would():
     assert block["message"].startswith("unowned_dependents: ")
 
 
-def test_late_binding_check_lists_external_views_and_passes():
+def test_late_binding_check_stops_on_an_object_outside_the_allowed_set():
     code, block = _seed(LATE, adapter_class("late_binding", listing=BI_VIEW))
-    assert code == 0 and block["status"] == "success"
-    assert "reason" not in block and block["completeness"] == "best_effort" and block["checked"] is True
-    assert block["message"] == "1 external view(s) may go stale; recreate them after the reload: bi.fx_rates_report"
+    assert code == 1 and block["status"] == "error"
+    assert block["reason"] == "unowned_dependents"
+    assert block["completeness"] == "best_effort" and block["checked"] is True
+    assert block["message"] == (
+        "unowned_dependents: the reload may break objects continuo does not own: "
+        "bi.fx_rates_report (view, owner bi)"
+    )
     assert [d["allowed"] for d in block["dependents"]] == [False]
+
+
+def test_late_binding_check_passes_once_the_operator_acknowledges_the_object():
+    env = with_env(LATE, DEPENDENTS_CHECK_ACKNOWLEDGED='["bi.fx_rates_report"]')
+    code, block = _seed(env, adapter_class("late_binding", listing=BI_VIEW))
+    assert code == 0 and block["status"] == "success" and "reason" not in block
+
+
+def test_an_object_without_an_owner_is_named_without_one():
+    listing = Dependents((Dependent("bi", "fx_rates_report", "view", "", 2),), "best_effort")
+    _, block = _seed(LATE, adapter_class("late_binding", listing=listing))
+    assert block["message"].endswith(": bi.fx_rates_report (view)")
 
 
 @pytest.mark.parametrize("mode,code", [("check", 1), ("report", 0)])
@@ -113,7 +129,7 @@ def test_an_unreachable_warehouse_is_warehouse_unreachable(mode, code):
 
 @pytest.mark.parametrize("env,adapter_family,code,reason", [
     (CHECK, "cascade", 1, "unowned_dependents"),
-    (LATE, "late_binding", 0, None),
+    (LATE, "late_binding", 1, "unowned_dependents"),
 ])
 def test_an_adapter_that_cannot_list_dependents(env, adapter_family, code, reason):
     cls = adapter_class(adapter_family, capability=False)
@@ -123,7 +139,7 @@ def test_an_adapter_that_cannot_list_dependents(env, adapter_family, code, reaso
     assert cls.state.from_env_calls == 0
 
 
-@pytest.mark.parametrize("env,adapter_family,code", [(CHECK, "cascade", 1), (LATE, "late_binding", 0)])
+@pytest.mark.parametrize("env,adapter_family,code", [(CHECK, "cascade", 1), (LATE, "late_binding", 1)])
 def test_a_listing_failure(env, adapter_family, code):
     cls = adapter_class(adapter_family, listing_error=RuntimeError("permission denied"))
     got, block = _seed(env, cls)
@@ -260,7 +276,7 @@ _ROWS = {
         (1, "error", "unowned_dependents", False, "none"), (0, "success", "unowned_dependents", False, "none")),
     "no capability, late_binding": (
         ("late_binding", {"capability": False}), LATE,
-        (0, "success", "", False, "none"), (0, "success", "", False, "none")),
+        (1, "error", "unowned_dependents", False, "none"), (0, "success", "unowned_dependents", False, "none")),
     "unreachable, schema_bound": (
         ("cascade", {"connect_error": OSError("down")}), CHECK,
         (1, "error", "warehouse_unreachable", False, "none"), (0, "success", "warehouse_unreachable", False, "none")),
@@ -272,7 +288,7 @@ _ROWS = {
         (1, "error", "", False, "none"), (0, "success", "", False, "none")),
     "listing fails, late_binding": (
         ("late_binding", {"listing_error": OSError("denied")}), LATE,
-        (0, "success", "", False, "none"), (0, "success", "", False, "none")),
+        (1, "error", "", False, "none"), (0, "success", "", False, "none")),
     "listed, schema_bound, not allowed": (
         ("cascade", {"listing": SEED_DEPENDENTS}), CHECK,
         (1, "error", "unowned_dependents", True, "exact"), (0, "success", "unowned_dependents", True, "exact")),
@@ -282,8 +298,12 @@ _ROWS = {
     "listed, schema_bound, nothing": (
         ("cascade", {"listing": Dependents((), "exact")}), CHECK,
         (0, "success", "", True, "exact"), (0, "success", "", True, "exact")),
-    "listed, late_binding, external views": (
+    "listed, late_binding, not allowed": (
         ("late_binding", {"listing": BI_VIEW}), LATE,
+        (1, "error", "unowned_dependents", True, "best_effort"),
+        (0, "success", "unowned_dependents", True, "best_effort")),
+    "listed, late_binding, all allowed": (
+        ("late_binding", {"listing": BI_VIEW}), with_env(LATE, DEPENDENTS_CHECK_ALLOWED='["bi.fx_rates_report"]'),
         (0, "success", "", True, "best_effort"), (0, "success", "", True, "best_effort")),
     "listed, late_binding, nothing": (
         ("late_binding", {"listing": Dependents((), "best_effort")}), LATE,
@@ -304,8 +324,8 @@ def test_every_row_of_the_decision_table(row, mode):
 
 
 def test_the_decision_function_is_pure():
-    verdict = dependents_check.decide("check", "schema_bound", dependents_check.Situation.LISTED, detail="x", completeness="exact", has_unowned=True)
-    assert verdict == dependents_check.decide("check", "schema_bound", dependents_check.Situation.LISTED, detail="x", completeness="exact", has_unowned=True)
+    verdict = dependents_check.decide("check", dependents_check.Situation.LISTED, detail="x", completeness="exact", has_unowned=True)
+    assert verdict == dependents_check.decide("check", dependents_check.Situation.LISTED, detail="x", completeness="exact", has_unowned=True)
     assert (verdict.exit_code, verdict.status, verdict.reason, verdict.checked, verdict.completeness) == (
         1, "error", "unowned_dependents", True, "exact")
     assert verdict.message == "unowned_dependents: x"

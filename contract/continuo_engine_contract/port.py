@@ -15,6 +15,8 @@ adapter that declares none still runs every ``replace`` node, and one that
 declares a capability must implement all of it to be instantiated.
 ``DependentsIntrospection`` is a further opt-in capability: it lists the objects
 a drop of a table would destroy or leave reading a missing table.
+``DependentsRemoval`` extends it for a ``late_binding`` engine: it drops the
+listed objects an operator acknowledged, which such an engine's drop leaves.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
 the objects that read it. It decides the seed reload rules continuo applies: a
@@ -327,6 +329,84 @@ class DependentsIntrospection(ABC):
         Only objects that read exactly this table are listed, never one that
         reads a table whose name merely starts with it. A missing table or
         schema gives no objects and never raises.
+        """
+
+
+@dataclass(frozen=True)
+class FailedDrop:
+    """A dependent whose drop raised *error*."""
+
+    dependent: Dependent
+    error: Exception
+
+
+@dataclass(frozen=True)
+class DroppedDependents:
+    """What :meth:`DependentsRemoval.drop_dependents` did with the objects it was asked to drop.
+
+    *dropped* holds the objects it dropped, in the order dropped (deepest
+    first); *failed* the ones whose drop raised, in the order tried; *skipped*
+    each requested entry the listing did not tie to the table, as it was given.
+    """
+
+    dropped: tuple[Dependent, ...]
+    failed: tuple[FailedDrop, ...]
+    skipped: tuple[str, ...]
+
+
+class DependentsRemoval(DependentsIntrospection):
+    """Drops the objects that read a table, on an engine whose drop of the table leaves them.
+
+    Declare it by inheritance on a ``late_binding`` adapter, e.g. ``class
+    MyAdapter(WarehouseAdapter, DependentsRemoval)``: a ``cascade`` engine's
+    ``DROP ... CASCADE`` already removes them. :meth:`drop_dependents` is a
+    template method: the rule that only an object the listing ties to the table
+    is ever dropped is applied here, once for every engine, and each drop then
+    goes to the engine's :meth:`_drop_dependent`.
+    """
+
+    def drop_dependents(
+        self, schema: str, table: str, objects: Sequence[str]
+    ) -> DroppedDependents:
+        """Drop each of *objects* that ``dependents(schema, table)`` lists, deepest first.
+
+        *objects* are ``"<schema>.<name>"`` entries. An entry matches a listed
+        object when, trimmed and in lower case, it equals the object's
+        ``<schema>.<name>`` in lower case; an entry given twice counts once.
+        The listing is read once, before the first drop, so dropping a view does
+        not hide the views on it. An entry the listing does not hold is skipped
+        and never dropped. Every matched object is tried: a drop that raises is
+        recorded in ``failed`` and the next one is tried. A listing that raises
+        propagates and nothing is dropped. Given no entries, nothing is listed.
+        """
+        wanted: dict[str, str] = {}
+        for entry in objects:
+            wanted.setdefault(entry.strip().lower(), entry)
+        if not wanted:
+            return DroppedDependents((), (), ())
+        matched: dict[str, Dependent] = {}
+        for found in self.dependents(schema, table).objects:
+            key = f"{found.schema}.{found.name}".lower()
+            if key in wanted:
+                matched.setdefault(key, found)
+        dropped: list[Dependent] = []
+        failed: list[FailedDrop] = []
+        for dependent in sorted(matched.values(), key=lambda found: -found.depth):
+            try:
+                self._drop_dependent(dependent)
+            except Exception as exc:
+                failed.append(FailedDrop(dependent, exc))
+            else:
+                dropped.append(dependent)
+        skipped = tuple(entry for key, entry in wanted.items() if key not in matched)
+        return DroppedDependents(tuple(dropped), tuple(failed), skipped)
+
+    @abstractmethod
+    def _drop_dependent(self, dependent: Dependent) -> None:
+        """Drop the one object *dependent*, as ``dependents`` listed it.
+
+        Engine-specific. Raises when the object cannot be dropped, including an
+        object of a kind this engine does not drop. Drops nothing else.
         """
 
 

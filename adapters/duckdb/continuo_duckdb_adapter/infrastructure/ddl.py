@@ -157,6 +157,13 @@ class DdlRenderer:
         "AND lower(table_name) = lower(?) ORDER BY column_index"
     )
 
+    # Every view of the catalog; the internal ones DuckDB defines are left out.
+    VIEWS_QUERY = (
+        "SELECT schema_name, view_name, sql FROM duckdb_views() "
+        "WHERE NOT internal AND lower(database_name) = lower(?) "
+        "ORDER BY schema_name, view_name"
+    )
+
     def __init__(self, catalog: str) -> None:
         self._catalog = catalog
 
@@ -178,6 +185,9 @@ class DdlRenderer:
 
     def drop_table_if_exists(self, table: QualifiedTable) -> str:
         return f"DROP TABLE IF EXISTS {self.table_ref(table)}"
+
+    def drop_view(self, view: QualifiedTable) -> str:
+        return f"DROP VIEW {self.table_ref(view)}"
 
     def create_table(
         self,

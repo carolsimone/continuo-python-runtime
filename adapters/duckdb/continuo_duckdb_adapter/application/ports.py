@@ -7,6 +7,7 @@ from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
 from continuo_engine_contract.port import LiveColumn  # type: ignore[import-untyped]
+from continuo_engine_contract.views import ViewDefinition  # type: ignore[import-untyped]
 
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition
 from continuo_duckdb_adapter.domain.identifiers import Identifier, QualifiedTable
@@ -22,6 +23,11 @@ class LakeConflictError(Exception):
 
 class LakeGateway(ABC):
     """Everything the warehouse use cases ask of one DuckLake connection."""
+
+    @property
+    @abstractmethod
+    def catalog_name(self) -> str:
+        """The name the lake is attached under; every table and view lives in it."""
 
     @abstractmethod
     def transaction(self) -> AbstractContextManager[None]:
@@ -84,6 +90,14 @@ class LakeGateway(ABC):
         self, table: QualifiedTable, data: "pyarrow.Table", key: Sequence[str]
     ) -> None:
         """Insert *data*'s rows with a new *key*, overwrite rows whose key exists."""
+
+    @abstractmethod
+    def views(self) -> "list[ViewDefinition]":
+        """Every view of the lake's catalog with its SQL, in schema and name order."""
+
+    @abstractmethod
+    def drop_view(self, view: QualifiedTable) -> None:
+        """Drop the view *view*; raise if it does not exist."""
 
     @abstractmethod
     def close(self) -> None: ...

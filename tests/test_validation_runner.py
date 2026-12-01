@@ -361,6 +361,21 @@ def test_main_runs_the_dependents_check_and_names_its_inputs(monkeypatch, capsys
     assert block["message"] == "DEPENDENTS_CHECK_MODE must be one of check, report, got 'drop'"
 
 
+def test_main_runs_drop_dependents_without_a_candidate_schema(monkeypatch, capsys):
+    """VALIDATION_OP=drop_dependents reads DROP_DEPENDENTS_OBJECTS, not DBT_TARGET_SCHEMA."""
+    monkeypatch.setenv("VALIDATION_OP", "drop_dependents")
+    monkeypatch.delenv("DBT_TARGET_SCHEMA", raising=False)
+    monkeypatch.setenv("PROD_SCHEMA", "analytics")
+    monkeypatch.setenv("TABLE_NAME", "seed_fx_rates_eur")
+    monkeypatch.setenv("DROP_DEPENDENTS_OBJECTS", '["fx_report"]')
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["op"] == "drop_dependents"
+    assert block["message"] == "DROP_DEPENDENTS_OBJECTS entry 'fx_report' is not <schema>.<name>"
+
+
 @pytest.mark.parametrize("op", ["seed_preflight", "clone_from_prod"])
 def test_main_refuses_an_old_op_name_as_unknown_before_reading_any_input(monkeypatch, capsys, op):
     """The ops' old names are unknown ops, refused before the inputs of any op are read."""

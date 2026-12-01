@@ -1,4 +1,4 @@
-"""``dependents_check`` and ``probe_views`` against Trino + Iceberg (tests/smoke/trino-stack).
+"""``dependents_check``, ``drop_dependents`` and ``probe_views`` against Trino + Iceberg (tests/smoke/trino-stack).
 
 Run the stack first:
     docker compose -f tests/smoke/trino-stack/docker-compose.yml up -d --wait
@@ -16,7 +16,7 @@ from collections.abc import Iterator
 import pytest
 
 from continuo_engine_contract import result
-from continuo_python_runtime.validation import dependents_check, probe_views
+from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views
 from continuo_trino_adapter.adapter import TrinoAdapter
 
 pytestmark = pytest.mark.integration
@@ -52,7 +52,11 @@ def warehouse(trino_env) -> Iterator[tuple[TrinoAdapter, str, str]]:
 
 def _run(op, **env):
     out = io.StringIO()
-    run = dependents_check.run_dependents_check if op == "dependents_check" else probe_views.run_probe_views
+    run = {
+        "dependents_check": dependents_check.run_dependents_check,
+        "drop_dependents": drop_dependents.run_drop_dependents,
+        "probe_views": probe_views.run_probe_views,
+    }[op]
     with contextlib.redirect_stdout(out):
         code = run({**os.environ, **env}, discover=lambda: ("trino", TrinoAdapter))
     lines = out.getvalue().splitlines()
@@ -66,20 +70,47 @@ def _view(adapter, schema, name, source_schema, source):
     )
 
 
-def test_check_lists_an_external_view_and_passes(warehouse):
+def test_check_stops_on_an_external_view_on_a_continuo_view_until_it_is_acknowledged(warehouse):
     adapter, s, other = warehouse
     adapter._execute(f'CREATE TABLE "iceberg"."{s}"."seed" (id integer)')
     _view(adapter, s, "cv", s, "seed")
-    _view(adapter, other, "ext", s, "seed")
-    code, block = _run(
-        "dependents_check", DEPENDENTS_CHECK_MODE="check", DEPENDENTS_CHECK_ENGINE_FAMILY="late_binding",
+    _view(adapter, other, "ext", s, "cv")
+    seed = dict(
+        DEPENDENTS_CHECK_MODE="check", DEPENDENTS_CHECK_ENGINE_FAMILY="late_binding",
         PROD_SCHEMA=s, TABLE_NAME="seed", DEPENDENTS_CHECK_ALLOWED=json.dumps([f"{s}.cv"]),
     )
-    assert code == 0 and block["status"] == "success" and "reason" not in block
+    code, block = _run("dependents_check", **seed)
+    assert code == 1 and block["status"] == "error" and block["reason"] == "unowned_dependents"
     assert block["completeness"] == "best_effort" and block["checked"] is True
     assert block["drop_semantics"] == "late_binding"
-    assert {(d["schema"], d["name"], d["allowed"]) for d in block["dependents"]} == {(s, "cv", True), (other, "ext", False)}
-    assert f"{other}.ext" in block["message"] and "may go stale" in block["message"]
+    assert {(d["schema"], d["name"], d["depth"], d["allowed"]) for d in block["dependents"]} == {
+        (s, "cv", 1, True), (other, "ext", 2, False),
+    }
+    assert f"{other}.ext (view)" in block["message"]
+
+    code, block = _run("dependents_check", **seed, DEPENDENTS_CHECK_ACKNOWLEDGED=json.dumps([f"{other}.ext"]))
+    assert code == 0 and block["status"] == "success" and "reason" not in block
+
+
+def test_drop_dependents_drops_the_acknowledged_views_deepest_first_and_skips_the_rest(warehouse):
+    adapter, s, other = warehouse
+    adapter._execute(f'CREATE TABLE "iceberg"."{s}"."seed" (id integer)')
+    adapter._execute(f'CREATE TABLE "iceberg"."{s}"."t2" (id integer)')
+    _view(adapter, s, "cv", s, "seed")
+    _view(adapter, other, "ext", s, "cv")
+    _view(adapter, other, "unrelated", s, "t2")
+    code, block = _run(
+        "drop_dependents", PROD_SCHEMA=s, TABLE_NAME="seed",
+        DROP_DEPENDENTS_OBJECTS=json.dumps([f"{other}.unrelated", f"{s}.cv", f"{other}.ext"]),
+    )
+    assert code == 0 and block["status"] == "success" and block["drop_semantics"] == "late_binding"
+    assert [(d["schema"], d["name"], d["depth"]) for d in block["dropped"]] == [(other, "ext", 2), (s, "cv", 1)]
+    assert block["skipped"] == [f"{other}.unrelated"] and block["failed"] == []
+    views = adapter._execute(
+        f"SELECT table_schema, table_name FROM \"iceberg\".information_schema.views "
+        f"WHERE table_schema IN ('{s}', '{other}')"
+    )
+    assert [tuple(row) for row in views] == [(other, "unrelated")]
 
 
 def test_a_schema_bound_release_on_trino_is_engine_mismatch(warehouse):

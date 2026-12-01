@@ -118,23 +118,25 @@ def _seed_env(s: str, family: str, **extra: str) -> dict[str, str]:
     }
 
 
-def test_dependents_check_on_a_late_binding_release_lists_an_external_view_and_passes(lake):
+def test_dependents_check_on_a_late_binding_release_stops_on_an_external_view_through_a_view(lake):
     adapter, s = lake
     other = f"{s}o"
     try:
         adapter.ensure_schema(other)
         adapter._execute(f'CREATE TABLE "iceberg"."{s}"."seed" (id integer)')
         _view(adapter, s, "cv", s, "seed")
-        _view(adapter, other, "ext", s, "seed")
+        _view(adapter, other, "ext", s, "cv")
         proc = _entrypoint("validation-op", _seed_env(s, "late_binding"))
         block = _block(proc)
     finally:
         adapter.drop_schema(other)
-    assert proc.returncode == 0
-    assert (block["status"], block["op"], block["failures"]) == ("success", "dependents_check", 0)
-    assert "reason" not in block and block["checked"] is True and block["completeness"] == "best_effort"
-    assert {(d["schema"], d["name"], d["allowed"]) for d in block["dependents"]} == {(s, "cv", True), (other, "ext", False)}
-    assert "may go stale" in block["message"] and f"{other}.ext" in block["message"]
+    assert proc.returncode == 1
+    assert (block["status"], block["op"], block["reason"]) == ("error", "dependents_check", "unowned_dependents")
+    assert block["checked"] is True and block["completeness"] == "best_effort"
+    assert {(d["schema"], d["name"], d["depth"], d["allowed"]) for d in block["dependents"]} == {
+        (s, "cv", 1, True), (other, "ext", 2, False),
+    }
+    assert f"{other}.ext (view)" in block["message"]
 
 
 def test_dependents_check_stops_a_schema_bound_release_on_trino(lake):
@@ -165,6 +167,7 @@ def test_probe_views_reports_a_view_that_no_longer_binds_and_exits_0(lake):
 @pytest.mark.parametrize("env,op", [
     ({"VALIDATION_OP": "dependents_check", "DEPENDENTS_CHECK_MODE": "drop"}, "dependents_check"),
     ({"VALIDATION_OP": "probe_views", "PROBE_VIEWS": '"bi.x"'}, "probe_views"),
+    ({"VALIDATION_OP": "drop_dependents", "DROP_DEPENDENTS_OBJECTS": '"bi.x"'}, "drop_dependents"),
 ])
 def test_a_bad_input_exits_2_and_the_process_does_not_ask_for_a_candidate_schema(env, op):
     proc = _entrypoint("validation-op", env)

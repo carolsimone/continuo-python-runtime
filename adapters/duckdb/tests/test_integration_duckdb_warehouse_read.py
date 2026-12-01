@@ -1,10 +1,10 @@
-"""``dependents_check`` and ``probe_views`` against a real DuckLake (tests/smoke/duckdb-stack).
+"""``dependents_check``, ``drop_dependents`` and ``probe_views`` against a real DuckLake (tests/smoke/duckdb-stack).
 
 The ``lake_env`` and ``adapter_factory`` fixtures come from this directory's
-conftest.py. DuckDB declares ``drop_semantics = "late_binding"`` and cannot list
-the objects that read a table, so ``dependents_check`` never connects to this
-engine; the tests that expect that run once against the live lake and once with
-the catalog behind a refusing port, where a connection attempt would show as
+conftest.py. DuckDB declares ``drop_semantics = "late_binding"``, lists the views
+that read a table (``best_effort``) and drops them. A test that expects an op to
+stop before it connects runs once against the live lake and once with the
+catalog behind a refusing port, where a connection attempt would show as
 ``warehouse_unreachable``.
 Run the stack first:
     docker compose -f tests/smoke/duckdb-stack/docker-compose.yml up -d --wait
@@ -22,7 +22,7 @@ import pytest
 from continuo_engine_contract import result
 from continuo_duckdb_adapter.adapter import DuckDBAdapter
 from continuo_duckdb_adapter.infrastructure import session as session_module
-from continuo_python_runtime.validation import dependents_check, probe_views
+from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views
 
 pytestmark = pytest.mark.integration
 
@@ -70,9 +70,16 @@ def catalog(request, lake_env, monkeypatch) -> str:
     return request.param
 
 
+_OPS = {
+    "dependents_check": dependents_check.run_dependents_check,
+    "drop_dependents": drop_dependents.run_drop_dependents,
+    "probe_views": probe_views.run_probe_views,
+}
+
+
 def _run(op: str, **env: str) -> tuple[int, dict]:
     out = io.StringIO()
-    run = dependents_check.run_dependents_check if op == "dependents_check" else probe_views.run_probe_views
+    run = _OPS[op]
     with contextlib.redirect_stdout(out):
         code = run({**os.environ, **env}, discover=lambda: ("duckdb", DuckDBAdapter))
     lines = out.getvalue().splitlines()
@@ -92,18 +99,74 @@ def _assert_nothing_was_listed(block: dict) -> None:
     assert block["drop_semantics"] == "late_binding"
 
 
-def test_check_on_a_late_binding_lake_without_the_capability_passes(catalog):
-    code, block = _seed("late_binding", "check")
-    assert code == 0 and block["status"] == "success" and block["failures"] == 0
-    assert "reason" not in block and block["mode"] == "check" and block["engine_family"] == "late_binding"
+def _views_in(adapter: DuckDBAdapter, schema: str) -> list[str]:
+    rows = adapter.fetch(
+        f"SELECT view_name FROM duckdb_views() WHERE NOT internal AND schema_name = '{schema}' ORDER BY 1"
+    )
+    return [str(name) for name in rows.column(0).to_pylist()]
+
+
+def test_check_stops_on_a_view_that_reads_the_seed_through_another_view(lake):
+    adapter, s = lake
+    for statement in (
+        f'CREATE TABLE "{s}"."seed" (id integer)',
+        f'CREATE VIEW "{s}"."cv" AS SELECT id FROM "{s}"."seed"',
+        f'CREATE VIEW "{s}"."ext" AS SELECT id FROM "{s}"."cv"',
+    ):
+        adapter.fetch(statement)
+    code, block = _run(
+        "dependents_check", DEPENDENTS_CHECK_MODE="check", DEPENDENTS_CHECK_ENGINE_FAMILY="late_binding",
+        PROD_SCHEMA=s, TABLE_NAME="seed", DEPENDENTS_CHECK_ALLOWED=json.dumps([f"{s}.cv"]),
+    )
+    assert code == 1 and block["status"] == "error" and block["reason"] == "unowned_dependents"
+    assert block["checked"] is True and block["completeness"] == "best_effort"
+    assert [(d["name"], d["depth"], d["allowed"]) for d in block["dependents"]] == [
+        ("cv", 1, True), ("ext", 2, False),
+    ]
+    assert f"{s}.ext (view)" in block["message"]
+
+    code, block = _run(
+        "dependents_check", DEPENDENTS_CHECK_MODE="check", DEPENDENTS_CHECK_ENGINE_FAMILY="late_binding",
+        PROD_SCHEMA=s, TABLE_NAME="seed", DEPENDENTS_CHECK_ALLOWED=json.dumps([f"{s}.cv"]),
+        DEPENDENTS_CHECK_ACKNOWLEDGED=json.dumps([f"{s}.ext"]),
+    )
+    assert code == 0 and block["status"] == "success" and "reason" not in block
+
+
+def test_a_seed_nothing_reads_passes_a_check(lake):
+    _, s = lake
+    code, block = _seed("late_binding", "check", schema=s)
+    assert code == 0 and block["status"] == "success" and "reason" not in block
+    assert block["checked"] is True and block["completeness"] == "best_effort" and block["dependents"] == []
+
+
+@pytest.mark.parametrize("mode,code,status", [("check", 1, "error"), ("report", 0, "success")])
+def test_an_unreachable_lake_stops_a_check_and_a_report_says_so(refusing_catalog, mode, code, status):
+    got, block = _seed("late_binding", mode)
+    assert got == code and block["status"] == status
+    assert block["reason"] == "warehouse_unreachable"
     _assert_nothing_was_listed(block)
 
 
-def test_report_says_the_same(catalog):
-    code, block = _seed("late_binding", "report")
-    assert code == 0 and block["status"] == "success" and block["failures"] == 0
-    assert "reason" not in block and block["mode"] == "report"
-    _assert_nothing_was_listed(block)
+def test_drop_dependents_drops_the_acknowledged_views_deepest_first_and_skips_the_rest(lake):
+    adapter, s = lake
+    for statement in (
+        f'CREATE TABLE "{s}"."seed" (id integer)',
+        f'CREATE VIEW "{s}"."v1" AS SELECT id FROM "{s}"."seed"',
+        f'CREATE VIEW "{s}"."v2" AS SELECT id FROM "{s}"."v1"',
+        f'CREATE TABLE "{s}"."other" (id integer)',
+        f'CREATE VIEW "{s}"."unrelated" AS SELECT id FROM "{s}"."other"',
+        f'CREATE VIEW "{s}"."kept" AS SELECT id FROM "{s}"."seed"',
+    ):
+        adapter.fetch(statement)
+    code, block = _run(
+        "drop_dependents", PROD_SCHEMA=s, TABLE_NAME="seed",
+        DROP_DEPENDENTS_OBJECTS=json.dumps([f"{s}.v1", f"{s}.unrelated", f"{s}.v2"]),
+    )
+    assert code == 0 and block["status"] == "success" and block["drop_semantics"] == "late_binding"
+    assert [(d["name"], d["depth"]) for d in block["dropped"]] == [("v2", 2), ("v1", 1)]
+    assert block["skipped"] == [f"{s}.unrelated"] and block["failed"] == []
+    assert _views_in(adapter, s) == ["kept", "unrelated"]
 
 
 @pytest.mark.parametrize("mode,code,status", [("check", 1, "error"), ("report", 0, "success")])

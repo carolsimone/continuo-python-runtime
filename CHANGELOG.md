@@ -5,6 +5,40 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-01
+
+**TL;DR**
+
+- On trino and duckdb the runtime lists every view that reads a seed, through
+  other views too, at its depth, and a new validation op, `drop_dependents`,
+  drops the objects an operator acknowledged once a reload is done. A seed
+  reload can now follow the same rules on every engine.
+- `dependents_check` in `check` mode stops a reload on trino and duckdb the way
+  it does on postgres.
+- Projects need no change: node runs, `pack` and the hashes are the same as in
+  0.15.0, and no node changes its `content_hash`.
+
+**Upgrade**
+
+1. A continuo install that runs `dependents_check` in `check` mode on trino or
+   duckdb now gets exit 1, `reason` `unowned_dependents`, for a view that reads
+   the seed and is in neither the allowed nor the acknowledged list. In
+   `report` mode the block carries the same `reason` and exits 0.
+2. To remove the acknowledged objects after a reload on trino or duckdb, run
+   `VALIDATION_OP=drop_dependents` from this release's engine image with
+   `PROD_SCHEMA`, `TABLE_NAME` and `DROP_DEPENDENTS_OBJECTS`. On postgres it
+   drops nothing.
+3. Adapter authors:
+   - `DependentsConformance` now expects a view on a view at depth 2.
+   - An adapter that overrides the `create_view` hook must override the new
+     `create_union_view` too.
+   - A `late_binding` adapter can declare `DependentsRemoval` (implement
+     `_drop_dependent`) and run `DependentsRemovalConformance`;
+     `continuo_engine_contract.views.dependent_views` lists a catalog's views
+     through views.
+
+Versions: runtime 0.16.0 (pins continuo-contracts 0.5.0), engine contract 0.12.0, postgres adapter 0.5.1, trino adapter 0.7.0, duckdb adapter 0.5.0.
+
 ### Added
 
 - A validation op, `drop_dependents` (`VALIDATION_OP=drop_dependents`), removes
@@ -52,6 +86,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and named the objects as views that "may go stale". `report` mode gives the
   same `reason` and still exits 0. A stop's message names an object without
   an owner as `<schema>.<name> (<kind>)`.
+- The postgres adapter 0.5.1 changes only its engine contract pin, to 0.12.0.
+- The template's Dockerfile and the README's engine examples build on the
+  `v0.16.0` engine images.
 - Adapter authors: an adapter whose `dependents` lists only the objects that
   read the table directly now fails `DependentsConformance`. The dependents
   classes build views through two hooks, `create_view` and the new

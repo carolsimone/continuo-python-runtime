@@ -41,6 +41,10 @@ logger = logging.getLogger("continuo_duckdb_adapter")
 _CONFLICT_ATTEMPTS = 5
 _CONFLICT_BACKOFF_SECONDS = 0.05
 
+# The schema DuckDB looks a name up in when the view's own schema has no such
+# relation, and the schema a ``<catalog>.<name>`` reference means.
+_FALLBACK_SCHEMA = "main"
+
 
 def _bare_read(sql: str) -> str:
     """*sql* without surrounding whitespace or one trailing terminator."""
@@ -271,10 +275,14 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         The lake's views are read from ``duckdb_views()`` and handed to the
         contract's view walk (:func:`continuo_engine_contract.views.dependent_views`),
         which parses each as DuckDB SQL and lists every view that reads the table
-        at its depth, with no owner (DuckLake records none). DuckDB keeps no
-        dependency between a view and what it reads, so the listing is
-        ``best_effort``: it misses a view that builds its SQL dynamically and a
-        view in another catalog. A missing table or schema gives no objects.
+        at its depth, with no owner (DuckLake records none). Names resolve the
+        way DuckDB binds a view: a bare name in the view's own schema or in
+        ``main``, and ``x.name`` as schema ``x`` or as catalog ``x``'s ``main``;
+        every candidate counts, so a view can be listed for a same-named table
+        it does not read. DuckDB keeps no dependency between a view and what it
+        reads, so the listing is ``best_effort``: it misses a view that builds
+        its SQL dynamically and a view in another catalog. A missing table or
+        schema gives no objects.
         """
         seed = QualifiedTable.of(schema, table)
         return Dependents(
@@ -284,6 +292,7 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
                 schema=seed.schema.name,
                 table=seed.table.name,
                 dialect="duckdb",
+                fallback_schema=_FALLBACK_SCHEMA,
             ),
             completeness="best_effort",
         )

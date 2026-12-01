@@ -26,7 +26,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   catalog's views. It is the walk a `late_binding` adapter lists its dependents
   with.
 - The duckdb adapter lists the views that read a table (`DependentsIntrospection`,
-  `completeness` `best_effort`), from `duckdb_views()`.
+  `completeness` `best_effort`), from `duckdb_views()`. Names resolve the way
+  DuckDB binds a view: a bare name in the view's own schema or in `main`, and
+  `x.name` as schema `x` or as catalog `x`'s `main`. Every candidate counts, so
+  a view can be listed for a same-named table it does not read, never missed.
+  `dependent_views` takes that second schema as `fallback_schema`.
 - The conformance suite has `DependentsRemovalConformance`, and
   `DependentsConformance` checks that a view on a view is listed at depth 2,
   that each view of a diamond is listed once, and that an unrelated view is not
@@ -49,7 +53,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   same `reason` and still exits 0. A stop's message names an object without
   an owner as `<schema>.<name> (<kind>)`.
 - Adapter authors: an adapter whose `dependents` lists only the objects that
-  read the table directly now fails `DependentsConformance`.
+  read the table directly now fails `DependentsConformance`. The dependents
+  classes build views through two hooks, `create_view` and the new
+  `create_union_view`; an adapter that overrides `create_view` (its view
+  syntax differs from ANSI, or its `fetch` cannot run DDL) must override
+  `create_union_view` too, or the diamond and removal cases run the ANSI
+  default through `fetch`.
 
 ### Removed
 

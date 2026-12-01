@@ -12,12 +12,16 @@ import pytest
 from continuo_engine_contract.views import ViewDefinition, dependent_views
 
 
-def listed(views, *, schema="analytics", table="seed", catalog="iceberg", dialect="trino"):
+def listed(
+    views, *, schema="analytics", table="seed", catalog="iceberg", dialect="trino",
+    fallback_schema=None,
+):
     """``(schema, name, depth)`` of each view ``dependent_views`` lists, in its order."""
     return [
         (found.schema, found.name, found.depth)
         for found in dependent_views(
-            views, catalog=catalog, schema=schema, table=table, dialect=dialect
+            views, catalog=catalog, schema=schema, table=table, dialect=dialect,
+            fallback_schema=fallback_schema,
         )
     ]
 
@@ -205,3 +209,31 @@ def test_an_unparsable_view_logs_one_warning_naming_it(caplog):
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(messages) == 1
     assert "reports.broken_view" in messages[0]
+
+
+# DuckDB looks an unqualified name up in the view's own schema, then in the
+# catalog's ``main`` schema, and reads a two-part ``x.name`` as schema ``x``,
+# then as catalog ``x``'s ``main`` schema (checked on DuckDB 1.5.6).
+FALLBACK_VIEWS = [
+    ViewDefinition("s2", "unqualified", "CREATE VIEW s2.unqualified AS SELECT src FROM u;"),
+    ViewDefinition("main", "catalog_dot_name", "CREATE VIEW catalog_dot_name AS SELECT src FROM lake.u;"),
+    ViewDefinition("s2", "other_schema", "CREATE VIEW s2.other_schema AS SELECT src FROM lake.s3.u;"),
+]
+
+
+def test_a_fallback_schema_also_reads_unqualified_and_catalog_dot_name_references_there():
+    assert listed(
+        FALLBACK_VIEWS, catalog="lake", schema="main", table="u", dialect="duckdb",
+        fallback_schema="main",
+    ) == [("s2", "unqualified", 1), ("main", "catalog_dot_name", 1)]
+
+
+def test_without_a_fallback_schema_those_references_stay_where_they_point():
+    assert listed(FALLBACK_VIEWS, catalog="lake", schema="main", table="u", dialect="duckdb") == []
+
+
+def test_a_fallback_schema_keeps_the_views_own_schema_for_an_unqualified_reference():
+    views = [ViewDefinition("s3", "own", "CREATE VIEW s3.own AS SELECT src FROM u;")]
+    assert listed(
+        views, catalog="lake", schema="s3", table="u", dialect="duckdb", fallback_schema="main"
+    ) == [("s3", "own", 1)]

@@ -98,15 +98,23 @@ read once the re-created table's columns differ. The adapter is a
 them to the contract's view walk (`continuo_engine_contract.views.dependent_views`),
 which parses each as DuckDB SQL. A view that names the table is listed at depth
 1, a view on that view at depth 2, and so on, each view once at its smallest
-depth, with kind `view` and no owner. An unqualified reference is in the view's
-own schema (DuckDB binds a view there), a reference without a catalog is in the
-lake's catalog, and names compare in lower case. The trino adapter's README
-describes the CTE and unparsable-definition rules, which are the same.
+depth, with kind `view` and no owner. Names compare in lower case and resolve
+the way DuckDB binds a view (checked on DuckDB 1.5.6):
+
+| Reference in the view | Read as |
+|---|---|
+| `name` | `<view's schema>.name`, and `main.name` (DuckDB falls back to `main` when the view's schema has no such relation) |
+| `x.name` | schema `x` in the lake's catalog, and catalog `x`'s `main.name` |
+| `c.x.name` | exactly that |
+
+The walk does not know which of those relations exist, so every candidate
+counts: a view can be listed for a same-named table it does not read, never
+missed for one it does. The trino adapter's README describes the CTE and
+unparsable-definition rules, which are the same.
 
 `completeness` is `best_effort`: DuckDB keeps no dependency between a view and
 what it reads, so a view that builds its SQL dynamically, or one in another
-attached catalog, is missed. A two-part reference is read as `<schema>.<name>`,
-never as `<catalog>.<name>`. A missing table or schema gives no objects.
+attached catalog, is missed. A missing table or schema gives no objects.
 
 `drop_dependents(schema, table, objects)` (the contract's template method)
 drops each requested view that the listing still ties to the table, deepest

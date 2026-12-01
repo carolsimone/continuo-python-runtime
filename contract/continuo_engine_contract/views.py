@@ -9,9 +9,10 @@ that names a depth-1 view, and so on. A view is listed once, at the depth it is
 first reached, so a cycle ends the walk and a diamond lists the shared view once.
 
 This lives in the contract because the walk is engine-independent; an adapter
-supplies its catalog's views and its sqlglot dialect. It reads SQL text, so a
-listing built on it is ``best_effort``: it misses a view that builds its SQL
-dynamically and a view in another catalog.
+supplies its catalog's views, its sqlglot dialect and, for an engine that looks
+a name up in a second schema (duckdb: ``main``), that schema. It reads SQL text,
+so a listing built on it is ``best_effort``: it misses a view that builds its
+SQL dynamically and a view in another catalog.
 """
 from __future__ import annotations
 
@@ -66,7 +67,13 @@ class _ViewReads:
 
 
 def dependent_views(
-    views: Iterable[ViewDefinition], *, catalog: str, schema: str, table: str, dialect: str
+    views: Iterable[ViewDefinition],
+    *,
+    catalog: str,
+    schema: str,
+    table: str,
+    dialect: str,
+    fallback_schema: str | None = None,
 ) -> tuple[Dependent, ...]:
     """Every view of *views* that reads ``catalog.schema.table``, directly or through other views.
 
@@ -81,10 +88,18 @@ def dependent_views(
     CTE, not a relation: a CTE's body sees the CTEs defined before it in its
     ``WITH`` (and itself under ``WITH RECURSIVE``), and the query under a
     ``WITH`` sees all of them. A view whose SQL parses to something other than
-    a query reads nothing. A view whose SQL does not parse is matched by name
+    a query reads nothing.
+
+    *fallback_schema* is the schema the engine looks a name up in when it is
+    not where the reference points (duckdb: ``main``). With it, an unqualified
+    reference is read both in the view's own schema and in *fallback_schema*,
+    and a two-part reference ``x.name`` both as schema ``x`` and as catalog
+    ``x``'s *fallback_schema*. The walk does not know which of those relations
+    exist, so it reads every candidate: a view can be listed for a table it
+    does not read, never missed for one it does. A view whose SQL does not parse is matched by name
     only (see :meth:`_ViewReads.reads`), and a WARNING names it.
     """
-    pending = [_view_reads(view, catalog, dialect) for view in views]
+    pending = [_view_reads(view, catalog, dialect, fallback_schema) for view in views]
     frontier: list[_Relation] = [(catalog.lower(), schema.lower(), table.lower())]
     found: list[Dependent] = []
     depth = 0
@@ -105,7 +120,9 @@ def dependent_views(
     return tuple(found)
 
 
-def _view_reads(view: ViewDefinition, catalog: str, dialect: str) -> _ViewReads:
+def _view_reads(
+    view: ViewDefinition, catalog: str, dialect: str, fallback_schema: str | None
+) -> _ViewReads:
     """The relations *view*'s SQL names, resolved as :func:`dependent_views` describes."""
     try:
         statement = sqlglot.parse_one(view.sql, read=dialect)
@@ -131,6 +148,9 @@ def _view_reads(view: ViewDefinition, catalog: str, dialect: str) -> _ViewReads:
             (reference.db or view.schema).lower(),
             name,
         ))
+        if fallback_schema and not reference.catalog:
+            # x.name may be catalog x's fallback schema; a bare name the catalog's.
+            relations.add(((reference.db or catalog).lower(), fallback_schema.lower(), name))
     return _ViewReads(view, frozenset(relations))
 
 

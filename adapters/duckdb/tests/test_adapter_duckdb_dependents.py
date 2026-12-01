@@ -56,3 +56,12 @@ def test_dependents_validates_its_names_before_reading_the_views(warehouse, gate
     with pytest.raises(ValueError, match="identifier"):
         warehouse.dependents("", "seed")
     assert gateway.calls == []
+
+
+def test_dependents_follows_duckdbs_fallback_to_the_main_schema(warehouse, gateway):
+    """DuckDB reads a bare ``seed`` in a view of ``reports`` as ``main.seed`` when ``reports`` has none."""
+    gateway.lake_views = [
+        ViewDefinition("reports", "bare", "CREATE VIEW reports.bare AS SELECT id FROM seed;"),
+        ViewDefinition("reports", "via_catalog", "CREATE VIEW via_catalog AS SELECT id FROM lake.seed;"),
+    ]
+    assert [d.name for d in warehouse.dependents("main", "seed").objects] == ["bare", "via_catalog"]

@@ -33,9 +33,11 @@ with `continuo-engine-contract[testing]`.
   connections at first, and `drop_semantics` is declared) and the
   shared conformance classes for every capability it declares:
   `IntrospectionConformance` for `TableIntrospection`, `AppendConformance` for
-  `AppendCapable`, `UpsertConformance` for `UpsertCapable`, and
-  `DependentsConformance` for `DependentsIntrospection`. Append and
-  upsert adapters must also run the introspection class. An adapter need not
+  `AppendCapable`, `UpsertConformance` for `UpsertCapable`,
+  `DependentsConformance` for `DependentsIntrospection`, and
+  `DependentsRemovalConformance` for `DependentsRemoval`. Append and
+  upsert adapters must also run the introspection class, and a removal
+  adapter the dependents class. An adapter need not
   declare capabilities its engine cannot support.
 - Each adapter's integration suite MUST subclass the applicable classes,
   supply connected `adapter` and temporary `schema` fixtures (and, for

@@ -1,13 +1,15 @@
-"""What the warehouse-read validation ops share: their inputs, their one block and their adapter.
+"""What the warehouse ops on a seed's dependents share: their inputs, their one block and their adapter.
 
 The ops ``dependents_check`` (:mod:`~continuo_python_runtime.validation.dependents_check`)
 and ``probe_views`` (:mod:`~continuo_python_runtime.validation.probe_views`) read the
-warehouse and change nothing. Each prints exactly one structured result block as
-the last line on stdout (``continuo_engine_contract.result``) and returns the
-process exit code: 0 when the op ran to its conclusion, 1 when a ``check`` stops,
-2 when the op could not run (a bad input, no adapter, missing adapter env, an
-unexpected error). The block's ``status`` is ``error`` for exit codes 1 and 2.
-Diagnostics go to stderr through ``logging``; stdout carries only the block.
+warehouse and change nothing; ``drop_dependents``
+(:mod:`~continuo_python_runtime.validation.drop_dependents`) drops the objects an
+operator acknowledged. Each prints exactly one structured result block as the
+last line on stdout (``continuo_engine_contract.result``) and returns the process
+exit code: 0 when the op ran to its conclusion, 1 when a ``check`` stops or a
+drop fails, 2 when the op could not run (a bad input, no adapter, missing adapter
+env, an unexpected error). The block's ``status`` is ``error`` for exit codes 1
+and 2. Diagnostics go to stderr through ``logging``; stdout carries only the block.
 """
 import json
 import logging
@@ -30,6 +32,26 @@ MAX_TEXT = 500
 
 class InputError(Exception):
     """An input of the op is missing or malformed."""
+
+
+def seed_node_id(env: Mapping[str, str]) -> str:
+    """``NODE_ID``, else ``<PROD_SCHEMA>.<TABLE_NAME>`` when both are set, else ``""``."""
+    schema, table = env.get("PROD_SCHEMA", ""), env.get("TABLE_NAME", "")
+    return env.get("NODE_ID") or (f"{schema}.{table}" if schema and table else "")
+
+
+def seed_relation(env: Mapping[str, str]) -> tuple[str, str]:
+    """The seed's production relation, ``(PROD_SCHEMA, TABLE_NAME)``; both are required."""
+    for name in ("PROD_SCHEMA", "TABLE_NAME"):
+        if not env.get(name):
+            raise InputError(f"missing required env var {name}")
+    return env["PROD_SCHEMA"], env["TABLE_NAME"]
+
+
+def declared_drop_semantics(adapter_cls: type) -> str:
+    """The adapter class's ``drop_semantics``, or ``""`` when it declares none (or not a string)."""
+    declared = getattr(adapter_cls, "drop_semantics", "")
+    return declared if isinstance(declared, str) else ""
 
 
 def first_line(exc: BaseException) -> str:

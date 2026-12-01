@@ -167,6 +167,7 @@ def test_probe_views_reports_a_view_that_cannot_be_read_and_exits_0(estate):
 @pytest.mark.parametrize("env,op", [
     ({"VALIDATION_OP": "dependents_check", "DEPENDENTS_CHECK_MODE": "drop"}, "dependents_check"),
     ({"VALIDATION_OP": "probe_views", "PROBE_VIEWS": '"bi.x"'}, "probe_views"),
+    ({"VALIDATION_OP": "drop_dependents", "DROP_DEPENDENTS_OBJECTS": '"bi.x"'}, "drop_dependents"),
 ])
 def test_a_bad_input_exits_2_and_the_process_does_not_ask_for_a_candidate_schema(env, op):
     proc = _entrypoint("validation-op", env)

@@ -11,7 +11,7 @@ from continuo_engine_contract.port import (
     AppendCapable,
     Dependent,
     Dependents,
-    DependentsIntrospection,
+    DependentsRemoval,
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
@@ -19,21 +19,22 @@ from continuo_engine_contract.port import (
 from continuo_engine_contract.testing.conformance import (
     AppendConformance,
     DependentsConformance,
+    DependentsRemovalConformance,
     IntrospectionConformance,
     UpsertConformance,
     canonical,
 )
 
 
-class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection):
+class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
     """A reference adapter over Python lists: NOT NULL enforced, every write all-or-nothing."""
 
     drop_semantics = "late_binding"
 
     def __init__(self):
         self.tables: dict[tuple[str, str], dict] = {}
-        # view (schema, name) -> the table (schema, name) it reads
-        self.views: dict[tuple[str, str], tuple[str, str]] = {}
+        # view (schema, name) -> the relations (schema, name) it reads
+        self.views: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {}
 
     @classmethod
     def required_env(cls):
@@ -53,14 +54,22 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
             del self.views[key]
 
     def dependents(self, schema, table):
+        """Every view that reads the table directly or through views, once, at its smallest depth."""
+        found, frontier, depth = {}, {(schema, table)}, 0
+        while frontier:
+            depth += 1
+            reached = {
+                view for view, sources in self.views.items()
+                if view not in found and frontier.intersection(sources)
+            }
+            found.update((view, depth) for view in reached)
+            frontier = reached
         return Dependents(
-            tuple(
-                Dependent(view_schema, view, "view", "memory", 1)
-                for (view_schema, view), source in self.views.items()
-                if source == (schema, table)
-            ),
-            "exact",
+            tuple(Dependent(vs, v, "view", "memory", d) for (vs, v), d in found.items()), "exact"
         )
+
+    def _drop_dependent(self, dependent):
+        del self.views[(dependent.schema, dependent.name)]
 
     def build_empty_from_sql(self, schema, table, compiled_sql):
         ...
@@ -145,7 +154,10 @@ class _ReadsMemory:
         return canonical(tuple(row[name] for name in names) for row in rows)
 
     def create_view(self, adapter, view_schema, view, table_schema, table):
-        adapter.views[(view_schema, view)] = (table_schema, table)
+        adapter.views[(view_schema, view)] = ((table_schema, table),)
+
+    def create_union_view(self, adapter, view_schema, view, sources):
+        adapter.views[(view_schema, view)] = tuple(sources)
 
 
 @pytest.fixture
@@ -175,17 +187,57 @@ class TestMemoryDependents(_ReadsMemory, DependentsConformance):
     pass
 
 
+class TestMemoryDependentsRemoval(_ReadsMemory, DependentsRemovalConformance):
+    pass
+
+
 class _PrefixMatchingWarehouse(_MemoryWarehouse):
     """Lists a view whose table name merely starts with the one asked."""
 
     def dependents(self, schema, table):
         return Dependents(tuple(
             Dependent(vs, v, "view", "memory", 1)
-            for (vs, v), (ts, t) in self.views.items() if ts == schema and t.startswith(table)
+            for (vs, v), sources in self.views.items()
+            if any(ts == schema and t.startswith(table) for ts, t in sources)
         ), "exact")
 
 
+class _DirectReadersOnlyWarehouse(_MemoryWarehouse):
+    """Lists only the views that read the table directly, all at depth 1."""
+
+    def dependents(self, schema, table):
+        return Dependents(tuple(
+            Dependent(vs, v, "view", "memory", 1)
+            for (vs, v), sources in self.views.items() if (schema, table) in sources
+        ), "best_effort")
+
+
 class _MemoryDependentsCase(_ReadsMemory, DependentsConformance):
+    pass
+
+
+class _NoopDropWarehouse(_MemoryWarehouse):
+    """Reports every drop as done and drops nothing."""
+
+    def _drop_dependent(self, dependent):
+        pass
+
+
+class _CascadingDropWarehouse(_MemoryWarehouse):
+    """Drops a view together with every view that reads it."""
+
+    def _drop_dependent(self, dependent):
+        doomed = {(dependent.schema, dependent.name)}
+        while True:
+            more = {v for v, sources in self.views.items() if doomed.intersection(sources)} - doomed
+            if not more:
+                break
+            doomed |= more
+        for view in doomed:
+            self.views.pop(view, None)
+
+
+class _MemoryRemovalCase(_ReadsMemory, DependentsRemovalConformance):
     pass
 
 
@@ -213,3 +265,21 @@ def test_the_suite_catches_a_scan_that_matches_name_prefixes():
     with pytest.raises(AssertionError, match="extends"):
         _MemoryDependentsCase().test_dependents_ignores_a_view_of_a_table_whose_name_extends_this_one(
             _PrefixMatchingWarehouse(), "conf")
+
+
+def test_the_suite_catches_a_listing_that_stops_at_depth_one():
+    with pytest.raises(AssertionError, match="lists"):
+        _MemoryDependentsCase().test_dependents_lists_a_view_on_a_view_at_depth_two_and_not_an_unrelated_view(
+            _DirectReadersOnlyWarehouse(), "conf")
+
+
+def test_the_suite_catches_a_drop_that_leaves_the_view():
+    with pytest.raises(AssertionError, match="lists"):
+        _MemoryRemovalCase().test_drop_dependents_drops_the_requested_views_deepest_first(
+            _NoopDropWarehouse(), "conf")
+
+
+def test_the_suite_catches_a_drop_that_takes_the_views_on_it():
+    with pytest.raises(AssertionError, match="lists"):
+        _MemoryRemovalCase().test_drop_dependents_leaves_a_view_on_the_view_it_drops(
+            _CascadingDropWarehouse(), "conf")

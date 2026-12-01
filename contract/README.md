@@ -1,26 +1,28 @@
 # continuo-engine-contract
 
 The contract shared by the Continuo python runtime — the node harness and the
-validation runner alike — and every engine adapter library. Seven modules:
+validation runner alike — and every engine adapter library. Eight modules:
 
 | Module | What it holds |
 |---|---|
-| `continuo_engine_contract.port` | The `WarehouseAdapter` port — one port covering both the data plane (`fetch`/`ensure_table`/`load`) and validation (engine-specific empty-table DDL) — the opt-in write capabilities (`TableIntrospection`, `AppendCapable`, `UpsertCapable`, with `LiveColumn`, and `DependentsIntrospection`, with `Dependent` and `Dependents`), the `drop_semantics` every adapter declares, plus entry-point discovery |
+| `continuo_engine_contract.port` | The `WarehouseAdapter` port — one port covering both the data plane (`fetch`/`ensure_table`/`load`) and validation (engine-specific empty-table DDL) — the opt-in write capabilities (`TableIntrospection`, `AppendCapable`, `UpsertCapable`, with `LiveColumn`), `DependentsIntrospection` (with `Dependent` and `Dependents`) and `DependentsRemoval` (with `DroppedDependents` and `FailedDrop`), the `drop_semantics` every adapter declares, plus entry-point discovery |
 | `continuo_engine_contract.keys` | `ensure_unique_key` and `DuplicateKeyError`: the primary-key check `UpsertCapable.upsert` runs before any engine sees the rows |
 | `continuo_engine_contract.types` | The SQL column-type grammar that DDL-emitting methods validate against |
 | `continuo_engine_contract.sql` | `ensure_single_read`, the parse-backed gate `check_binds` runs before it lets a declared read near an engine |
+| `continuo_engine_contract.views` | `dependent_views` and `ViewDefinition`: the walk a `late_binding` adapter lists a table's dependents with, from its catalog's view SQL (views through views, each once at its smallest depth) |
 | `continuo_engine_contract.config` | `ensure_known_keys`, the fail-closed gate `build_empty_from_columns` runs before it lets a node's physical-layout `config` block reach DDL |
 | `continuo_engine_contract.result` | The sentinel-framed result-block wire format the runner emits and the k8s-controller parses |
-| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), and the write capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance` (fixtures `adapter` and `schema`; `DependentsConformance` creates views through its overridable `create_view` hook). Needs the `testing` extra |
+| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
 
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
 
-`ensure_single_read` is why this package has a runtime dependency —
-[sqlglot](https://pypi.org/project/sqlglot/), pinned exactly — where it
-previously had none. Deciding "is this one read query?" means parsing it, and
-that rule is engine-independent: every adapter needs the same one, so it lives
-here rather than being reimplemented per engine. Adapters call it with their
+`ensure_single_read` and `dependent_views` are why this package has a runtime
+dependency — [sqlglot](https://pypi.org/project/sqlglot/), pinned exactly.
+Deciding "is this one read query?" and "which relations does this view read?"
+both mean parsing SQL, and both rules are engine-independent: every adapter
+needs the same ones, so they live here rather than being reimplemented per
+engine. Adapters call it with their
 own dialect (`"postgres"`, `"trino"`, …) and it raises `ValueError` on
 anything that is not exactly one query — no sqlglot exception escapes, so
 callers never import sqlglot to handle a rejected read.
@@ -53,8 +55,12 @@ first) can run `append` / `upsert` nodes; an adapter that inherits neither
 still runs every `replace` node. `ensure_table` takes an optional
 keyword-only `primary_key`, passed only for upsert nodes. An adapter that
 inherits `DependentsIntrospection` (`dependents`) lists every object a drop of
-a table would destroy or leave reading a missing table, and gives none for a
-missing table or schema.
+a table would destroy or leave reading a missing table, at its depth, and gives
+none for a missing table or schema. A `late_binding` adapter that also inherits
+`DependentsRemoval` (`_drop_dependent`) can drop the objects an operator
+acknowledged: the port's own `drop_dependents` lists once, drops each requested
+object the listing holds, deepest first, keeps going after a failed drop, and
+skips (never drops) an entry the listing does not tie to the table.
 
 Because the port *is* the contract, this package is very unlikely to need
 changes — new warehouse support is a new adapter package implementing the

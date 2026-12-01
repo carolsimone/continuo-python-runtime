@@ -5,6 +5,66 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A validation op, `drop_dependents` (`VALIDATION_OP=drop_dependents`), removes
+  the objects an operator acknowledged after a seed's reload on a `late_binding`
+  engine, as `DROP ... CASCADE` already does on postgres. It takes
+  `PROD_SCHEMA`, `TABLE_NAME` and `DROP_DEPENDENTS_OBJECTS` (a JSON array of
+  `"<schema>.<name>"`), lists the seed's dependents once, and drops each
+  requested object the listing holds, deepest first. An entry the listing does
+  not hold is skipped and never dropped. A failed drop does not stop the others
+  and exits 1 with `reason` `drop_failed`. On a `cascade` engine it drops
+  nothing. Its block names each object `dropped`, `skipped` and `failed`.
+- The engine contract has a `DependentsRemoval` capability (a
+  `DependentsIntrospection`). Its `drop_dependents(schema, table, objects)` is a
+  template method that applies the rule above for every engine. The engine
+  supplies `_drop_dependent(dependent)`. The trino and duckdb adapters declare
+  it and drop a view with `DROP VIEW`.
+- The engine contract has a `views` module. `dependent_views` lists the views
+  that read a table, directly or through other views, from the SQL of a
+  catalog's views. It is the walk a `late_binding` adapter lists its dependents
+  with.
+- The duckdb adapter lists the views that read a table (`DependentsIntrospection`,
+  `completeness` `best_effort`), from `duckdb_views()`. Names resolve the way
+  DuckDB binds a view: a bare name in the view's own schema or in `main`, and
+  `x.name` as schema `x` or as catalog `x`'s `main`. Every candidate counts, so
+  a view can be listed for a same-named table it does not read, never missed.
+  `dependent_views` takes that second schema as `fallback_schema`.
+- The conformance suite has `DependentsRemovalConformance`, and
+  `DependentsConformance` checks that a view on a view is listed at depth 2,
+  that each view of a diamond is listed once, and that an unrelated view is not
+  listed. Both classes build their views through the hooks of a shared
+  `ViewsConformanceBase`: `create_view` and a new `create_union_view`.
+
+### Changed
+
+- The trino adapter's `dependents` lists every view that reads the table,
+  directly or through other views, at its depth (1 for a view that names the
+  table, 2 for a view on that view, and so on), each view once at its smallest
+  depth. It listed only the views that name the table, all at depth 1, so it
+  missed an outside view on a continuo view.
+- `dependents_check` decides the same way on both engine families. In `check`
+  mode a `late_binding` engine now stops (exit 1) on an object outside the
+  allowed and acknowledged sets (`unowned_dependents`), on an adapter that
+  cannot list dependents (`unowned_dependents`) and on a listing that fails,
+  as a `schema_bound` engine always did. Before, a `late_binding` check passed
+  and named the objects as views that "may go stale". `report` mode gives the
+  same `reason` and still exits 0. A stop's message names an object without
+  an owner as `<schema>.<name> (<kind>)`.
+- Adapter authors: an adapter whose `dependents` lists only the objects that
+  read the table directly now fails `DependentsConformance`. The dependents
+  classes build views through two hooks, `create_view` and the new
+  `create_union_view`; an adapter that overrides `create_view` (its view
+  syntax differs from ANSI, or its `fetch` cannot run DDL) must override
+  `create_union_view` too, or the diamond and removal cases run the ANSI
+  default through `fetch`.
+
+### Removed
+
+- The trino adapter's direct `sqlglot` pin. It no longer parses SQL itself: the
+  view walk lives in the engine contract, which pins sqlglot.
+
 ## [0.15.0] - 2026-11-25
 
 **TL;DR**

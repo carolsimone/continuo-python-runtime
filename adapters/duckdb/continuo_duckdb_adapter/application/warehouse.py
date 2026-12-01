@@ -15,11 +15,15 @@ from typing import TYPE_CHECKING, Any
 
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AppendCapable,
+    Dependent,
+    Dependents,
+    DependentsRemoval,
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
 )
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
+from continuo_engine_contract.views import dependent_views  # type: ignore[import-untyped]
 
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition, column_types
 from continuo_duckdb_adapter.domain.identifiers import Identifier, QualifiedTable
@@ -37,6 +41,10 @@ logger = logging.getLogger("continuo_duckdb_adapter")
 _CONFLICT_ATTEMPTS = 5
 _CONFLICT_BACKOFF_SECONDS = 0.05
 
+# The schema DuckDB looks a name up in when the view's own schema has no such
+# relation, and the schema a ``<catalog>.<name>`` reference means.
+_FALLBACK_SCHEMA = "main"
+
 
 def _bare_read(sql: str) -> str:
     """*sql* without surrounding whitespace or one trailing terminator."""
@@ -47,7 +55,7 @@ def _columns(raw: list[dict]) -> list[ColumnDefinition]:
     return [ColumnDefinition.from_mapping(entry) for entry in raw]
 
 
-class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable):
+class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
     """WarehouseAdapter implemented over a LakeGateway."""
 
     drop_semantics = "late_binding"
@@ -258,6 +266,50 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable):
                 data.num_rows, schema, table, ", ".join(primary_key),
             )
             self._gateway.merge_arrow(target, data, list(primary_key))
+
+    # --- Dependents -----------------------------------------------------------
+
+    def dependents(self, schema: str, table: str) -> Dependents:
+        """The views that read ``schema.table``, directly or through other views.
+
+        The lake's views are read from ``duckdb_views()`` and handed to the
+        contract's view walk (:func:`continuo_engine_contract.views.dependent_views`),
+        which parses each as DuckDB SQL and lists every view that reads the table
+        at its depth, with no owner (DuckLake records none). Names resolve the
+        way DuckDB binds a view: a bare name in the view's own schema or in
+        ``main``, and ``x.name`` as schema ``x`` or as catalog ``x``'s ``main``;
+        every candidate counts, so a view can be listed for a same-named table
+        it does not read. DuckDB keeps no dependency between a view and what it
+        reads, so the listing is ``best_effort``: it misses a view that builds
+        its SQL dynamically and a view in another catalog. A missing table or
+        schema gives no objects.
+        """
+        seed = QualifiedTable.of(schema, table)
+        return Dependents(
+            objects=dependent_views(
+                self._gateway.views(),
+                catalog=self._gateway.catalog_name,
+                schema=seed.schema.name,
+                table=seed.table.name,
+                dialect="duckdb",
+                fallback_schema=_FALLBACK_SCHEMA,
+            ),
+            completeness="best_effort",
+        )
+
+    def _drop_dependent(self, dependent: Dependent) -> None:
+        """Drop the view *dependent*; a drop of a view destroys nothing else on DuckLake.
+
+        ``dependents`` lists only views, so any other kind raises ``ValueError``
+        before anything is dropped.
+        """
+        if dependent.kind != "view":
+            raise ValueError(
+                f"duckdb drops only views, not {dependent.schema}.{dependent.name} "
+                f"of kind {dependent.kind!r}"
+            )
+        logger.info("dropping view %s.%s", dependent.schema, dependent.name)
+        self._gateway.drop_view(QualifiedTable.of(dependent.schema, dependent.name))
 
     def close(self) -> None:
         """Release the underlying connection."""

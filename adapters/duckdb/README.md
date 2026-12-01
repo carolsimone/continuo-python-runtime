@@ -86,6 +86,41 @@ on any address among them, surfaces immediately.
 - A read is one single query: top-level `PIVOT` / `UNPIVOT` statements are
   rejected by the single-read gate. Wrap them: `SELECT * FROM (PIVOT ...)`.
 
+## Dependents of a table
+
+DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even
+`DROP ... CASCADE`) leaves the views that read it, and a view fails on its next
+read once the re-created table's columns differ. The adapter is a
+`DependentsRemoval`, so it can both list those views and drop them.
+
+`dependents(schema, table)` reads every view of the lake's catalog from
+`duckdb_views()` (DuckDB reports each as its `CREATE VIEW` statement) and hands
+them to the contract's view walk (`continuo_engine_contract.views.dependent_views`),
+which parses each as DuckDB SQL. A view that names the table is listed at depth
+1, a view on that view at depth 2, and so on, each view once at its smallest
+depth, with kind `view` and no owner. Names compare in lower case and resolve
+the way DuckDB binds a view (checked on DuckDB 1.5.6):
+
+| Reference in the view | Read as |
+|---|---|
+| `name` | `<view's schema>.name`, and `main.name` (DuckDB falls back to `main` when the view's schema has no such relation) |
+| `x.name` | schema `x` in the lake's catalog, and catalog `x`'s `main.name` |
+| `c.x.name` | exactly that |
+
+The walk does not know which of those relations exist, so every candidate
+counts: a view can be listed for a same-named table it does not read, never
+missed for one it does. The trino adapter's README describes the CTE and
+unparsable-definition rules, which are the same.
+
+`completeness` is `best_effort`: DuckDB keeps no dependency between a view and
+what it reads, so a view that builds its SQL dynamically, or one in another
+attached catalog, is missed. A missing table or schema gives no objects.
+
+`drop_dependents(schema, table, objects)` (the contract's template method)
+drops each requested view that the listing still ties to the table, deepest
+first, with `DROP VIEW`; a requested entry the listing does not hold is skipped
+and never dropped.
+
 ## Parity with the postgres and trino adapters
 
 | Behaviour | postgres | trino | duckdb |
@@ -96,6 +131,8 @@ on any address among them, surfaces immediately.
 | `ensure_table` | creates if absent, layout on create | same | same, in one transaction with the existence check |
 | `load` (replace contents) | one transaction | atomic table swap (no multi-statement transactions) | one transaction: `DELETE` then `INSERT` |
 | Physical layout keys | `indexes` | `partitioning`, `sorted_by`, `format`, `format_version` | `partitioned_by`, `sorted_by` |
+| `dependents` | `pg_depend` walk, every kind, `exact` | views through views, parsed SQL, `best_effort` | same as trino |
+| `drop_dependents` | not declared (`DROP ... CASCADE` removes them) | `DROP VIEW`, deepest first | same as trino |
 
 Not applicable here: postgres `indexes`; trino `format` and `format_version`
 (DuckLake always writes Parquet). The postgres advisory lock has no DuckLake

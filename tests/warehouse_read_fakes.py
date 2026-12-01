@@ -1,9 +1,9 @@
-"""A fake warehouse adapter and a runner for the warehouse-read validation ops' unit tests.
+"""A fake warehouse adapter and a runner for the seed's dependents ops' unit tests.
 
-The ops ``dependents_check`` and ``probe_views`` each take an ``env`` and a
-``discover`` callable, print one result block and return an exit code;
-:func:`run_op` drives one of them against :func:`adapter_class` and returns what
-it printed.
+The ops ``dependents_check``, ``probe_views`` and ``drop_dependents`` each take
+an ``env`` and a ``discover`` callable, print one result block and return an
+exit code; :func:`run_op` drives one of them against :func:`adapter_class` and
+returns what it printed.
 """
 import contextlib
 import io
@@ -11,21 +11,26 @@ import json
 from types import SimpleNamespace
 
 from continuo_engine_contract import result
-from continuo_engine_contract.port import DependentsIntrospection
+from continuo_engine_contract.port import DependentsIntrospection, DependentsRemoval
 
 UNSET = object()
 
 
 def adapter_class(drop_semantics, *, listing=None, capability=True, connect_error=None,
-                   listing_error=None, broken_views=(), required_env=()):
+                   listing_error=None, broken_views=(), required_env=(), removal=False,
+                   drop_errors=None):
     """A stand-in for the discovered adapter class; ``cls.state`` records what ran.
 
     ``drop_semantics=UNSET`` declares none. Without ``capability`` the class does
-    not subclass ``DependentsIntrospection``.
+    not subclass ``DependentsIntrospection``. With ``removal`` it subclasses
+    ``DependentsRemoval``, so ``drop_dependents`` is the contract's own; each drop
+    is recorded in ``state.dropped`` as ``"<schema>.<name>"``, and a name in
+    *drop_errors* raises the exception it maps to.
     """
-    state = SimpleNamespace(from_env_calls=0, listing_calls=[], fetched=[], closed=0)
+    state = SimpleNamespace(from_env_calls=0, listing_calls=[], fetched=[], closed=0, dropped=[])
+    bases = (DependentsRemoval,) if removal else (DependentsIntrospection,) if capability else ()
 
-    class _Adapter(*((DependentsIntrospection,) if capability else ())):
+    class _Adapter(*bases):
         @classmethod
         def required_env(cls):
             return list(required_env)
@@ -49,6 +54,11 @@ def adapter_class(drop_semantics, *, listing=None, capability=True, connect_erro
                 if f'."{view}" ' in sql:
                     raise RuntimeError(f"relation {view} does not exist")
             return None
+
+        def _drop_dependent(self, dependent):
+            state.dropped.append(f"{dependent.schema}.{dependent.name}")
+            if dependent.name in (drop_errors or {}):
+                raise drop_errors[dependent.name]
 
         def close(self):
             state.closed += 1

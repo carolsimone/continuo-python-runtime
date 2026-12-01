@@ -102,15 +102,17 @@ def _seed_env(s: str, family: str, **extra: str) -> dict[str, str]:
     }
 
 
-def test_dependents_check_on_a_late_binding_release_passes_without_listing(lake, lake_env):
-    _, s = lake
+def test_dependents_check_on_a_late_binding_release_stops_on_an_external_view(lake, lake_env):
+    adapter, s = lake
+    adapter.fetch(f'CREATE TABLE "{s}"."seed" (id integer)')
+    adapter.fetch(f'CREATE VIEW "{s}"."ext" AS SELECT id FROM "{s}"."seed"')
     proc = _entrypoint("validation-op", lake_env, _seed_env(s, "late_binding"))
     block = _block(proc)
-    assert proc.returncode == 0
-    assert (block["status"], block["op"], block["failures"]) == ("success", "dependents_check", 0)
-    # DuckDB cannot list the objects that read a table, so nothing is listed.
-    assert "reason" not in block and block["checked"] is False and block["completeness"] == "none"
-    assert block["dependents"] == [] and block["drop_semantics"] == "late_binding"
+    assert proc.returncode == 1
+    assert (block["status"], block["op"], block["reason"]) == ("error", "dependents_check", "unowned_dependents")
+    assert block["checked"] is True and block["completeness"] == "best_effort"
+    assert [(d["name"], d["depth"]) for d in block["dependents"]] == [("ext", 1)]
+    assert f"{s}.ext" in proc.stderr
 
 
 def test_dependents_check_stops_a_schema_bound_release_on_duckdb(lake, lake_env):
@@ -146,6 +148,7 @@ def test_probe_views_reports_a_view_that_no_longer_binds_and_exits_0(lake, lake_
 @pytest.mark.parametrize("env,op", [
     ({"VALIDATION_OP": "dependents_check", "DEPENDENTS_CHECK_MODE": "drop"}, "dependents_check"),
     ({"VALIDATION_OP": "probe_views", "PROBE_VIEWS": '"bi.x"'}, "probe_views"),
+    ({"VALIDATION_OP": "drop_dependents", "DROP_DEPENDENTS_OBJECTS": '"bi.x"'}, "drop_dependents"),
 ])
 def test_a_bad_input_exits_2_and_the_process_does_not_ask_for_a_candidate_schema(lake_env, env, op):
     proc = _entrypoint("validation-op", lake_env, env)

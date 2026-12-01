@@ -10,6 +10,8 @@ import pytest
 
 from continuo_engine_contract.testing.conformance import (
     AppendConformance,
+    DependentsConformance,
+    DependentsRemovalConformance,
     IntrospectionConformance,
     StartupConformance,
     UpsertConformance,
@@ -48,4 +50,12 @@ class TestDuckDBAppend(AppendConformance):
 
 
 class TestDuckDBUpsert(UpsertConformance):
+    pass
+
+
+class TestDuckDBDependents(DependentsConformance):
+    pass
+
+
+class TestDuckDBDependentsRemoval(DependentsRemovalConformance):
     pass

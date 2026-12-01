@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import duckdb
 from continuo_engine_contract.port import LiveColumn  # type: ignore[import-untyped]
+from continuo_engine_contract.views import ViewDefinition  # type: ignore[import-untyped]
 
 from continuo_duckdb_adapter.application.ports import LakeConflictError, LakeGateway
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition
@@ -249,6 +250,10 @@ class DuckLakeSession(LakeGateway):
 
     # --- LakeGateway --------------------------------------------------------
 
+    @property
+    def catalog_name(self) -> str:
+        return self._renderer.catalog_name
+
     def create_schema_if_not_exists(self, schema: Identifier) -> None:
         self._run(self._renderer.create_schema_if_not_exists(schema))
 
@@ -341,6 +346,14 @@ class DuckLakeSession(LakeGateway):
         finally:
             with contextlib.suppress(duckdb.Error):
                 self._con.unregister(view)
+
+    def views(self) -> list[ViewDefinition]:
+        with self._guarded(conflicts=False):
+            rows = self._raw(DdlRenderer.VIEWS_QUERY, [self._renderer.catalog_name]).fetchall()
+        return [ViewDefinition(schema, name, sql or "") for schema, name, sql in rows]
+
+    def drop_view(self, view: QualifiedTable) -> None:
+        self._run(self._renderer.drop_view(view))
 
     def close(self) -> None:
         try:

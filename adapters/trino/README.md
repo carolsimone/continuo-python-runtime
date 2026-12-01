@@ -84,33 +84,48 @@ unchanged.
 
 ## Dependents of a table
 
-`dependents(schema, table)` lists the views that read a table, so a caller can
-see what a drop of the table would leave failing on its next read (Trino
-declares `drop_semantics = "late_binding"`: a drop destroys nothing else). It
-runs one query, `SELECT table_schema, table_name, view_definition FROM
-"<catalog>".information_schema.views`, parses each definition as Trino SQL with
-sqlglot, and lists a view (kind `view`, no owner, depth 1) when any table
-reference in it is the table. An unqualified reference is in the view's own
-schema, a reference without a catalog is in the adapter's catalog, names compare
-in lower case, and a name a `WITH` clause of the same statement defines is a
-CTE, not the table: a CTE's body sees the CTEs defined before it in its `WITH`
-(and itself under `WITH RECURSIVE`), the query under a `WITH` sees them all, and
-a `WITH` inside a subquery hides the name only inside that subquery, so
-`WITH seed AS (SELECT * FROM seed) ...` reads the table. A definition that does
-not parse is searched for the table's name as a whole identifier, by name only:
-the schema and catalog are ignored, so a view of another schema's `seed` is
-listed (`seed` does not match `seed_ext` or `my_seed`), and a WARNING names the
-view.
+Trino declares `drop_semantics = "late_binding"`: a drop of a table destroys
+nothing else, and a view that reads it fails on its next read. The adapter is a
+`DependentsRemoval`, so it can both list those views and drop them.
 
-The result's `completeness` is `best_effort`, because the scan reads SQL text.
+`dependents(schema, table)` lists every view that reads the table, directly or
+through other views. It runs one query, `SELECT table_schema, table_name,
+view_definition FROM "<catalog>".information_schema.views`, and hands the rows
+to the contract's view walk (`continuo_engine_contract.views.dependent_views`),
+which parses each definition as Trino SQL with sqlglot. A view that names the
+table is listed at depth 1, a view that names a depth-1 view at depth 2, and so
+on; each view is listed once, at its smallest depth, so a diamond lists the
+shared view once and a cycle ends the walk. Every view has kind `view` and no
+owner (Trino records none there).
+
+How a reference resolves: an unqualified reference is in the view's own schema,
+a reference without a catalog is in the adapter's catalog, names compare in
+lower case, and a name a `WITH` clause of the same statement defines is a CTE,
+not a table: a CTE's body sees the CTEs defined before it in its `WITH` (and
+itself under `WITH RECURSIVE`), the query under a `WITH` sees them all, and a
+`WITH` inside a subquery hides the name only inside that subquery, so `WITH seed
+AS (SELECT * FROM seed) ...` reads the table. A definition that does not parse
+is searched for the name of each relation being followed as a whole
+identifier, by name only: the schema and catalog are ignored, so a view of
+another schema's `seed` is listed (`seed` does not match `seed_ext` or
+`my_seed`), and a WARNING names the view.
+
+The result's `completeness` is `best_effort`, because the walk reads SQL text.
 It misses:
 
 - a view that builds its SQL dynamically;
 - a view in another catalog (only the adapter's catalog is read);
-- a view that reads the table only through another view: only views that name
-  the table directly are listed, always at depth 1.
+- a view whose SQL names a relation without a schema and that was created
+  from a session in another schema: Trino resolves that name in the creating
+  session's schema, which `information_schema.views` does not report, and the
+  walk reads it in the view's own schema.
 
 A missing table or schema gives no objects.
+
+`drop_dependents(schema, table, objects)` (the contract's template method)
+drops each requested view that the listing still ties to the table, deepest
+first, with `DROP VIEW "<catalog>"."<schema>"."<name>"`; a requested entry the
+listing does not hold is skipped and never dropped.
 
 ## Identifier quoting
 

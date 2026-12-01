@@ -25,10 +25,13 @@ from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
     close_quietly,
+    declared_drop_semantics,
     discover_and_check_env,
     emit,
     first_line,
     json_list,
+    seed_node_id,
+    seed_relation,
 )
 
 logger = logging.getLogger("validation_dependents_check")
@@ -64,7 +67,6 @@ class Verdict:
 
 def decide(
     mode: str,
-    family: str,
     situation: Situation,
     *,
     detail: str = "",
@@ -73,16 +75,19 @@ def decide(
 ) -> Verdict:
     """The decision table of ``dependents_check``.
 
-    *family* is the engine family the release expects (``schema_bound`` or
-    ``late_binding``), *detail* the text that explains the situation, *completeness*
-    the adapter's own and *has_unowned* whether a listed object is outside the
-    allowed set. A situation that a ``check`` stops on gives ``error`` and exit 1;
-    ``report`` mode gives the same ``reason`` on a ``success`` block and exit 0. A
-    bad input is exit 2 in both modes. A ``reason`` prefixes the message.
+    *detail* is the text that explains the situation, *completeness* the
+    adapter's own and *has_unowned* whether a listed object is outside the
+    allowed set. The table is the same on every engine family: a reload stops
+    on an object continuo does not own whether the engine's drop destroys it
+    (``schema_bound``) or leaves it reading a re-created table
+    (``late_binding``). A situation that a ``check`` stops on gives ``error``
+    and exit 1; ``report`` mode gives the same ``reason`` on a ``success`` block
+    and exit 0. A bad input is exit 2 in both modes. A ``reason`` prefixes the
+    message.
     """
     if situation is Situation.BAD_INPUT:
         return Verdict("error", "", 2, False, "none", detail)
-    reason, stops = _conclusion(family, situation, has_unowned)
+    reason, stops = _conclusion(situation, has_unowned)
     failed = stops and mode == "check"
     return Verdict(
         status="error" if failed else "success",
@@ -94,18 +99,17 @@ def decide(
     )
 
 
-def _conclusion(family: str, situation: Situation, has_unowned: bool) -> tuple[str, bool]:
+def _conclusion(situation: Situation, has_unowned: bool) -> tuple[str, bool]:
     """The ``reason`` a situation carries and whether a ``check`` stops on it."""
-    schema_bound = family == "schema_bound"
     if situation is Situation.ENGINE_MISMATCH:
         return "engine_mismatch", True
     if situation is Situation.UNREACHABLE:
         return "warehouse_unreachable", True
     if situation is Situation.NO_CAPABILITY:
-        return ("unowned_dependents", True) if schema_bound else ("", False)
+        return "unowned_dependents", True
     if situation is Situation.LISTING_FAILED:
-        return "", schema_bound
-    if schema_bound and has_unowned:
+        return "", True
+    if has_unowned:
         return "unowned_dependents", True
     return "", False
 
@@ -121,12 +125,6 @@ class _SeedInputs:
     allowed: frozenset[str]
 
 
-def _seed_node_id(env: Mapping[str, str]) -> str:
-    """``NODE_ID``, else ``<PROD_SCHEMA>.<TABLE_NAME>`` when both are set, else ``""``."""
-    schema, table = env.get("PROD_SCHEMA", ""), env.get("TABLE_NAME", "")
-    return env.get("NODE_ID") or (f"{schema}.{table}" if schema and table else "")
-
-
 def _seed_inputs(env: Mapping[str, str]) -> _SeedInputs:
     mode = env.get("DEPENDENTS_CHECK_MODE", "")
     if mode not in _MODES:
@@ -136,16 +134,14 @@ def _seed_inputs(env: Mapping[str, str]) -> _SeedInputs:
         raise InputError(
             f"DEPENDENTS_CHECK_ENGINE_FAMILY must be one of {', '.join(_FAMILIES)}, got {family!r}"
         )
-    for name in ("PROD_SCHEMA", "TABLE_NAME"):
-        if not env.get(name):
-            raise InputError(f"missing required env var {name}")
+    schema, table = seed_relation(env)
     allowed = json_list(env, "DEPENDENTS_CHECK_ALLOWED", required=False)
     acknowledged = json_list(env, "DEPENDENTS_CHECK_ACKNOWLEDGED", required=False)
     return _SeedInputs(
         mode=mode,
         family=family,
-        schema=env["PROD_SCHEMA"],
-        table=env["TABLE_NAME"],
+        schema=schema,
+        table=table,
         allowed=frozenset(entry.strip().lower() for entry in [*allowed, *acknowledged]),
     )
 
@@ -168,7 +164,7 @@ def _finish_seed(
     env: Mapping[str, str], drop_semantics: str, verdict: Verdict,
     dependents: list[dict[str, Any]] | None = None,
 ) -> int:
-    node_id = _seed_node_id(env)
+    node_id = seed_node_id(env)
     if verdict.exit_code == 2:
         logger.error("dependents_check %s: %s", node_id, verdict.message)
     elif verdict.reason or verdict.exit_code:
@@ -192,7 +188,7 @@ def run_dependents_check(
     try:
         return _dependents_check(env, discover)
     except Exception as exc:
-        logger.exception("dependents_check %s failed unexpectedly", _seed_node_id(env))
+        logger.exception("dependents_check %s failed unexpectedly", seed_node_id(env))
         verdict = Verdict("error", "", 2, False, "none", f"unexpected error: {first_line(exc)}")
         return _finish_seed(env, "", verdict)
 
@@ -202,10 +198,9 @@ def _dependents_check(env: Mapping[str, str], discover: Discover) -> int:
         inputs = _seed_inputs(env)
         engine, adapter_cls = discover_and_check_env(env, discover)
     except InputError as exc:
-        return _finish_seed(env, "", decide("", "", Situation.BAD_INPUT, detail=str(exc)))
+        return _finish_seed(env, "", decide("", Situation.BAD_INPUT, detail=str(exc)))
 
-    declared = getattr(adapter_cls, "drop_semantics", "")
-    drop_semantics = declared if isinstance(declared, str) else ""
+    drop_semantics = declared_drop_semantics(adapter_cls)
     adapter_family = _FAMILY_OF_DROP_SEMANTICS.get(drop_semantics)
 
     def finish(
@@ -213,7 +208,7 @@ def _dependents_check(env: Mapping[str, str], discover: Discover) -> int:
         has_unowned: bool = False, dependents: list[dict[str, Any]] | None = None,
     ) -> int:
         verdict = decide(
-            inputs.mode, inputs.family, situation,
+            inputs.mode, situation,
             detail=detail, completeness=completeness, has_unowned=has_unowned,
         )
         return _finish_seed(env, drop_semantics, verdict, dependents)
@@ -250,15 +245,11 @@ def _dependents_check(env: Mapping[str, str], discover: Discover) -> int:
     finally:
         close_quietly(adapter)
     outside = [d for d in dependents if not d["allowed"]]
-    if inputs.family == "schema_bound":
-        detail = "the reload would drop objects continuo does not own: " + ", ".join(
-            f"{d['schema']}.{d['name']} ({d['kind']}, owner {d['owner']})" for d in outside
-        )
-    else:
-        detail = (
-            f"{len(outside)} external view(s) may go stale; recreate them after the reload: "
-            + ", ".join(f"{d['schema']}.{d['name']}" for d in outside)
-        )
+    effect = "would drop" if inputs.family == "schema_bound" else "may break"
+    detail = f"the reload {effect} objects continuo does not own: " + ", ".join(
+        f"{d['schema']}.{d['name']} ({d['kind']}" + (f", owner {d['owner']})" if d["owner"] else ")")
+        for d in outside
+    )
     return finish(
         Situation.LISTED, detail if outside else "",
         completeness=listing.completeness, has_unowned=bool(outside), dependents=dependents,

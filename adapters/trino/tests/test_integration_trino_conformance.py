@@ -16,6 +16,7 @@ from continuo_engine_contract.testing.conformance import (
     AppendConformance,
     ConformanceBase,
     DependentsConformance,
+    DependentsRemovalConformance,
     IntrospectionConformance,
     StartupConformance,
     UpsertConformance,
@@ -102,9 +103,22 @@ def test_a_failed_upsert_leaves_no_stage_table(adapter, schema):
     assert _stage_tables(adapter, schema) == []
 
 
-class TestTrinoDependents(DependentsConformance):
+class _TrinoViews:
+    """Both view hooks, every name qualified with the adapter's catalog instead of the session's."""
+
     def create_view(self, adapter, view_schema, view, table_schema, table):
-        adapter._execute(
-            f'CREATE VIEW "iceberg"."{view_schema}"."{view}" AS '
-            f'SELECT "id" FROM "iceberg"."{table_schema}"."{table}"'
+        self.create_union_view(adapter, view_schema, view, [(table_schema, table)])
+
+    def create_union_view(self, adapter, view_schema, view, sources):
+        union = " UNION ALL ".join(
+            f'SELECT "id" FROM "iceberg"."{source_schema}"."{source}"' for source_schema, source in sources
         )
+        adapter._execute(f'CREATE VIEW "iceberg"."{view_schema}"."{view}" AS {union}')
+
+
+class TestTrinoDependents(_TrinoViews, DependentsConformance):
+    pass
+
+
+class TestTrinoDependentsRemoval(_TrinoViews, DependentsRemovalConformance):
+    pass

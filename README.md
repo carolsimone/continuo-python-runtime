@@ -94,8 +94,8 @@ last line of stdout, and Continuo's Go side parses it byte-for-byte
 sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
-`image_contract_mismatch`), and the op's own keys that the `dependents_check` and
-`probe_views` ops write after `reason`; a block without either keeps its bytes,
+`image_contract_mismatch`), and the op's own keys that the `dependents_check`,
+`probe_views` and `drop_dependents` ops write after `reason`; a block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
 it; never change it from this side alone. A change here that
 the Go parser has not been taught is a production outage, not a refactor.
@@ -578,20 +578,30 @@ Both shapes end up running the same runtime and the same adapter version;
 which one you pick only changes who controls the base OS layer underneath
 them.
 
-## Dependents check and view probe
+## Dependents check, view probe and dependents drop
 
-Two validation ops read the warehouse and change nothing. They run through the
-same runner image as the other validation ops (`VALIDATION_OP`), need no
-`DBT_TARGET_SCHEMA`, and print one result block as the last line of stdout.
+Three validation ops act on what reads a seed. `dependents_check` and
+`probe_views` read the warehouse and change nothing; `drop_dependents` drops the
+objects an operator acknowledged. They run through the same runner image as the
+other validation ops (`VALIDATION_OP`), need no `DBT_TARGET_SCHEMA`, and print
+one result block as the last line of stdout.
 
 A seed reload drops and recreates the seed's production table. On an engine where
 a drop destroys the objects that read the table (`drop_semantics` `cascade`,
 postgres) that takes every view, function and constraint built on the seed with
 it, including objects continuo does not own. On an engine where those objects
 survive and fail on their next read (`late_binding`, trino and duckdb) they
-may go stale. `dependents_check` lists what a reload would touch and compares it
-with what the operator has allowed or acknowledged; `probe_views` tries named
-views after a reload and says which no longer bind.
+may break once the table's columns change. `dependents_check` lists what a
+reload would touch and compares it with what the operator has allowed or
+acknowledged; `drop_dependents` removes the acknowledged objects after a reload
+on a `late_binding` engine, as `DROP ... CASCADE` already does on postgres;
+`probe_views` tries named views after a reload and says which no longer bind.
+
+Postgres lists every kind of object that reads the seed, exactly (a recursive
+`pg_depend` walk). Trino and duckdb list every view that reads it directly or
+through other views, at its depth, by parsing each view's SQL
+(`best_effort`: a view built from dynamic SQL, or one in another catalog, is
+missed); see the adapters' READMEs.
 
 `dependents_check` runs in two places. `check` runs in the seed task's own pod just
 before dbt and stops the reload with exit 1 when the check concludes it must.
@@ -628,17 +638,53 @@ After the standard keys (and `reason` when one applies): `op` (`dependents_check
 |---|---|---|---|
 | a missing or malformed input, no adapter, missing adapter env | none | exit 2 | exit 2 |
 | the adapter's family differs from `DEPENDENTS_CHECK_ENGINE_FAMILY`, or it declares none | `engine_mismatch` | exit 1 | exit 0 |
-| the adapter cannot list dependents, `schema_bound` | `unowned_dependents` | exit 1 | exit 0 |
-| the adapter cannot list dependents, `late_binding` | none | exit 0 | exit 0 |
+| the adapter cannot list dependents | `unowned_dependents` | exit 1 | exit 0 |
 | the connection fails | `warehouse_unreachable` | exit 1 | exit 0 |
-| the listing fails, `schema_bound` | none | exit 1 | exit 0 |
-| the listing fails, `late_binding` | none | exit 0 | exit 0 |
-| listed, `schema_bound`, an object is not allowed | `unowned_dependents` | exit 1 | exit 0 |
-| anything else listed (on `late_binding` the objects not allowed are external views that may go stale, named in `message`) | none | exit 0 | exit 0 |
+| the listing fails | none | exit 1 | exit 0 |
+| listed, an object is not allowed | `unowned_dependents` | exit 1 | exit 0 |
+| anything else listed | none | exit 0 | exit 0 |
 
-A seed table that does not exist yet has no dependents and passes. A stop's
-`message` starts with its `reason` and names each object outside the set as
-`<schema>.<name> (<kind>, owner <owner>)`.
+The table is the same on both families: a reload stops on an object continuo
+does not own whether the engine's drop destroys it (`schema_bound`) or leaves
+it reading a re-created table (`late_binding`). A seed table that does not
+exist yet has no dependents and passes. A stop's `message` starts with its
+`reason` and names each object outside the set as `<schema>.<name> (<kind>,
+owner <owner>)`, or `<schema>.<name> (<kind>)` when the engine records no
+owner.
+
+### `drop_dependents`
+
+Runs after a seed's reload succeeds on a `late_binding` engine, with the
+objects the operator acknowledged. Its inputs:
+
+| Variable | Meaning |
+|---|---|
+| `PROD_SCHEMA`, `TABLE_NAME` | The seed's production relation. |
+| `DROP_DEPENDENTS_OBJECTS` | Required JSON array of `"<schema>.<name>"`, split on the first dot. `[]` drops nothing and does not connect. |
+| `NODE_ID` | Optional; the block's `unique_id`. Default `<PROD_SCHEMA>.<TABLE_NAME>`. |
+
+The op lists the seed's dependents once and drops each requested object the
+listing holds, deepest first, through the adapter's `DependentsRemoval`. An
+entry matches a listed object when, trimmed and in lower case, it equals
+`<schema>.<name>` in lower case. An entry the listing does not hold is skipped
+and never dropped: the op drops nothing it cannot tie to the seed. A drop that
+fails does not stop the others. On a `cascade` engine (postgres) it drops
+nothing and does not connect: the load's `DROP ... CASCADE` already removed the
+objects, and `message` says so.
+
+The block has `op` (`drop_dependents`), `drop_semantics` (the adapter's),
+`dropped` (`{schema, name, kind, depth}` in the order dropped), `skipped` (the
+entries as given) and `failed` (`{schema, name, kind, depth, error}`, `error`
+the first line of the failure, at most 500 characters). `message` names each
+failed and skipped object.
+
+| Situation | `reason` | exit |
+|---|---|---|
+| a missing or malformed input, no adapter, missing adapter env, a `late_binding` adapter that is not a `DependentsRemoval`, an adapter with no known `drop_semantics`, an unexpected error | none | 2 |
+| the connection fails; nothing is dropped | `warehouse_unreachable` | 1 |
+| the listing fails; nothing is dropped | none | 1 |
+| a drop failed | `drop_failed` | 1 |
+| every object dropped or skipped, a `cascade` engine, or no objects | none | 0 |
 
 ### `probe_views`
 

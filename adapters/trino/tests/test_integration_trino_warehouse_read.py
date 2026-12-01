@@ -134,3 +134,22 @@ def test_probe_names_a_view_that_no_longer_binds(warehouse):
     assert [(v["name"], v["ok"]) for v in block["views"]] == [("ok", True), ("broken", False)]
     assert block["views"][1]["error"] and "\n" not in block["views"][1]["error"]
     assert block["message"] == f"1 of 2 views failed: {s}.broken"
+
+
+def test_drop_dependents_drops_a_view_the_reload_broke(warehouse):
+    """After a reload that changed the seed's columns, the view no longer binds and is still dropped."""
+    adapter, s, other = warehouse
+    adapter._execute(f'CREATE TABLE "iceberg"."{s}"."seed" (id integer)')
+    _view(adapter, other, "ext", s, "seed")
+    adapter._execute(f'DROP TABLE "iceberg"."{s}"."seed"')
+    adapter._execute(f'CREATE TABLE "iceberg"."{s}"."seed" (other varchar)')
+    with pytest.raises(Exception):
+        adapter._execute(f'SELECT * FROM "iceberg"."{other}"."ext"')
+    code, block = _run(
+        "drop_dependents", PROD_SCHEMA=s, TABLE_NAME="seed", DROP_DEPENDENTS_OBJECTS=json.dumps([f"{other}.ext"]),
+    )
+    assert code == 0 and [(d["schema"], d["name"]) for d in block["dropped"]] == [(other, "ext")]
+    views = adapter._execute(
+        f"SELECT table_name FROM \"iceberg\".information_schema.views WHERE table_schema = '{other}'"
+    )
+    assert views == []

@@ -276,12 +276,13 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         ``best_effort``: it misses a view that builds its SQL dynamically and a
         view in another catalog. A missing table or schema gives no objects.
         """
+        seed = QualifiedTable.of(schema, table)
         return Dependents(
             objects=dependent_views(
                 self._gateway.views(),
                 catalog=self._gateway.catalog_name,
-                schema=schema,
-                table=table,
+                schema=seed.schema.name,
+                table=seed.table.name,
                 dialect="duckdb",
             ),
             completeness="best_effort",

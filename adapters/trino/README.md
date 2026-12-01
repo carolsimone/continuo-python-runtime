@@ -114,7 +114,11 @@ The result's `completeness` is `best_effort`, because the walk reads SQL text.
 It misses:
 
 - a view that builds its SQL dynamically;
-- a view in another catalog (only the adapter's catalog is read).
+- a view in another catalog (only the adapter's catalog is read);
+- a view whose SQL names a relation without a schema and that was created
+  from a session in another schema: Trino resolves that name in the creating
+  session's schema, which `information_schema.views` does not report, and the
+  walk reads it in the view's own schema.
 
 A missing table or schema gives no objects.
 

@@ -1,9 +1,9 @@
 """Conformance tests for the engine contract.
 
-One test class per capability, plus :class:`StartupConformance`, which every
-adapter runs: :class:`IntrospectionConformance`, :class:`AppendConformance`,
+:class:`StartupConformance`, which every adapter runs, plus one test class per
+capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
 :class:`UpsertConformance`, :class:`DependentsConformance` and
-:class:`DependentsRemovalConformance`. An adapter's integration suite subclasses
+:class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
 ``StartupConformance`` and the classes for exactly the capabilities it declares,
 and runs them against its real engine; a bring-your-own adapter can do the same::
 
@@ -653,6 +653,20 @@ class DependentsRemovalConformance(ViewsConformanceBase):
         result = adapter.drop_dependents(schema, table, [f"{schema}.{asked}"])
         self.expect_drop(result, [(schema, asked, 1)])
         self.expect_dependents(adapter, schema, table, [(schema, kept, "view", 1)])
+
+    def test_drop_dependents_leaves_a_view_on_the_view_it_drops(self, adapter, schema):
+        """A drop takes only the object asked for: the view on it stays, and reads it again once re-created."""
+        table = self.new_table(adapter, schema, COLUMNS)
+        suffix = uuid.uuid4().hex[:8]
+        first, second = f"conf_v1_{suffix}", f"conf_v2_{suffix}"
+        self.create_view(adapter, schema, first, schema, table)
+        self.create_view(adapter, schema, second, schema, first)
+        result = adapter.drop_dependents(schema, table, [f"{schema}.{first}"])
+        self.expect_drop(result, [(schema, first, 1)])
+        self.create_view(adapter, schema, first, schema, table)
+        self.expect_dependents(
+            adapter, schema, table, [(schema, first, "view", 1), (schema, second, "view", 2)]
+        )
 
     def test_drop_dependents_matches_an_entry_in_another_letter_case(self, adapter, schema):
         table = self.new_table(adapter, schema, COLUMNS)

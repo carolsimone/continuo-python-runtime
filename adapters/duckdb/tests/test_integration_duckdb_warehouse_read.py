@@ -215,3 +215,22 @@ def test_probe_of_an_unreachable_lake_never_fails(refusing_catalog):
     assert code == 0 and block["status"] == "success" and block["failures"] == 0
     assert block["checked"] is False and block["reason"] == "warehouse_unreachable" and block["views"] == []
     assert block["message"].startswith("warehouse_unreachable: ")
+
+
+def test_drop_dependents_drops_a_view_the_reload_broke(lake):
+    """After a reload that changed the seed's columns, the view no longer binds and is still dropped."""
+    adapter, s = lake
+    for statement in (
+        f'CREATE TABLE "{s}"."seed" (id integer)',
+        f'CREATE VIEW "{s}"."ext" AS SELECT id FROM "{s}"."seed"',
+        f'DROP TABLE "{s}"."seed"',
+        f'CREATE TABLE "{s}"."seed" (other varchar)',
+    ):
+        adapter.fetch(statement)
+    with pytest.raises(Exception, match="id"):
+        adapter.fetch(f'SELECT * FROM "{s}"."ext"')
+    code, block = _run(
+        "drop_dependents", PROD_SCHEMA=s, TABLE_NAME="seed", DROP_DEPENDENTS_OBJECTS=json.dumps([f"{s}.ext"]),
+    )
+    assert code == 0 and [d["name"] for d in block["dropped"]] == ["ext"]
+    assert _views_in(adapter, s) == []

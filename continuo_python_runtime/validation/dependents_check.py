@@ -25,11 +25,13 @@ from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
     close_quietly,
+    declared_drop_semantics,
     discover_and_check_env,
     emit,
     first_line,
     json_list,
     seed_node_id,
+    seed_relation,
 )
 
 logger = logging.getLogger("validation_dependents_check")
@@ -132,16 +134,14 @@ def _seed_inputs(env: Mapping[str, str]) -> _SeedInputs:
         raise InputError(
             f"DEPENDENTS_CHECK_ENGINE_FAMILY must be one of {', '.join(_FAMILIES)}, got {family!r}"
         )
-    for name in ("PROD_SCHEMA", "TABLE_NAME"):
-        if not env.get(name):
-            raise InputError(f"missing required env var {name}")
+    schema, table = seed_relation(env)
     allowed = json_list(env, "DEPENDENTS_CHECK_ALLOWED", required=False)
     acknowledged = json_list(env, "DEPENDENTS_CHECK_ACKNOWLEDGED", required=False)
     return _SeedInputs(
         mode=mode,
         family=family,
-        schema=env["PROD_SCHEMA"],
-        table=env["TABLE_NAME"],
+        schema=schema,
+        table=table,
         allowed=frozenset(entry.strip().lower() for entry in [*allowed, *acknowledged]),
     )
 
@@ -200,8 +200,7 @@ def _dependents_check(env: Mapping[str, str], discover: Discover) -> int:
     except InputError as exc:
         return _finish_seed(env, "", decide("", Situation.BAD_INPUT, detail=str(exc)))
 
-    declared = getattr(adapter_cls, "drop_semantics", "")
-    drop_semantics = declared if isinstance(declared, str) else ""
+    drop_semantics = declared_drop_semantics(adapter_cls)
     adapter_family = _FAMILY_OF_DROP_SEMANTICS.get(drop_semantics)
 
     def finish(

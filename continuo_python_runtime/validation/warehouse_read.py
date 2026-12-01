@@ -40,6 +40,20 @@ def seed_node_id(env: Mapping[str, str]) -> str:
     return env.get("NODE_ID") or (f"{schema}.{table}" if schema and table else "")
 
 
+def seed_relation(env: Mapping[str, str]) -> tuple[str, str]:
+    """The seed's production relation, ``(PROD_SCHEMA, TABLE_NAME)``; both are required."""
+    for name in ("PROD_SCHEMA", "TABLE_NAME"):
+        if not env.get(name):
+            raise InputError(f"missing required env var {name}")
+    return env["PROD_SCHEMA"], env["TABLE_NAME"]
+
+
+def declared_drop_semantics(adapter_cls: type) -> str:
+    """The adapter class's ``drop_semantics``, or ``""`` when it declares none (or not a string)."""
+    declared = getattr(adapter_cls, "drop_semantics", "")
+    return declared if isinstance(declared, str) else ""
+
+
 def first_line(exc: BaseException) -> str:
     """The first line of an exception's text, at most ``MAX_TEXT`` characters, never empty."""
     text = str(exc).strip()

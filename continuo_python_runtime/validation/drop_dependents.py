@@ -28,16 +28,19 @@ from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
     close_quietly,
+    declared_drop_semantics,
     discover_and_check_env,
     emit,
     first_line,
     json_list,
     seed_node_id,
+    seed_relation,
 )
 
 logger = logging.getLogger("validation_drop_dependents")
 
-_OBJECTS = "DROP_DEPENDENTS_OBJECTS"
+# The env var naming the objects to drop.
+_OBJECTS_VAR = "DROP_DEPENDENTS_OBJECTS"
 
 
 @dataclass(frozen=True)
@@ -48,15 +51,13 @@ class _DropInputs:
 
 
 def _drop_inputs(env: Mapping[str, str]) -> _DropInputs:
-    for name in ("PROD_SCHEMA", "TABLE_NAME"):
-        if not env.get(name):
-            raise InputError(f"missing required env var {name}")
-    objects = json_list(env, _OBJECTS, required=True)
+    schema, table = seed_relation(env)
+    objects = json_list(env, _OBJECTS_VAR, required=True)
     for entry in objects:
-        schema, dot, name = entry.strip().partition(".")
-        if not dot or not schema or not name:
-            raise InputError(f"{_OBJECTS} entry {entry!r} is not <schema>.<name>")
-    return _DropInputs(env["PROD_SCHEMA"], env["TABLE_NAME"], objects)
+        entry_schema, dot, entry_name = entry.strip().partition(".")
+        if not dot or not entry_schema or not entry_name:
+            raise InputError(f"{_OBJECTS_VAR} entry {entry!r} is not <schema>.<name>")
+    return _DropInputs(schema, table, objects)
 
 
 def _fields(drop_semantics: str, outcome: DroppedDependents | None) -> dict[str, Any]:
@@ -114,8 +115,7 @@ def _drop_dependents(env: Mapping[str, str], discover: Discover) -> int:
     except InputError as exc:
         return _finish(env, 2, str(exc))
     seed = f"{inputs.schema}.{inputs.table}"
-    declared = getattr(adapter_cls, "drop_semantics", "")
-    drop_semantics = declared if isinstance(declared, str) else ""
+    drop_semantics = declared_drop_semantics(adapter_cls)
     if drop_semantics == "cascade":
         logger.info("drop_dependents %s: engine %r drops with CASCADE; nothing to drop", seed, engine)
         return _finish(
@@ -126,7 +126,7 @@ def _drop_dependents(env: Mapping[str, str], discover: Discover) -> int:
         )
     if drop_semantics != "late_binding":
         return _finish(
-            env, 2, f"engine {engine!r} declares no known drop_semantics, got {declared!r}",
+            env, 2, f"engine {engine!r} declares no known drop_semantics, got {drop_semantics!r}",
             drop_semantics,
         )
     if not issubclass(adapter_cls, DependentsRemoval):

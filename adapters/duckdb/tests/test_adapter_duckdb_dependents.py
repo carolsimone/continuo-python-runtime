@@ -50,3 +50,9 @@ def test_dropping_a_dependent_of_another_kind_raises_and_drops_nothing(warehouse
 
 def test_the_lake_warehouse_declares_dependents_removal(warehouse):
     assert isinstance(warehouse, DependentsRemoval)
+
+
+def test_dependents_validates_its_names_before_reading_the_views(warehouse, gateway):
+    with pytest.raises(ValueError, match="identifier"):
+        warehouse.dependents("", "seed")
+    assert gateway.calls == []

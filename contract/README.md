@@ -17,11 +17,12 @@ validation runner alike — and every engine adapter library. Eight modules:
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
 
-`ensure_single_read` is why this package has a runtime dependency —
-[sqlglot](https://pypi.org/project/sqlglot/), pinned exactly — where it
-previously had none. Deciding "is this one read query?" means parsing it, and
-that rule is engine-independent: every adapter needs the same one, so it lives
-here rather than being reimplemented per engine. Adapters call it with their
+`ensure_single_read` and `dependent_views` are why this package has a runtime
+dependency — [sqlglot](https://pypi.org/project/sqlglot/), pinned exactly.
+Deciding "is this one read query?" and "which relations does this view read?"
+both mean parsing SQL, and both rules are engine-independent: every adapter
+needs the same ones, so they live here rather than being reimplemented per
+engine. Adapters call it with their
 own dialect (`"postgres"`, `"trino"`, …) and it raises `ValueError` on
 anything that is not exactly one query — no sqlglot exception escapes, so
 callers never import sqlglot to handle a rejected read.

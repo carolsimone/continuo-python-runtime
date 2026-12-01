@@ -223,6 +223,20 @@ class _NoopDropWarehouse(_MemoryWarehouse):
         pass
 
 
+class _CascadingDropWarehouse(_MemoryWarehouse):
+    """Drops a view together with every view that reads it."""
+
+    def _drop_dependent(self, dependent):
+        doomed = {(dependent.schema, dependent.name)}
+        while True:
+            more = {v for v, sources in self.views.items() if doomed.intersection(sources)} - doomed
+            if not more:
+                break
+            doomed |= more
+        for view in doomed:
+            self.views.pop(view, None)
+
+
 class _MemoryRemovalCase(_ReadsMemory, DependentsRemovalConformance):
     pass
 
@@ -263,3 +277,9 @@ def test_the_suite_catches_a_drop_that_leaves_the_view():
     with pytest.raises(AssertionError, match="lists"):
         _MemoryRemovalCase().test_drop_dependents_drops_the_requested_views_deepest_first(
             _NoopDropWarehouse(), "conf")
+
+
+def test_the_suite_catches_a_drop_that_takes_the_views_on_it():
+    with pytest.raises(AssertionError, match="lists"):
+        _MemoryRemovalCase().test_drop_dependents_leaves_a_view_on_the_view_it_drops(
+            _CascadingDropWarehouse(), "conf")

@@ -381,8 +381,8 @@ def test_main_runs_the_warehouse_check_without_a_candidate_schema(monkeypatch, c
     monkeypatch.setenv("VALIDATION_OP", "warehouse_check")
     monkeypatch.delenv("DBT_TARGET_SCHEMA", raising=False)
     monkeypatch.delenv("TABLE_NAME", raising=False)
-    # The test environment installs every adapter of the workspace, or none of
-    # their connection env, so the check cannot run: exit 2, one block.
+    # The test environment installs every adapter of the workspace and sets none
+    # of their connection env, so the check cannot run: exit 2, one block.
     with pytest.raises(SystemExit) as exc:
         runner.main()
     assert exc.value.code == 2

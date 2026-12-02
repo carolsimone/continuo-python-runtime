@@ -138,8 +138,13 @@ class _SeedInputs:
     allowed: frozenset[str]
 
 
+def _mode(env: Mapping[str, str]) -> str:
+    """``DEPENDENTS_CHECK_MODE`` as given, ``""`` when unset; :func:`_seed_inputs` checks it."""
+    return env.get("DEPENDENTS_CHECK_MODE", "")
+
+
 def _seed_inputs(env: Mapping[str, str]) -> _SeedInputs:
-    mode = env.get("DEPENDENTS_CHECK_MODE", "")
+    mode = _mode(env)
     if mode not in _MODES:
         raise InputError(f"DEPENDENTS_CHECK_MODE must be one of {', '.join(_MODES)}, got {mode!r}")
     family = env.get("DEPENDENTS_CHECK_ENGINE_FAMILY", "")
@@ -164,7 +169,7 @@ def _seed_fields(
 ) -> dict[str, Any]:
     return {
         "op": "dependents_check",
-        "mode": env.get("DEPENDENTS_CHECK_MODE", ""),
+        "mode": _mode(env),
         "checked": verdict.checked,
         "engine_family": env.get("DEPENDENTS_CHECK_ENGINE_FAMILY", ""),
         "drop_semantics": drop_semantics,
@@ -204,7 +209,7 @@ def run_dependents_check(
     except Exception as exc:
         logger.exception("dependents_check %s failed unexpectedly", seed_node_id(env))
         verdict = decide(
-            env.get("DEPENDENTS_CHECK_MODE", ""), Situation.UNEXPECTED_ERROR,
+            _mode(env), Situation.UNEXPECTED_ERROR,
             detail=f"unexpected error: {first_line(exc)}",
         )
         return _finish_seed(env, "", verdict)
@@ -215,7 +220,7 @@ def _dependents_check(env: Mapping[str, str], discover: Discover) -> int:
         inputs = _seed_inputs(env)
         engine, adapter_cls = discover_and_check_env(env, discover)
     except InputError as exc:
-        verdict = decide(env.get("DEPENDENTS_CHECK_MODE", ""), Situation.BAD_INPUT, detail=str(exc))
+        verdict = decide(_mode(env), Situation.BAD_INPUT, detail=str(exc))
         return _finish_seed(env, "", verdict)
 
     drop_semantics = declared_drop_semantics(adapter_cls)

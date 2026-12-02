@@ -1,12 +1,8 @@
 """Unit tests for the warehouse_check op: fake adapters, no warehouse."""
-import contextlib
-import io
-import json
 import logging
 
 import pytest
 
-from continuo_engine_contract import result
 from continuo_engine_contract.port import AdapterDiscoveryError
 from continuo_python_runtime.validation import warehouse_check
 from tests.warehouse_read_fakes import adapter_class, run_op
@@ -14,8 +10,8 @@ from tests.warehouse_read_fakes import adapter_class, run_op
 CHECK = {"VALIDATION_OP": "warehouse_check"}
 
 
-def _check(env, cls):
-    return run_op(warehouse_check.run_warehouse_check, env, cls)
+def _check(env, cls=None, *, discover=None):
+    return run_op(warehouse_check.run_warehouse_check, env, cls, discover=discover)
 
 
 def test_a_warehouse_that_answers_passes_and_the_adapter_is_closed():
@@ -77,10 +73,7 @@ def test_a_discovery_failure_exits_2():
     def discover():
         raise AdapterDiscoveryError("no engine adapter installed")
 
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        code = warehouse_check.run_warehouse_check(dict(CHECK), discover=discover)
-    block = json.loads(out.getvalue().splitlines()[-2])
+    code, block = _check(CHECK, discover=discover)
     assert code == 2 and block["status"] == "error" and "reason" not in block
     assert block["message"] == "no engine adapter installed" and block["engine"] == ""
 
@@ -89,11 +82,8 @@ def test_an_unexpected_exception_still_prints_one_error_block(caplog):
     def discover():
         raise RuntimeError("boom")
 
-    out = io.StringIO()
-    with caplog.at_level(logging.ERROR, logger="validation_warehouse_check"), contextlib.redirect_stdout(out):
-        code = warehouse_check.run_warehouse_check(dict(CHECK), discover=discover)
-    block = json.loads(out.getvalue().splitlines()[-2])
-    assert out.getvalue().count(result.SENTINEL_BEGIN) == 1
+    with caplog.at_level(logging.ERROR, logger="validation_warehouse_check"):
+        code, block = _check(CHECK, discover=discover)
     assert code == 2 and block["status"] == "error" and block["message"] == "unexpected error: boom"
     assert any(r.exc_info for r in caplog.records)
 

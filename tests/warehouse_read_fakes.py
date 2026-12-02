@@ -73,15 +73,16 @@ def adapter_class(drop_semantics, *, listing=None, capability=True, connect_erro
     return _Adapter
 
 
-def run_op(run, env, cls):
+def run_op(run, env, cls=None, *, discover=None):
     """Run the op function *run* with *env* and a discovery of *cls*; return ``(exit_code, block)``.
 
-    Asserts the block is the one and only block, the last line on stdout, and that
-    its body parses as JSON.
+    *discover*, when given, replaces the discovery of *cls* (for a discovery that
+    fails). Asserts the block is the one and only block, the last line on stdout,
+    and that its body parses as JSON.
     """
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = run(dict(env), discover=lambda: ("fake", cls))
+        code = run(dict(env), discover=discover or (lambda: ("fake", cls)))
     lines = out.getvalue().splitlines()
     assert out.getvalue().count(result.SENTINEL_BEGIN) == 1
     assert lines[-3] == result.SENTINEL_BEGIN and lines[-1] == result.SENTINEL_END

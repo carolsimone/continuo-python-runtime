@@ -139,6 +139,9 @@ def test_the_warehouse_check_runs_against_every_engines_real_warehouse():
             f"the warehouse_check step of engine {engine!r} must assert a pass and a failure"
         )
         assert '"reason":"warehouse_unreachable"' in step
+        assert f"cannot connect to the warehouse (engine '{engine}')" in step, (
+            f"the warehouse_check step of engine {engine!r} must assert the failure's message"
+        )
 
 
 def test_the_image_workflow_runs_when_the_image_tests_or_pins_change():

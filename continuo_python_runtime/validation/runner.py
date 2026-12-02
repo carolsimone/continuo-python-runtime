@@ -40,7 +40,9 @@ Every op that takes ``DBT_TARGET_SCHEMA`` (the node ops and ``ensure_schema``/
 ``drop_schema``) creates, drops and builds only in a candidate schema: a name that
 is ``_candidate_`` followed by one or more ASCII letters, digits or underscores.
 Any other name, a production schema such as ``analytics`` included, is refused
-with exit 2 before any input is read or any adapter is found.
+with exit 2 before any input is read or any adapter is found. ``drop_dependents``
+takes no candidate schema: it drops, in production, only an object its request
+names and the warehouse lists as reading the seed.
 
 The engine adapter is discovered from the single installed
 ``continuo_engine.adapters`` entry point — each runner image installs exactly one.
@@ -147,7 +149,7 @@ _SCHEMA_OPS = ("ensure_schema", "drop_schema")
 _CANDIDATE_SCHEMA = re.compile(r"_candidate_[A-Za-z0-9_]+")
 # The ops that read their own inputs and need no candidate schema: the warehouse
 # check and the ops on a seed's dependents.
-_WAREHOUSE_OPS = {
+_OPS_WITHOUT_A_CANDIDATE_SCHEMA = {
     "warehouse_check": warehouse_check.run_warehouse_check,
     "dependents_check": dependents_check.run_dependents_check,
     "probe_views": probe_views.run_probe_views,
@@ -169,23 +171,23 @@ def main() -> None:
     and take no table. The warehouse check (``warehouse_check``) and the ops
     on a seed's dependents (``dependents_check``, ``probe_views``,
     ``drop_dependents``) read their own inputs, need no candidate schema and
-    exit with the code their own module's function returns. An unknown op is refused before any input is read, and a
-    ``DBT_TARGET_SCHEMA`` that is not a candidate schema before any other input
-    is read or any adapter is found.
+    exit with the code their own module's function returns. An unknown op is
+    refused before any input is read, and a ``DBT_TARGET_SCHEMA`` that is not a
+    candidate schema before any other input is read or any adapter is found.
     """
     logging.basicConfig(
         level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s"
     )
     op = os.environ.get("VALIDATION_OP", "build_from_sql")
-    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_WAREHOUSE_OPS):
+    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_OPS_WITHOUT_A_CANDIDATE_SCHEMA):
         target_schema = os.environ.get("DBT_TARGET_SCHEMA", "")
         unique_id = _node_id() or (f"schema.{target_schema}" if target_schema else "")
         logger.error("unknown VALIDATION_OP %r", op)
         print(result.result_block("error", f"unknown VALIDATION_OP {op!r}",
                                   unique_id=unique_id), flush=True)
         sys.exit(2)
-    if op in _WAREHOUSE_OPS:
-        code = _WAREHOUSE_OPS[op](os.environ)
+    if op in _OPS_WITHOUT_A_CANDIDATE_SCHEMA:
+        code = _OPS_WITHOUT_A_CANDIDATE_SCHEMA[op](os.environ)
         if code:
             sys.exit(code)
         return
@@ -196,6 +198,8 @@ def main() -> None:
             "and builds only in a schema named _candidate_ followed by letters, digits or underscores"
         )
         logger.error("%s", msg)
+        # Like the other early input failures, the block is named by NODE_ID
+        # alone: the refused name appears once, quoted, in the message.
         print(result.result_block("error", msg, unique_id=_node_id()), flush=True)
         sys.exit(2)
 

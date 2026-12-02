@@ -9,8 +9,9 @@ name: image-smoke
 #
 #   1. tests/test_image_smoke_validation.py -m image  (6 tests)
 #   2. VALIDATION_OP=warehouse_check against a REAL warehouse stack
-#      (tests/smoke/<engine>-stack): it passes with the stack's login and fails
-#      with exit 1 and reason warehouse_unreachable with a wrong one
+#      (tests/smoke/<engine>-stack): it passes as the stack is set up, and fails
+#      with exit 1 and reason warehouse_unreachable with a wrong password
+#      (postgres, duckdb) or a closed port (trino)
 #   3. the smoke node tests/smoke/node_smoke against the same stack, asserting
 #      the success sentinel and 3 rows
 #   4. duckdb only: the baked extensions load offline as uid 65532
@@ -197,6 +198,7 @@ jobs:
           cat "$RUNNER_TEMP/warehouse-check-fail.out"
           test "$code" -eq 1
           grep -q '"reason":"warehouse_unreachable"' "$RUNNER_TEMP/warehouse-check-fail.out"
+          grep -q "cannot connect to the warehouse (engine 'trino')" "$RUNNER_TEMP/warehouse-check-fail.out"
         shell: bash
       - name: Seed source table (trino)
         if: inputs.engine == 'trino'
@@ -266,6 +268,7 @@ jobs:
           cat "$RUNNER_TEMP/warehouse-check-fail.out"
           test "$code" -eq 1
           grep -q '"reason":"warehouse_unreachable"' "$RUNNER_TEMP/warehouse-check-fail.out"
+          grep -q "cannot connect to the warehouse (engine 'duckdb')" "$RUNNER_TEMP/warehouse-check-fail.out"
         shell: bash
       - name: Seed source table (duckdb)
         if: inputs.engine == 'duckdb'

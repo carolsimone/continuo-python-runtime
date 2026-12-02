@@ -600,7 +600,11 @@ digits or underscores, the names continuo gives the schemas of a release check:
 So a request can never make the runner drop or build in a production schema.
 `build_from_prod` still reads its shape from `PROD_SCHEMA`; it builds in the
 candidate schema. The ops on a seed's dependents take no candidate schema (see
-below).
+below). `dependents_check` and `probe_views` only read; `drop_dependents` is the
+one op that drops in a production schema, and only what a seed's reload leaves
+behind: an object its request names and the warehouse lists as reading the
+seed, the outside views an operator acknowledged. A request that names any
+other object drops nothing.
 
 ### `warehouse_check`
 

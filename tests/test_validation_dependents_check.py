@@ -259,10 +259,8 @@ def test_a_discovery_failure_exits_2_in_check_mode_and_0_in_report_mode(mode, co
     def discover():
         raise AdapterDiscoveryError("no engine adapter installed")
 
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        got = dependents_check.run_dependents_check(with_env(CHECK, DEPENDENTS_CHECK_MODE=mode), discover=discover)
-    block = json.loads(out.getvalue().splitlines()[-2])
+    got, block = run_op(
+        dependents_check.run_dependents_check, with_env(CHECK, DEPENDENTS_CHECK_MODE=mode), discover=discover)
     assert got == code and block["status"] == "error" and "reason" not in block
     assert "no engine adapter installed" in block["message"]
 
@@ -378,11 +376,8 @@ def test_an_unexpected_exception_exits_0_in_report_mode(caplog):
     def discover():
         raise RuntimeError("boom")
 
-    out = io.StringIO()
-    with caplog.at_level(logging.ERROR, logger="validation_dependents_check"), contextlib.redirect_stdout(out):
-        code = dependents_check.run_dependents_check(dict(REPORT), discover=discover)
-    block = json.loads(out.getvalue().splitlines()[-2])
-    assert out.getvalue().count(result.SENTINEL_BEGIN) == 1
+    with caplog.at_level(logging.ERROR, logger="validation_dependents_check"):
+        code, block = run_op(dependents_check.run_dependents_check, REPORT, discover=discover)
     assert code == 0 and block["status"] == "error" and "boom" in block["message"]
     assert any(r.exc_info for r in caplog.records)
 

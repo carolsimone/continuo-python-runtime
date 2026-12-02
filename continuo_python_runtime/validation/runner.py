@@ -23,6 +23,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   via the engine adapter and creates nothing — a test whose compiled SQL names
   a column a candidate change dropped or renamed fails the release at its
   source, before any table is built.
+- ``warehouse_check``: connect to the warehouse and run ``SELECT 1``, the probe of a
+  worker's warehouse start-up check. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``dependents_check``: before a seed's production table is reloaded, list the objects
   (``PROD_SCHEMA``.``TABLE_NAME``) that read it and compare them with the operator's
   allowed and acknowledged lists. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
@@ -34,6 +36,12 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
   The inputs and the result block of each op are in its own module.
 
+Every op that takes ``DBT_TARGET_SCHEMA`` (the node ops and ``ensure_schema``/
+``drop_schema``) creates, drops and builds only in a candidate schema: a name that
+is ``_candidate_`` followed by one or more ASCII letters, digits or underscores.
+Any other name, a production schema such as ``analytics`` included, is refused
+with exit 2 before any input is read or any adapter is found.
+
 The engine adapter is discovered from the single installed
 ``continuo_engine.adapters`` entry point — each runner image installs exactly one.
 stdout is reserved exclusively for the runner's one structured ``result_block``,
@@ -44,6 +52,7 @@ import csv
 import json
 import logging
 import os
+import re
 import sys
 
 from continuo_engine_contract import result  # type: ignore[import-untyped]
@@ -53,7 +62,13 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 )
 from continuo_python_runtime.csv_readers import reader_for
 from continuo_python_runtime.csv_source import check_header, parse_csv_uri
-from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views, s3
+from continuo_python_runtime.validation import (
+    dependents_check,
+    drop_dependents,
+    probe_views,
+    s3,
+    warehouse_check,
+)
 
 logger = logging.getLogger("validation_runner")
 
@@ -125,8 +140,15 @@ def load_candidate_spec() -> dict:
 
 _NODE_OPS = ("build_from_sql", "build_from_prod", "build_from_columns", "check_binds")
 _SCHEMA_OPS = ("ensure_schema", "drop_schema")
-# The ops on a seed's dependents: each reads its own inputs and needs no candidate schema.
-_DEPENDENTS_OPS = {
+# The only schemas the node and schema ops create, drop and build in: the literal
+# prefix and one or more ASCII letters, digits or underscores, the names continuo
+# gives its candidate schemas. A production schema never matches, so a request
+# cannot make the runner drop or build in one.
+_CANDIDATE_SCHEMA = re.compile(r"_candidate_[A-Za-z0-9_]+")
+# The ops that read their own inputs and need no candidate schema: the warehouse
+# check and the ops on a seed's dependents.
+_WAREHOUSE_OPS = {
+    "warehouse_check": warehouse_check.run_warehouse_check,
     "dependents_check": dependents_check.run_dependents_check,
     "probe_views": probe_views.run_probe_views,
     "drop_dependents": drop_dependents.run_drop_dependents,
@@ -144,28 +166,38 @@ def main() -> None:
     Schema ops (``ensure_schema``/``drop_schema``) act on the whole candidate
     schema — the executor schedules them as one-shot engine-image Jobs to own
     the candidate-schema lifecycle without connecting to the warehouse itself —
-    and take no table. The ops on a seed's dependents (``dependents_check``,
-    ``probe_views``, ``drop_dependents``) read their own inputs, need no
-    candidate schema and exit with the code their own module's function
-    returns. An unknown op is refused before any input is read.
+    and take no table. The warehouse check (``warehouse_check``) and the ops
+    on a seed's dependents (``dependents_check``, ``probe_views``,
+    ``drop_dependents``) read their own inputs, need no candidate schema and
+    exit with the code their own module's function returns. An unknown op is refused before any input is read, and a
+    ``DBT_TARGET_SCHEMA`` that is not a candidate schema before any other input
+    is read or any adapter is found.
     """
     logging.basicConfig(
         level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s"
     )
     op = os.environ.get("VALIDATION_OP", "build_from_sql")
-    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_DEPENDENTS_OPS):
+    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_WAREHOUSE_OPS):
         target_schema = os.environ.get("DBT_TARGET_SCHEMA", "")
         unique_id = _node_id() or (f"schema.{target_schema}" if target_schema else "")
         logger.error("unknown VALIDATION_OP %r", op)
         print(result.result_block("error", f"unknown VALIDATION_OP {op!r}",
                                   unique_id=unique_id), flush=True)
         sys.exit(2)
-    if op in _DEPENDENTS_OPS:
-        code = _DEPENDENTS_OPS[op](os.environ)
+    if op in _WAREHOUSE_OPS:
+        code = _WAREHOUSE_OPS[op](os.environ)
         if code:
             sys.exit(code)
         return
     schema = _require("DBT_TARGET_SCHEMA")
+    if not _CANDIDATE_SCHEMA.fullmatch(schema):
+        msg = (
+            f"DBT_TARGET_SCHEMA {schema!r} is not a candidate schema: validation creates, drops "
+            "and builds only in a schema named _candidate_ followed by letters, digits or underscores"
+        )
+        logger.error("%s", msg)
+        print(result.result_block("error", msg, unique_id=_node_id()), flush=True)
+        sys.exit(2)
 
     # Gather op-specific inputs and identity BEFORE touching the adapter, surfacing
     # input errors as a structured block (preserves the prior contract + exit codes).

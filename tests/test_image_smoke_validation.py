@@ -67,3 +67,37 @@ def test_default_command_is_the_node_harness():
     )
     assert proc.returncode != 0
     assert "NODE_ID" in proc.stdout + proc.stderr
+
+
+@pytest.mark.image
+def test_the_image_refuses_to_drop_a_production_schema():
+    """drop_schema of `analytics` exits 2 before any adapter is found or env is read."""
+    proc = _run({"VALIDATION_OP": "drop_schema", "DBT_TARGET_SCHEMA": "analytics"})
+    assert proc.returncode == 2
+    assert result.SENTINEL_BEGIN in proc.stdout
+    assert "is not a candidate schema" in proc.stdout
+
+
+@pytest.mark.image
+def test_a_report_dependents_check_exits_0_by_itself():
+    """A report-mode dependents check that cannot run (no adapter env) still exits 0."""
+    proc = _run({
+        "VALIDATION_OP": "dependents_check",
+        "DEPENDENTS_CHECK_MODE": "report",
+        "DEPENDENTS_CHECK_ENGINE_FAMILY": "schema_bound",
+        "PROD_SCHEMA": "analytics",
+        "TABLE_NAME": "seed_fx_rates_eur",
+    })
+    assert proc.returncode == 0
+    assert result.SENTINEL_BEGIN in proc.stdout
+    assert REQUIRED_ENV in proc.stdout
+
+
+@pytest.mark.image
+def test_the_warehouse_check_names_the_missing_connection_env():
+    """warehouse_check needs no DBT_TARGET_SCHEMA; without the adapter's env it exits 2 naming it."""
+    proc = _run({"VALIDATION_OP": "warehouse_check"})
+    assert proc.returncode == 2
+    assert result.SENTINEL_BEGIN in proc.stdout
+    assert '"op":"warehouse_check"' in proc.stdout
+    assert REQUIRED_ENV in proc.stdout

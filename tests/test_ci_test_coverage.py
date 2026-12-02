@@ -120,6 +120,27 @@ def test_image_tests_run_in_the_image_workflow_for_every_engine():
     assert SMOKE.count("-m image") >= len(engines)
 
 
+def _smoke_steps() -> list[str]:
+    """The text of each step of image-smoke.yml, one entry per ``- name:``."""
+    return re.split(r"\n(?=      - name: )", SMOKE)
+
+
+def test_the_warehouse_check_runs_against_every_engines_real_warehouse():
+    """Each engine's image proves warehouse_check passes against its stack and fails with exit 1."""
+    engines = sorted(p.name for p in (ROOT / "adapters").iterdir() if (p / "tests").is_dir())
+    for engine in engines:
+        steps = [
+            step for step in _smoke_steps()
+            if f"if: inputs.engine == '{engine}'" in step and "-e VALIDATION_OP=warehouse_check" in step
+        ]
+        assert steps, f"image-smoke.yml runs no warehouse_check step for engine {engine!r}"
+        step = steps[0]
+        assert '"status":"success"' in step and 'test "$code" -eq 1' in step, (
+            f"the warehouse_check step of engine {engine!r} must assert a pass and a failure"
+        )
+        assert '"reason":"warehouse_unreachable"' in step
+
+
 def test_the_image_workflow_runs_when_the_image_tests_or_pins_change():
     for path in ("tests/test_image_smoke_validation.py", "image-requirements-*.txt", "scripts/**"):
         assert f'"{path}"' in IMAGES, f"images.yml pull_request paths do not include {path}"

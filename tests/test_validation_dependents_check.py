@@ -232,23 +232,50 @@ def test_bad_inputs_exit_2(changes):
     assert cls.state.from_env_calls == 0
 
 
-def test_a_discovery_failure_exits_2_in_both_modes():
+REPORT = {**CHECK, "DEPENDENTS_CHECK_MODE": "report"}
+
+
+@pytest.mark.parametrize("changes", [
+    {"PROD_SCHEMA": None},
+    {"TABLE_NAME": None},
+    {"DEPENDENTS_CHECK_ENGINE_FAMILY": None},
+    {"DEPENDENTS_CHECK_ENGINE_FAMILY": "schema-bound"},
+    {"DEPENDENTS_CHECK_ALLOWED": "not json"},
+    {"DEPENDENTS_CHECK_ACKNOWLEDGED": '"bi.x"'},
+])
+def test_a_report_exits_0_on_a_bad_input_and_its_block_says_it_did_not_run(changes):
+    """A report never stops the load: a bad input exits 0, with an error block that says why."""
+    cls = adapter_class("cascade", listing=SEED_DEPENDENTS)
+    code, block = _seed(with_env(REPORT, **changes), cls)
+    assert code == 0 and block["status"] == "error" and block["failures"] == 1
+    assert block["op"] == "dependents_check" and block["mode"] == "report" and "reason" not in block
+    assert block["checked"] is False and block["completeness"] == "none" and block["dependents"] == []
+    assert block["message"]
+    assert cls.state.from_env_calls == 0
+
+
+@pytest.mark.parametrize(("mode", "code"), [("check", 2), ("report", 0)])
+def test_a_discovery_failure_exits_2_in_check_mode_and_0_in_report_mode(mode, code):
     def discover():
         raise AdapterDiscoveryError("no engine adapter installed")
 
-    for mode in ("check", "report"):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = dependents_check.run_dependents_check(with_env(CHECK, DEPENDENTS_CHECK_MODE=mode), discover=discover)
-        block = json.loads(out.getvalue().splitlines()[-2])
-        assert code == 2 and block["status"] == "error" and "reason" not in block
-        assert "no engine adapter installed" in block["message"]
+    got, block = run_op(
+        dependents_check.run_dependents_check, with_env(CHECK, DEPENDENTS_CHECK_MODE=mode), discover=discover)
+    assert got == code and block["status"] == "error" and "reason" not in block
+    assert "no engine adapter installed" in block["message"]
 
 
 def test_missing_adapter_env_exits_2_before_connecting():
     cls = adapter_class("cascade", listing=SEED_DEPENDENTS, required_env=("POSTGRES_HOST",))
     code, block = _seed(CHECK, cls)
     assert code == 2 and "POSTGRES_HOST" in block["message"] and "reason" not in block
+    assert cls.state.from_env_calls == 0
+
+
+def test_missing_adapter_env_exits_0_in_report_mode_before_connecting():
+    cls = adapter_class("cascade", listing=SEED_DEPENDENTS, required_env=("POSTGRES_HOST",))
+    code, block = _seed(REPORT, cls)
+    assert code == 0 and block["status"] == "error" and "POSTGRES_HOST" in block["message"]
     assert cls.state.from_env_calls == 0
 
 
@@ -343,6 +370,30 @@ def test_an_unexpected_exception_still_prints_one_error_block(caplog):
     assert code == 2 and block["status"] == "error" and "boom" in block["message"]
     assert block["op"] == "dependents_check" and block["unique_id"] == "analytics.seed_fx_rates_eur"
     assert any(r.exc_info for r in caplog.records)
+
+
+def test_an_unexpected_exception_exits_0_in_report_mode(caplog):
+    def discover():
+        raise RuntimeError("boom")
+
+    with caplog.at_level(logging.ERROR, logger="validation_dependents_check"):
+        code, block = run_op(dependents_check.run_dependents_check, REPORT, discover=discover)
+    assert code == 0 and block["status"] == "error" and "boom" in block["message"]
+    assert any(r.exc_info for r in caplog.records)
+
+
+def test_an_unexpected_exception_after_connecting_in_report_mode_closes_the_adapter_and_exits_0():
+    cls = adapter_class("cascade", listing=object())  # no .objects
+    code, block = _seed(REPORT, cls)
+    assert code == 0 and block["status"] == "error" and block["message"]
+    assert cls.state.closed == 1
+
+
+def test_a_bad_input_in_report_mode_is_logged_at_error(caplog):
+    with caplog.at_level(logging.ERROR, logger="validation_dependents_check"):
+        _seed(with_env(REPORT, PROD_SCHEMA=None), adapter_class("cascade", listing=SEED_DEPENDENTS))
+    texts = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any("PROD_SCHEMA" in t for t in texts)
 
 
 def test_an_unexpected_exception_after_connecting_closes_the_adapter_and_prints_one_block():

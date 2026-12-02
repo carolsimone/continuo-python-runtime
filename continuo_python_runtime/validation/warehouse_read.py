@@ -1,15 +1,18 @@
-"""What the warehouse ops on a seed's dependents share: their inputs, their one block and their adapter.
+"""What the warehouse ops share: their inputs, their one block and their adapter.
 
-The ops ``dependents_check`` (:mod:`~continuo_python_runtime.validation.dependents_check`)
+The ops ``warehouse_check`` (:mod:`~continuo_python_runtime.validation.warehouse_check`),
+``dependents_check`` (:mod:`~continuo_python_runtime.validation.dependents_check`)
 and ``probe_views`` (:mod:`~continuo_python_runtime.validation.probe_views`) read the
 warehouse and change nothing; ``drop_dependents``
 (:mod:`~continuo_python_runtime.validation.drop_dependents`) drops the objects an
 operator acknowledged. Each prints exactly one structured result block as the
 last line on stdout (``continuo_engine_contract.result``) and returns the process
-exit code: 0 when the op ran to its conclusion, 1 when a ``check`` stops or a
-drop fails, 2 when the op could not run (a bad input, no adapter, missing adapter
-env, an unexpected error). The block's ``status`` is ``error`` for exit codes 1
-and 2. Diagnostics go to stderr through ``logging``; stdout carries only the block.
+exit code: 0 when the op ran to its conclusion, 1 when the warehouse check fails,
+a ``check`` stops or a drop fails, 2 when the op could not run (a bad input, no
+adapter, missing adapter env, an unexpected error). The block's ``status`` is
+``error`` in those two cases. A ``report``-mode ``dependents_check`` is the one
+exception to the exit code: it exits 0 whatever happened, and its block still says
+what did. Diagnostics go to stderr through ``logging``; stdout carries only the block.
 """
 import json
 import logging

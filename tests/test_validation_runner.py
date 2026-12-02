@@ -376,6 +376,21 @@ def test_main_runs_drop_dependents_without_a_candidate_schema(monkeypatch, capsy
     assert block["message"] == "DROP_DEPENDENTS_OBJECTS entry 'fx_report' is not <schema>.<name>"
 
 
+def test_main_runs_the_warehouse_check_without_a_candidate_schema(monkeypatch, capsys):
+    """VALIDATION_OP=warehouse_check needs no DBT_TARGET_SCHEMA and prints a warehouse_check block."""
+    monkeypatch.setenv("VALIDATION_OP", "warehouse_check")
+    monkeypatch.delenv("DBT_TARGET_SCHEMA", raising=False)
+    monkeypatch.delenv("TABLE_NAME", raising=False)
+    # The test environment installs every adapter of the workspace and sets none
+    # of their connection env, so the check cannot run: exit 2, one block.
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["op"] == "warehouse_check"
+    assert "DBT_TARGET_SCHEMA" not in block["message"]
+
+
 @pytest.mark.parametrize("op", ["seed_preflight", "clone_from_prod"])
 def test_main_refuses_an_old_op_name_as_unknown_before_reading_any_input(monkeypatch, capsys, op):
     """The ops' old names are unknown ops, refused before the inputs of any op are read."""
@@ -437,6 +452,83 @@ def test_main_missing_dbt_target_schema_exits_2_with_block(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert result.SENTINEL_BEGIN in out
     assert "missing required env var DBT_TARGET_SCHEMA" in out
+
+
+# --------------------------------------------------------------------------
+# main — the candidate schema rule: every op that creates, drops or builds
+# acts only on a schema named _candidate_<letters, digits, underscores>
+# --------------------------------------------------------------------------
+
+def _refuse_discovery(monkeypatch):
+    """Fail the test if the runner looks for an adapter (or reads S3) at all."""
+    def _discover():
+        raise AssertionError("the runner looked for an adapter")
+
+    monkeypatch.setattr(runner, "discover_adapter", _discover)
+    monkeypatch.setattr(runner, "load_candidate_sql", lambda: pytest.fail("the runner read the candidate SQL"))
+    monkeypatch.setattr(runner, "load_candidate_spec", lambda: pytest.fail("the runner read the candidate spec"))
+
+
+@pytest.mark.parametrize("op", [
+    "ensure_schema", "drop_schema", "build_from_sql", "build_from_prod", "build_from_columns", "check_binds",
+])
+def test_main_refuses_a_production_schema_for_every_op_that_takes_one(monkeypatch, capsys, op):
+    """A schema named ``analytics`` is refused before any adapter is found: exit 2, one error block."""
+    monkeypatch.setenv("VALIDATION_OP", op)
+    monkeypatch.setenv("DBT_TARGET_SCHEMA", "analytics")
+    monkeypatch.setenv("TABLE_NAME", "orders")
+    monkeypatch.setenv("PROD_SCHEMA", "analytics")
+    monkeypatch.delenv("NODE_ID", raising=False)
+    _refuse_discovery(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["status"] == "error"
+    assert block["message"] == (
+        "DBT_TARGET_SCHEMA 'analytics' is not a candidate schema: validation creates, drops "
+        "and builds only in a schema named _candidate_ followed by letters, digits or underscores"
+    )
+
+
+@pytest.mark.parametrize("schema", [
+    "analytics",
+    "_candidate_",
+    "_CANDIDATE_r42",
+    "_Candidate_r42",
+    "x_candidate_r42",
+    "candidate_r42",
+    "_candidate_r-42",
+    "_candidate_r42; DROP SCHEMA analytics CASCADE",
+    '_candidate_r42"."analytics',
+    "_candidate_r42\n",
+    "_candidate_rél",
+    " _candidate_r42",
+])
+def test_main_drop_schema_refuses_every_name_outside_the_rule(monkeypatch, capsys, schema):
+    """drop_schema drops nothing for a name that is not _candidate_ and one or more [A-Za-z0-9_]."""
+    monkeypatch.setenv("VALIDATION_OP", "drop_schema")
+    monkeypatch.setenv("DBT_TARGET_SCHEMA", schema)
+    _refuse_discovery(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["status"] == "error" and "is not a candidate schema" in block["message"]
+
+
+@pytest.mark.parametrize("schema", ["_candidate_r42", "_candidate_rel_1", "_candidate_verify_r1_t2", "_candidate_0"])
+def test_main_drop_schema_drops_a_candidate_schema(monkeypatch, capsys, schema):
+    """A name the rule accepts reaches the adapter unchanged."""
+    monkeypatch.setenv("VALIDATION_OP", "drop_schema")
+    monkeypatch.setenv("DBT_TARGET_SCHEMA", schema)
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    runner.main()
+
+    assert fake.schemas_dropped == [schema]
+    assert '"status":"success"' in capsys.readouterr().out
 
 
 def test_main_unknown_validation_op_exits_2(monkeypatch, capsys):

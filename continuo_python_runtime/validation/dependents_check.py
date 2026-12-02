@@ -4,7 +4,9 @@
 production table would destroy or leave reading a missing table, and compares
 them with the objects the operator has allowed or acknowledged. ``check`` stops
 a reload that would hit an object outside that set; ``report`` prints the same
-conclusion and never stops (exit 0). The block and the exit codes follow
+conclusion and never stops: it exits 0 whatever happened, a bad input or an
+unexpected error included, so its container needs nothing around it to keep a
+load going. The block and the other exit codes follow
 :mod:`~continuo_python_runtime.validation.warehouse_read`.
 
 The decision is the pure function :func:`decide`; the rest of the module reads
@@ -46,6 +48,7 @@ class Situation(Enum):
     """How far ``dependents_check`` got, which is what decides its verdict."""
 
     BAD_INPUT = "bad_input"
+    UNEXPECTED_ERROR = "unexpected_error"
     ENGINE_MISMATCH = "engine_mismatch"
     NO_CAPABILITY = "no_capability"
     UNREACHABLE = "unreachable"
@@ -53,9 +56,16 @@ class Situation(Enum):
     LISTED = "listed"
 
 
+# The situations in which the check did not run at all.
+_NOT_RUN = (Situation.BAD_INPUT, Situation.UNEXPECTED_ERROR)
+
+
 @dataclass(frozen=True)
 class Verdict:
-    """What ``dependents_check`` concludes: the block's status, reason, message and the exit code."""
+    """What ``dependents_check`` concludes: the block's status, reason, message and the exit code.
+
+    ``ran`` is false when the check did not run (a bad input or an unexpected error).
+    """
 
     status: str
     reason: str
@@ -63,6 +73,7 @@ class Verdict:
     checked: bool
     completeness: str
     message: str
+    ran: bool = True
 
 
 def decide(
@@ -82,11 +93,13 @@ def decide(
     (``schema_bound``) or leaves it reading a re-created table
     (``late_binding``). A situation that a ``check`` stops on gives ``error``
     and exit 1; ``report`` mode gives the same ``reason`` on a ``success`` block
-    and exit 0. A bad input is exit 2 in both modes. A ``reason`` prefixes the
-    message.
+    and exit 0. A check that did not run (a bad input or an unexpected error)
+    gives ``error`` with no ``reason``, and exit 2 in ``check`` mode and exit 0
+    in ``report`` mode, since a report never stops a load. A ``reason``
+    prefixes the message.
     """
-    if situation is Situation.BAD_INPUT:
-        return Verdict("error", "", 2, False, "none", detail)
+    if situation in _NOT_RUN:
+        return Verdict("error", "", 0 if mode == "report" else 2, False, "none", detail, ran=False)
     reason, stops = _conclusion(situation, has_unowned)
     failed = stops and mode == "check"
     return Verdict(
@@ -125,8 +138,13 @@ class _SeedInputs:
     allowed: frozenset[str]
 
 
+def _mode(env: Mapping[str, str]) -> str:
+    """``DEPENDENTS_CHECK_MODE`` as given, ``""`` when unset; :func:`_seed_inputs` checks it."""
+    return env.get("DEPENDENTS_CHECK_MODE", "")
+
+
 def _seed_inputs(env: Mapping[str, str]) -> _SeedInputs:
-    mode = env.get("DEPENDENTS_CHECK_MODE", "")
+    mode = _mode(env)
     if mode not in _MODES:
         raise InputError(f"DEPENDENTS_CHECK_MODE must be one of {', '.join(_MODES)}, got {mode!r}")
     family = env.get("DEPENDENTS_CHECK_ENGINE_FAMILY", "")
@@ -151,7 +169,7 @@ def _seed_fields(
 ) -> dict[str, Any]:
     return {
         "op": "dependents_check",
-        "mode": env.get("DEPENDENTS_CHECK_MODE", ""),
+        "mode": _mode(env),
         "checked": verdict.checked,
         "engine_family": env.get("DEPENDENTS_CHECK_ENGINE_FAMILY", ""),
         "drop_semantics": drop_semantics,
@@ -165,7 +183,7 @@ def _finish_seed(
     dependents: list[dict[str, Any]] | None = None,
 ) -> int:
     node_id = seed_node_id(env)
-    if verdict.exit_code == 2:
+    if not verdict.ran:
         logger.error("dependents_check %s: %s", node_id, verdict.message)
     elif verdict.reason or verdict.exit_code:
         logger.warning("dependents_check %s: %s", node_id, verdict.message)
@@ -183,13 +201,17 @@ def run_dependents_check(
 
     Reads the op's inputs and the adapter's ``required_env()`` from *env* (adapters
     connect from ``os.environ``, so the runner passes that). An unexpected error
-    still prints one ``error`` block and returns 2.
+    still prints one ``error`` block, and returns 2 in ``check`` mode and 0 in
+    ``report`` mode.
     """
     try:
         return _dependents_check(env, discover)
     except Exception as exc:
         logger.exception("dependents_check %s failed unexpectedly", seed_node_id(env))
-        verdict = Verdict("error", "", 2, False, "none", f"unexpected error: {first_line(exc)}")
+        verdict = decide(
+            _mode(env), Situation.UNEXPECTED_ERROR,
+            detail=f"unexpected error: {first_line(exc)}",
+        )
         return _finish_seed(env, "", verdict)
 
 
@@ -198,7 +220,8 @@ def _dependents_check(env: Mapping[str, str], discover: Discover) -> int:
         inputs = _seed_inputs(env)
         engine, adapter_cls = discover_and_check_env(env, discover)
     except InputError as exc:
-        return _finish_seed(env, "", decide("", Situation.BAD_INPUT, detail=str(exc)))
+        verdict = decide(_mode(env), Situation.BAD_INPUT, detail=str(exc))
+        return _finish_seed(env, "", verdict)
 
     drop_semantics = declared_drop_semantics(adapter_cls)
     adapter_family = _FAMILY_OF_DROP_SEMANTICS.get(drop_semantics)

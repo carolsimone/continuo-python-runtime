@@ -94,8 +94,9 @@ last line of stdout, and Continuo's Go side parses it byte-for-byte
 sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
-`image_contract_mismatch`), and the op's own keys that the `dependents_check`,
-`probe_views` and `drop_dependents` ops write after `reason`; a block without either keeps its bytes,
+`image_contract_mismatch`), and the op's own keys that the `warehouse_check`,
+`dependents_check`, `probe_views` and `drop_dependents` ops write after `reason`; a
+block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
 it; never change it from this side alone. A change here that
 the Go parser has not been taught is a production outage, not a refactor.
@@ -578,6 +579,52 @@ Both shapes end up running the same runtime and the same adapter version;
 which one you pick only changes who controls the base OS layer underneath
 them.
 
+## Candidate schemas and the warehouse check
+
+### Only candidate schemas
+
+`continuo-runtime validation-op` creates, drops and builds only in a candidate
+schema. Every op that takes `DBT_TARGET_SCHEMA` (`ensure_schema`, `drop_schema`,
+`build_from_sql`, `build_from_prod`, `build_from_columns` and `check_binds`, which
+creates the schema before its EXPLAIN) refuses any other name, with exit 2 and an
+`error` block, before it reads any other input or looks for an adapter. A
+candidate schema's name is `_candidate_` followed by one or more ASCII letters,
+digits or underscores, the names continuo gives the schemas of a release check:
+
+| `DBT_TARGET_SCHEMA` | Result |
+|---|---|
+| `_candidate_r42`, `_candidate_rel_1` | the op runs |
+| `analytics` | refused: `DBT_TARGET_SCHEMA 'analytics' is not a candidate schema: ...` |
+| `_candidate_`, `_CANDIDATE_r42`, `_candidate_r-42`, `_candidate_r42; DROP SCHEMA analytics` | refused |
+
+So a request can never make the runner drop or build in a production schema.
+`build_from_prod` still reads its shape from `PROD_SCHEMA`; it builds in the
+candidate schema. The ops on a seed's dependents take no candidate schema (see
+below). `dependents_check` and `probe_views` only read; `drop_dependents` is the
+one op that drops in a production schema, and only what a seed's reload leaves
+behind: an object its request names and the warehouse lists as reading the
+seed, the outside views an operator acknowledged. Any other object its request
+names is skipped, never dropped.
+
+### `warehouse_check`
+
+`VALIDATION_OP=warehouse_check` proves that a pod reaches the warehouse with the
+login it was given: it connects through the image's adapter and runs `SELECT 1`,
+and creates, changes and reads nothing else. It needs no `DBT_TARGET_SCHEMA`;
+its only inputs are the adapter's own variables (`POSTGRES_*`, `TRINO_*`, ...)
+and an optional `NODE_ID` (the block's `unique_id`, default `warehouse_check`).
+A worker's warehouse start-up check runs it in a short probe Job.
+
+The block has `op` (`warehouse_check`) and `engine` (the adapter's, empty when
+none was found).
+
+| Situation | `reason` | exit | `message` |
+|---|---|---|---|
+| the warehouse answered | none | 0 | empty |
+| the connection failed | `warehouse_unreachable` | 1 | `cannot connect to the warehouse (engine 'postgres'): <the driver's first line>` |
+| the query failed | `warehouse_unreachable` | 1 | `the warehouse did not answer a trivial query (engine 'trino'): <the driver's first line>` |
+| no adapter, missing adapter env, an unexpected error | none | 2 | what is missing, or `unexpected error: ...` |
+
 ## Dependents check, view probe and dependents drop
 
 Three validation ops act on what reads a seed. `dependents_check` and
@@ -606,7 +653,8 @@ missed); see the adapters' READMEs.
 `dependents_check` runs in two places. `check` runs in the seed task's own pod just
 before dbt and stops the reload with exit 1 when the check concludes it must.
 `report` runs in the release's seed-build Job and only reports what a `check`
-would conclude; it exits 0 whatever it finds.
+would conclude; it exits 0 whatever happens, a bad input or an unexpected error
+included, so its container needs no shell around it to keep a load going.
 
 ### `dependents_check` inputs
 
@@ -629,14 +677,16 @@ After the standard keys (and `reason` when one applies): `op` (`dependents_check
 `drop_semantics` (the adapter's), `completeness` (`exact`, `best_effort`, or
 `none` when nothing was listed) and `dependents`, a list of
 `{schema, name, kind, owner, depth, allowed}` sorted by depth, schema and name.
-`status` is `error` for exit codes 1 and 2, and `failures` is 1 then.
+`status` is `error` when a `check` stops or the check could not run, and
+`failures` is 1 then.
 
 `reason` is what a `check` concludes. `report` prints the same `reason` on a
-`success` block.
+`success` block. A check that could not run prints an `error` block with no
+`reason` in both modes, and only the exit code differs.
 
 | Situation | `reason` | `check` | `report` |
 |---|---|---|---|
-| a missing or malformed input, no adapter, missing adapter env | none | exit 2 | exit 2 |
+| a missing or malformed input, no adapter, missing adapter env, an unexpected error | none | exit 2 | exit 0 |
 | the adapter's family differs from `DEPENDENTS_CHECK_ENGINE_FAMILY`, or it declares none | `engine_mismatch` | exit 1 | exit 0 |
 | the adapter cannot list dependents | `unowned_dependents` | exit 1 | exit 0 |
 | the connection fails | `warehouse_unreachable` | exit 1 | exit 0 |

@@ -7,10 +7,14 @@ name: image-smoke
 # digests actually pushed to ghcr), so the PR path and the release path cannot
 # drift. Per engine it runs:
 #
-#   1. tests/test_image_smoke_validation.py -m image  (3 tests)
-#   2. the smoke node tests/smoke/node_smoke against a REAL warehouse stack
-#      (tests/smoke/<engine>-stack), asserting the success sentinel and 3 rows
-#   3. duckdb only: the baked extensions load offline as uid 65532
+#   1. tests/test_image_smoke_validation.py -m image  (6 tests)
+#   2. VALIDATION_OP=warehouse_check against a REAL warehouse stack
+#      (tests/smoke/<engine>-stack): it passes as the stack is set up, and fails
+#      with exit 1 and reason warehouse_unreachable with a wrong password
+#      (postgres, duckdb) or a closed port (trino)
+#   3. the smoke node tests/smoke/node_smoke against the same stack, asserting
+#      the success sentinel and 3 rows
+#   4. duckdb only: the baked extensions load offline as uid 65532
 #
 # mode=tar     the image is `image.tar` in artifact `image_artifact`
 # mode=digest  the image is `<registry_image>@<digest>`, the digest being the
@@ -116,6 +120,23 @@ jobs:
       - name: Start postgres stack
         if: inputs.engine == 'postgres'
         run: docker compose -f tests/smoke/postgres-stack/docker-compose.yml up -d --wait
+      - name: Warehouse check passes, and fails with a wrong password (postgres)
+        if: inputs.engine == 'postgres'
+        run: |
+          check() {
+            docker run --rm --network host -e VALIDATION_OP=warehouse_check \
+              -e POSTGRES_HOST=localhost -e POSTGRES_PORT=15499 -e POSTGRES_DB=warehouse \
+              -e POSTGRES_USER=continuo -e POSTGRES_PASSWORD="$1" \
+              "$IMAGE" validation-op
+          }
+          check continuo | tee "$RUNNER_TEMP/warehouse-check.out"
+          grep -q '"status":"success"' "$RUNNER_TEMP/warehouse-check.out"
+          set +e; check wrong > "$RUNNER_TEMP/warehouse-check-fail.out"; code=$?; set -e
+          cat "$RUNNER_TEMP/warehouse-check-fail.out"
+          test "$code" -eq 1
+          grep -q '"reason":"warehouse_unreachable"' "$RUNNER_TEMP/warehouse-check-fail.out"
+          grep -q "cannot connect to the warehouse (engine 'postgres')" "$RUNNER_TEMP/warehouse-check-fail.out"
+        shell: bash
       - name: Seed source table (postgres)
         if: inputs.engine == 'postgres'
         run: |
@@ -161,6 +182,24 @@ jobs:
       - name: Start trino stack
         if: inputs.engine == 'trino'
         run: docker compose -f tests/smoke/trino-stack/docker-compose.yml up -d --wait
+      - name: Warehouse check passes, and fails on a closed port (trino)
+        if: inputs.engine == 'trino'
+        run: |
+          check() {
+            docker run --rm --add-host=host.docker.internal:host-gateway \
+              -e VALIDATION_OP=warehouse_check \
+              -e TRINO_HOST=host.docker.internal -e TRINO_PORT="$1" \
+              -e TRINO_CATALOG=iceberg -e TRINO_USER=continuo \
+              "$IMAGE" validation-op
+          }
+          check 18080 | tee "$RUNNER_TEMP/warehouse-check.out"
+          grep -q '"status":"success"' "$RUNNER_TEMP/warehouse-check.out"
+          set +e; check 18081 > "$RUNNER_TEMP/warehouse-check-fail.out"; code=$?; set -e
+          cat "$RUNNER_TEMP/warehouse-check-fail.out"
+          test "$code" -eq 1
+          grep -q '"reason":"warehouse_unreachable"' "$RUNNER_TEMP/warehouse-check-fail.out"
+          grep -q "cannot connect to the warehouse (engine 'trino')" "$RUNNER_TEMP/warehouse-check-fail.out"
+        shell: bash
       - name: Seed source table (trino)
         if: inputs.engine == 'trino'
         run: |
@@ -212,6 +251,25 @@ jobs:
       - name: Start duckdb stack
         if: inputs.engine == 'duckdb'
         run: docker compose -f tests/smoke/duckdb-stack/docker-compose.yml up -d --wait
+      - name: Warehouse check passes, and fails with a wrong catalog password (duckdb)
+        if: inputs.engine == 'duckdb'
+        run: |
+          check() {
+            docker run --rm --network host -e VALIDATION_OP=warehouse_check \
+              -e DUCKDB_CATALOG_HOST -e DUCKDB_CATALOG_PORT -e DUCKDB_CATALOG_DB \
+              -e DUCKDB_CATALOG_USER -e DUCKDB_CATALOG_PASSWORD="$1" -e DUCKDB_DATA_PATH \
+              -e DUCKDB_S3_ENDPOINT -e DUCKDB_S3_ACCESS_KEY_ID -e DUCKDB_S3_SECRET_ACCESS_KEY \
+              -e DUCKDB_S3_URL_STYLE -e DUCKDB_S3_USE_SSL \
+              "$IMAGE" validation-op
+          }
+          check "$DUCKDB_CATALOG_PASSWORD" | tee "$RUNNER_TEMP/warehouse-check.out"
+          grep -q '"status":"success"' "$RUNNER_TEMP/warehouse-check.out"
+          set +e; check wrong > "$RUNNER_TEMP/warehouse-check-fail.out"; code=$?; set -e
+          cat "$RUNNER_TEMP/warehouse-check-fail.out"
+          test "$code" -eq 1
+          grep -q '"reason":"warehouse_unreachable"' "$RUNNER_TEMP/warehouse-check-fail.out"
+          grep -q "cannot connect to the warehouse (engine 'duckdb')" "$RUNNER_TEMP/warehouse-check-fail.out"
+        shell: bash
       - name: Seed source table (duckdb)
         if: inputs.engine == 'duckdb'
         run: |

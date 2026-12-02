@@ -5,6 +5,38 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A validation op, `warehouse_check` (`VALIDATION_OP=warehouse_check`), connects
+  to the warehouse through the image's adapter and runs `SELECT 1`, for a
+  worker's warehouse start-up check. It needs no `DBT_TARGET_SCHEMA` and creates
+  nothing. It exits 0 when the warehouse answers, 1 with `reason`
+  `warehouse_unreachable` when the connection or the query fails (`cannot connect
+  to the warehouse (engine '<engine>'): <the driver's first line>`), and 2 when
+  no adapter is installed, its env is missing or an unexpected error stops it.
+  Its block carries `op` and `engine`.
+- The image smoke runs `warehouse_check` against each engine's real warehouse,
+  once as the stack is set up and once with a wrong password (postgres, duckdb)
+  or a closed port (trino).
+
+### Changed
+
+- The validation ops create, drop and build only in a candidate schema: every op
+  that takes `DBT_TARGET_SCHEMA` (`ensure_schema`, `drop_schema`,
+  `build_from_sql`, `build_from_prod`, `build_from_columns`, `check_binds`)
+  refuses a name that is not `_candidate_` followed by one or more ASCII
+  letters, digits or underscores, with exit 2, before it reads any other input
+  or looks for an adapter. So `drop_schema` of `analytics` drops nothing.
+  `drop_dependents` stays outside the rule, since its job is to drop, in a
+  production schema, the outside views an operator acknowledged once a seed
+  is reloaded: it drops only an object its request names and the warehouse
+  lists as reading the seed.
+- `dependents_check` in `report` mode exits 0 whatever happens: a bad input, no
+  adapter, missing adapter env and an unexpected error now exit 0 too (they
+  exited 2). The block still says what happened: `status` `error`, no `reason`,
+  `checked` false. A container that runs a report needs no shell to ignore the
+  exit code. `check` mode is unchanged.
+
 ## [0.16.0] - 2026-12-01
 
 **TL;DR**

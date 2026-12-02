@@ -1,3 +1,3 @@
-continuo-python-runtime==0.16.0
+continuo-python-runtime==0.17.0
 continuo-postgres-adapter==0.5.1
 continuo-engine-contract==0.12.0

@@ -5,6 +5,30 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-03
+
+**TL;DR**
+
+- The validation ops create, drop and build only in a candidate schema
+  (`_candidate_` followed by ASCII letters, digits or underscores). `drop_schema`
+  of `analytics` drops nothing.
+- A new validation op, `warehouse_check`, connects to the warehouse and runs
+  `SELECT 1`, for a worker's warehouse start-up check.
+- `dependents_check` in `report` mode exits 0 by itself, whatever happens.
+- Projects need no change: node runs, `pack` and the hashes are the same as in
+  0.16.0, and no node changes its `content_hash`.
+
+**Upgrade**
+
+1. A caller of `continuo-runtime validation-op` must pass a candidate schema as
+   `DBT_TARGET_SCHEMA` to every op that takes one. continuo always does: its
+   candidate schemas are `_candidate_<release id>` with every other character
+   turned into `_`.
+2. A container that ran a `report`-mode `dependents_check` through a shell to
+   ignore its exit code can run it as a plain command.
+
+Versions: runtime 0.17.0 (pins continuo-contracts 0.5.0), engine contract 0.12.0, postgres adapter 0.5.1, trino adapter 0.7.0, duckdb adapter 0.5.0.
+
 ### Added
 
 - A validation op, `warehouse_check` (`VALIDATION_OP=warehouse_check`), connects
@@ -36,6 +60,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   exited 2). The block still says what happened: `status` `error`, no `reason`,
   `checked` false. A container that runs a report needs no shell to ignore the
   exit code. `check` mode is unchanged.
+- The template's Dockerfile and the README's engine examples build on the
+  `v0.17.0` engine images.
 
 ## [0.16.0] - 2026-12-01
 

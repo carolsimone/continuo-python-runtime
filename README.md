@@ -603,8 +603,8 @@ candidate schema. The ops on a seed's dependents take no candidate schema (see
 below). `dependents_check` and `probe_views` only read; `drop_dependents` is the
 one op that drops in a production schema, and only what a seed's reload leaves
 behind: an object its request names and the warehouse lists as reading the
-seed, the outside views an operator acknowledged. A request that names any
-other object drops nothing.
+seed, the outside views an operator acknowledged. Any other object its request
+names is skipped, never dropped.
 
 ### `warehouse_check`
 

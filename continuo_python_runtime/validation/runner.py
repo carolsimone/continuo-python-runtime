@@ -198,8 +198,8 @@ def main() -> None:
             "and builds only in a schema named _candidate_ followed by letters, digits or underscores"
         )
         logger.error("%s", msg)
-        # Like the other early input failures, the block is named by NODE_ID
-        # alone: the refused name appears once, quoted, in the message.
+        # Like the _require failures, the block is named by NODE_ID alone:
+        # the refused name appears once, quoted, in the message.
         print(result.result_block("error", msg, unique_id=_node_id()), flush=True)
         sys.exit(2)
 

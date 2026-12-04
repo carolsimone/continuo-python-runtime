@@ -1,27 +1,9 @@
-"""S3 helpers for the validation runner.
-
-``parse_s3_uri`` and ``make_s3_client`` back the runner's candidate-SQL fetch
-from ``CANDIDATE_SQL_URI``.
-"""
+"""The S3 client a python-csv node's validation uses to read its CSV header."""
 import os
 
 from typing import Any
 
 import boto3  # type: ignore[import-untyped]
-
-
-def parse_s3_uri(uri: str) -> tuple[str, str]:
-    """Parse an ``s3://bucket/key`` URI and return ``(bucket, key)``.
-
-    Raises :class:`ValueError` for non-s3:// URIs, a missing bucket, or a
-    missing/empty key (e.g. ``s3://bucket-only`` or ``s3://bucket/``).
-    """
-    if not uri.startswith("s3://"):
-        raise ValueError(f"invalid S3 URI (must start with s3://): {uri!r}")
-    bucket, _, key = uri[len("s3://"):].partition("/")
-    if not bucket or not key:
-        raise ValueError(f"invalid S3 URI (missing bucket or key): {uri!r}")
-    return bucket, key
 
 
 def make_s3_client() -> Any:

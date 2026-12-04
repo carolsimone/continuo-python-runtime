@@ -1,5 +1,7 @@
 """Unit tests for the runner — hand-written fakes, no live DB or S3."""
 import json
+import os
+import tempfile
 
 import boto3
 import pytest
@@ -102,36 +104,7 @@ def _install_fake_adapter(monkeypatch, adapter, required=()):
         def from_env() -> WarehouseAdapter:
             return adapter
 
-    monkeypatch.setattr(runner, "discover_adapter", lambda: ("fake", _Plugin))
-
-
-class _FakeBody:
-    """Mimics the S3 streaming body returned inside get_object()["Body"]."""
-
-    def __init__(self, data: bytes) -> None:
-        """Store data."""
-        self._data = data
-
-    def read(self) -> bytes:
-        """Return stored data."""
-        return self._data
-
-
-class FakeS3Client:
-    """Returns pre-loaded bytes for known (bucket, key) pairs; records calls made."""
-
-    def __init__(self, objects: dict):
-        """Initialize with object mapping."""
-        self._objects = objects
-        self.calls = []
-
-    def get_object(self, *, Bucket: str, Key: str) -> dict:
-        """Retrieve object or raise."""
-        self.calls.append({"Bucket": Bucket, "Key": Key})
-        data = self._objects.get((Bucket, Key))
-        if data is None:
-            raise RuntimeError(f"FakeS3Client: unknown key s3://{Bucket}/{Key}")
-        return {"Body": _FakeBody(data)}
+    monkeypatch.setattr(runner, "discover_adapter", lambda: ("postgres", _Plugin))
 
 
 def _only_block(out: str) -> dict:
@@ -146,32 +119,15 @@ def _set_common_env(monkeypatch):
     """Set common environment variables."""
     monkeypatch.setenv("DBT_TARGET_SCHEMA", "_candidate_relA")
     monkeypatch.setenv("TABLE_NAME", "orders")
+    monkeypatch.setenv("CANDIDATE_TABLES", "[]")
 
 
-# --------------------------------------------------------------------------
-# load_candidate_sql
-# --------------------------------------------------------------------------
-
-def test_load_candidate_sql_empty_when_uri_unset(monkeypatch):
-    """Return empty string when CANDIDATE_SQL_URI is unset."""
-    monkeypatch.delenv("CANDIDATE_SQL_URI", raising=False)
-    assert runner.load_candidate_sql() == ""
-
-
-def test_load_candidate_sql_fetches_and_decodes_utf8(monkeypatch):
-    """Fetch and decode UTF-8 SQL from S3."""
-    fake_s3 = FakeS3Client({("continuo", "candidate-sql/rel-1/svc.orders.sql"): b"  select 2  \n"})
-    monkeypatch.setenv("CANDIDATE_SQL_URI", "s3://continuo/candidate-sql/rel-1/svc.orders.sql")
-    monkeypatch.setattr(runner.s3, "make_s3_client", lambda: fake_s3)
-    assert runner.load_candidate_sql() == "  select 2  \n"
-    assert fake_s3.calls == [{"Bucket": "continuo", "Key": "candidate-sql/rel-1/svc.orders.sql"}]
-
-
-def test_load_candidate_sql_raises_on_bad_uri(monkeypatch):
-    """Raise ValueError on invalid S3 URI."""
-    monkeypatch.setenv("CANDIDATE_SQL_URI", "not-an-s3-uri")
-    with pytest.raises(ValueError):
-        runner.load_candidate_sql()
+def _stage_spec(monkeypatch, body: bytes) -> None:
+    """Stage *body* as the node's spec file, the way the Job's init container does."""
+    fd, path = tempfile.mkstemp(suffix=".json")
+    with os.fdopen(fd, "wb") as f:
+        f.write(body)
+    monkeypatch.setenv("CANDIDATE_SPEC_PATH", path)
 
 
 # --------------------------------------------------------------------------
@@ -239,23 +195,6 @@ def test_main_build_from_sql_empty_candidate_sql_errors(monkeypatch, capsys):
     assert '"status":"error"' in capsys.readouterr().out
 
 
-def test_main_build_from_sql_s3_error_emits_error_block(monkeypatch, capsys):
-    """Exit 1 on S3 fetch error."""
-    _set_common_env(monkeypatch)
-    monkeypatch.setenv("VALIDATION_OP", "build_from_sql")
-
-    def _raise():
-        raise RuntimeError("S3 down")
-
-    monkeypatch.setattr(runner, "load_candidate_sql", _raise)
-    with pytest.raises(SystemExit) as exc:
-        runner.main()
-    assert exc.value.code == 1
-    out = capsys.readouterr().out
-    assert result.SENTINEL_BEGIN in out
-    assert '"status":"error"' in out
-
-
 # --------------------------------------------------------------------------
 # main — check_binds (dbt test bind check: creates nothing)
 # --------------------------------------------------------------------------
@@ -266,7 +205,7 @@ def test_main_check_binds_calls_adapter_and_emits_success(monkeypatch, capsys):
     monkeypatch.setenv("VALIDATION_OP", "check_binds")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
-    sql = 'select amount_eur from "_candidate_relA".tbind where amount_eur is null'
+    sql = 'SELECT amount_eur FROM "_candidate_relA".tbind WHERE amount_eur IS NULL'
     monkeypatch.setattr(runner, "load_candidate_sql", lambda: sql)
 
     runner.main()
@@ -287,7 +226,7 @@ def test_main_check_binds_bind_error_exits_1(monkeypatch, capsys):
     """A failing bind check on the test's compiled SQL emits an error block and exits 1."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "check_binds")
-    sql = "select missing from t"
+    sql = "SELECT missing FROM t"
     fake = FakeWarehouseAdapter()
     fake.raise_on_binds = {sql: RuntimeError('column "missing" does not exist')}
     _install_fake_adapter(monkeypatch, fake)
@@ -460,7 +399,7 @@ def test_main_missing_dbt_target_schema_exits_2_with_block(monkeypatch, capsys):
 # --------------------------------------------------------------------------
 
 def _refuse_discovery(monkeypatch):
-    """Fail the test if the runner looks for an adapter (or reads S3) at all."""
+    """Fail the test if the runner looks for an adapter or reads its inputs at all."""
     def _discover():
         raise AssertionError("the runner looked for an adapter")
 
@@ -583,7 +522,7 @@ def test_main_missing_required_env_exits_2_naming_vars(monkeypatch, capsys):
 
 
 # --------------------------------------------------------------------------
-# main — build_from_columns (NEW op: CANDIDATE_SPEC_URI, bind-checked reads)
+# main — build_from_columns (CANDIDATE_SPEC_PATH, bind-checked reads)
 # --------------------------------------------------------------------------
 
 def _spec(reads=None, columns=None, config=None):
@@ -607,7 +546,6 @@ def test_main_build_from_columns_checks_binds_then_builds_in_order(monkeypatch, 
     """Happy path: ensure_schema, then check_binds per read in order, then build."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     columns = [
@@ -615,8 +553,8 @@ def test_main_build_from_columns_checks_binds_then_builds_in_order(monkeypatch, 
         {"name": "amount", "type": "DOUBLE PRECISION", "nullable": True},
     ]
     reads = [
-        "select id from _candidate_relA.upstream_a",
-        "select id from _candidate_relA.upstream_b",
+        "SELECT id FROM _candidate_relA.upstream_a",
+        "SELECT id FROM _candidate_relA.upstream_b",
     ]
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec(reads, columns))
 
@@ -642,12 +580,11 @@ def test_main_build_from_columns_check_binds_raises_blocks_build(monkeypatch, ca
     """A failing bind check emits an error block, exits 1, and never builds."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     reads = [
-        "select id from _candidate_relA.upstream_a",
-        "select missing_col from _candidate_relA.upstream_b",
+        "SELECT id FROM _candidate_relA.upstream_a",
+        "SELECT missing_col FROM _candidate_relA.upstream_b",
     ]
     fake.raise_on_binds = {reads[1]: RuntimeError('column "missing_col" does not exist')}
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec(reads))
@@ -664,15 +601,15 @@ def test_main_build_from_columns_check_binds_raises_blocks_build(monkeypatch, ca
     assert "missing_col" in out
 
 
-@pytest.mark.parametrize("uri", [None, ""], ids=["unset", "empty"])
-def test_main_build_from_columns_missing_spec_uri_exits_2(monkeypatch, capsys, uri):
-    """Missing or empty CANDIDATE_SPEC_URI for build_from_columns is bad config: exit 2."""
+@pytest.mark.parametrize("path", [None, ""], ids=["unset", "empty"])
+def test_main_build_from_columns_missing_spec_path_exits_2(monkeypatch, capsys, path):
+    """Missing or empty CANDIDATE_SPEC_PATH for build_from_columns is bad config: exit 2."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    if uri is None:
-        monkeypatch.delenv("CANDIDATE_SPEC_URI", raising=False)
+    if path is None:
+        monkeypatch.delenv("CANDIDATE_SPEC_PATH", raising=False)
     else:
-        monkeypatch.setenv("CANDIDATE_SPEC_URI", uri)
+        monkeypatch.setenv("CANDIDATE_SPEC_PATH", path)
 
     with pytest.raises(SystemExit) as exc:
         runner.main()
@@ -681,14 +618,13 @@ def test_main_build_from_columns_missing_spec_uri_exits_2(monkeypatch, capsys, u
     out = capsys.readouterr().out
     assert result.SENTINEL_BEGIN in out
     assert '"status":"error"' in out
-    assert "CANDIDATE_SPEC_URI" in out
+    assert "CANDIDATE_SPEC_PATH" in out
 
 
 def test_main_build_from_columns_empty_output_columns_exits_2(monkeypatch, capsys):
     """A spec with no output_columns cannot be validated: exit 2, message names the field."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: {"reads": [], "output_columns": []})
 
     with pytest.raises(SystemExit) as exc:
@@ -704,14 +640,12 @@ def test_main_build_from_columns_invalid_spec_json_exits_2(monkeypatch, capsys):
     """Spec JSON that fails json.loads is bad input from the control plane: exit 2.
 
     ``json.JSONDecodeError`` is a ``ValueError`` subclass, so it lands in the same
-    except arm as an unset ``CANDIDATE_SPEC_URI`` — both are deterministic bad input
+    except arm as an unset ``CANDIDATE_SPEC_PATH`` — both are deterministic bad input
     that no retry fixes (owner ruling on the brief's Step 1/Step 3 discrepancy).
     """
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
-    fake_s3 = FakeS3Client({("continuo", "candidate-spec/rel-1/svc.orders.json"): b"not-json"})
-    monkeypatch.setattr(runner.s3, "make_s3_client", lambda: fake_s3)
+    _stage_spec(monkeypatch, b"not-json")
 
     with pytest.raises(SystemExit) as exc:
         runner.main()
@@ -721,9 +655,6 @@ def test_main_build_from_columns_invalid_spec_json_exits_2(monkeypatch, capsys):
     assert result.SENTINEL_BEGIN in out
     assert '"status":"error"' in out
     assert "Expecting value" in out  # json.JSONDecodeError message, proves it parsed
-    assert fake_s3.calls == [
-        {"Bucket": "continuo", "Key": "candidate-spec/rel-1/svc.orders.json"}
-    ]
 
 
 @pytest.mark.parametrize(
@@ -743,9 +674,7 @@ def test_main_build_from_columns_non_object_spec_json_exits_2(monkeypatch, capsy
     """
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
-    fake_s3 = FakeS3Client({("continuo", "candidate-spec/rel-1/svc.orders.json"): body})
-    monkeypatch.setattr(runner.s3, "make_s3_client", lambda: fake_s3)
+    _stage_spec(monkeypatch, body)
 
     with pytest.raises(SystemExit) as exc:
         runner.main()
@@ -760,7 +689,6 @@ def test_main_build_from_columns_empty_reads_still_builds(monkeypatch, capsys):
     """Zero declared reads is valid: no bind checks, still builds and succeeds."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     columns = [{"name": "id", "type": "BIGINT", "nullable": False}]
@@ -778,7 +706,6 @@ def test_main_build_from_columns_passes_spec_config_to_the_adapter(monkeypatch, 
     """The spec's config block reaches the adapter unchanged — the runner is engine-blind."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     config = {"indexes": [{"columns": ["id"], "unique": True}]}
@@ -795,7 +722,6 @@ def test_main_build_from_columns_absent_config_becomes_empty_dict(monkeypatch, c
     """A spec with no config (or an explicit JSON null) builds with an empty block."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     spec = _spec()
@@ -816,7 +742,6 @@ def test_main_build_from_columns_non_object_config_exits_2(monkeypatch, capsys, 
     """A config that isn't a JSON object is bad input: exit 2, message names the field."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec(config=bad))
@@ -840,7 +765,6 @@ def test_main_build_from_columns_adapter_config_rejection_fails_the_gate(monkeyp
     """
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     fake.raise_on_column_build = ValueError("unrecognized config key(s) 'sortkey'")
     _install_fake_adapter(monkeypatch, fake)
@@ -1002,7 +926,6 @@ def test_main_build_from_columns_without_csv_source_unchanged(monkeypatch, capsy
     no header fetch is attempted, and the build proceeds straight through."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     columns = [{"name": "id", "type": "BIGINT", "nullable": False}]
@@ -1022,7 +945,6 @@ def test_main_build_from_columns_falsey_non_string_csv_source_exits_2(monkeypatc
     and let a malformed python-csv candidate pass promotion)."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
     _install_fake_adapter(monkeypatch, fake)
     spec = _spec()
@@ -1057,17 +979,6 @@ def _setup_empty_candidate_sql(monkeypatch):
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_sql")
     monkeypatch.setattr(runner, "load_candidate_sql", lambda: "")
-
-
-def _setup_s3_error(monkeypatch):
-    """Arrange a build_from_sql run whose S3 fetch raises."""
-    _set_common_env(monkeypatch)
-    monkeypatch.setenv("VALIDATION_OP", "build_from_sql")
-
-    def _raise():
-        raise RuntimeError("S3 down")
-
-    monkeypatch.setattr(runner, "load_candidate_sql", _raise)
 
 
 def _setup_unknown_op(monkeypatch):
@@ -1140,16 +1051,15 @@ def _setup_check_binds_bind_error(monkeypatch):
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "check_binds")
     fake = FakeWarehouseAdapter()
-    fake.raise_on_binds = {"select missing from t": RuntimeError("boom")}
+    fake.raise_on_binds = {"SELECT missing FROM t": RuntimeError("boom")}
     _install_fake_adapter(monkeypatch, fake)
-    monkeypatch.setattr(runner, "load_candidate_sql", lambda: "select missing from t")
+    monkeypatch.setattr(runner, "load_candidate_sql", lambda: "SELECT missing FROM t")
 
 
 def _setup_build_from_columns_success(monkeypatch):
     """Arrange a build_from_columns run that reaches the success block."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     _install_fake_adapter(monkeypatch, FakeWarehouseAdapter())
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec([], None))
 
@@ -1158,25 +1068,23 @@ def _setup_build_from_columns_check_binds_raises(monkeypatch):
     """Arrange a build_from_columns run whose bind check raises."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     fake = FakeWarehouseAdapter()
-    fake.raise_on_binds = {"select 1": RuntimeError("boom")}
+    fake.raise_on_binds = {"SELECT 1": RuntimeError("boom")}
     _install_fake_adapter(monkeypatch, fake)
-    monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec(["select 1"]))
+    monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec(["SELECT 1"]))
 
 
-def _setup_build_from_columns_missing_spec_uri(monkeypatch):
-    """Arrange a build_from_columns run missing CANDIDATE_SPEC_URI."""
+def _setup_build_from_columns_missing_spec_path(monkeypatch):
+    """Arrange a build_from_columns run missing CANDIDATE_SPEC_PATH."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.delenv("CANDIDATE_SPEC_URI", raising=False)
+    monkeypatch.delenv("CANDIDATE_SPEC_PATH", raising=False)
 
 
 def _setup_build_from_columns_empty_output_columns(monkeypatch):
     """Arrange a build_from_columns run whose spec has no output_columns."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: {"reads": [], "output_columns": []})
 
 
@@ -1184,7 +1092,6 @@ def _setup_build_from_columns_non_object_config(monkeypatch):
     """Arrange a build_from_columns run whose spec config is not a JSON object."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     _install_fake_adapter(monkeypatch, FakeWarehouseAdapter())
     monkeypatch.setattr(runner, "load_candidate_spec", lambda: _spec(config=["indexes"]))
 
@@ -1193,7 +1100,6 @@ def _setup_build_from_columns_non_string_csv_source(monkeypatch):
     """Arrange a build_from_columns run whose spec csv_source is not a string (FIX 3)."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
     _install_fake_adapter(monkeypatch, FakeWarehouseAdapter())
     spec = _spec()
     spec["csv_source"] = 123
@@ -1204,9 +1110,7 @@ def _setup_build_from_columns_invalid_json(monkeypatch):
     """Arrange a build_from_columns run whose spec body is not valid JSON."""
     _set_common_env(monkeypatch)
     monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json")
-    fake_s3 = FakeS3Client({("continuo", "candidate-spec/rel-1/svc.orders.json"): b"not-json"})
-    monkeypatch.setattr(runner.s3, "make_s3_client", lambda: fake_s3)
+    _stage_spec(monkeypatch, b"not-json")
 
 
 def _make_setup_build_from_columns_non_object_spec(body: bytes):
@@ -1219,11 +1123,7 @@ def _make_setup_build_from_columns_non_object_spec(body: bytes):
     def _setup(monkeypatch):
         _set_common_env(monkeypatch)
         monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-        monkeypatch.setenv(
-            "CANDIDATE_SPEC_URI", "s3://continuo/candidate-spec/rel-1/svc.orders.json"
-        )
-        fake_s3 = FakeS3Client({("continuo", "candidate-spec/rel-1/svc.orders.json"): body})
-        monkeypatch.setattr(runner.s3, "make_s3_client", lambda: fake_s3)
+        _stage_spec(monkeypatch, body)
 
     return _setup
 
@@ -1234,7 +1134,6 @@ _SENTINEL_SCENARIOS = [
     ("ensure_schema", _setup_ensure_schema, None),
     ("drop_schema", _setup_drop_schema, None),
     ("empty_candidate_sql", _setup_empty_candidate_sql, 2),
-    ("s3_error", _setup_s3_error, 1),
     ("unknown_op", _setup_unknown_op, 2),
     ("discovery_failure", _setup_discovery_failure, 2),
     ("missing_required_env", _setup_missing_required_env, 2),
@@ -1244,7 +1143,7 @@ _SENTINEL_SCENARIOS = [
     ("check_binds_bind_error", _setup_check_binds_bind_error, 1),
     ("build_from_columns_success", _setup_build_from_columns_success, None),
     ("build_from_columns_check_binds_raises", _setup_build_from_columns_check_binds_raises, 1),
-    ("build_from_columns_missing_spec_uri", _setup_build_from_columns_missing_spec_uri, 2),
+    ("build_from_columns_missing_spec_path", _setup_build_from_columns_missing_spec_path, 2),
     ("build_from_columns_empty_output_columns", _setup_build_from_columns_empty_output_columns, 2),
     ("build_from_columns_non_object_config", _setup_build_from_columns_non_object_config, 2),
     (
@@ -1281,12 +1180,12 @@ def test_main_emits_exactly_one_sentinel_block_as_last_stdout_line(monkeypatch, 
 
     The contract (see ``result.py``) is: exactly ONE sentinel-framed block, as the
     terminal non-empty stdout line, on every outcome that emits one. Exercises all
-    twenty-three block-emitting paths through ``main()`` — success, ensure_schema,
-    drop_schema, empty candidate SQL, S3-fetch error, unknown VALIDATION_OP, adapter
+    twenty-two block-emitting paths through ``main()`` — success, ensure_schema,
+    drop_schema, empty candidate SQL, unknown VALIDATION_OP, adapter
     discovery failure, missing required adapter env, missing DBT_TARGET_SCHEMA,
     missing PROD_SCHEMA, check_binds (success and a failing bind check), and the
     eleven build_from_columns paths (success, a failing bind check, missing
-    CANDIDATE_SPEC_URI, empty output_columns, a non-object config, a non-string
+    CANDIDATE_SPEC_PATH, empty output_columns, a non-object config, a non-string
     csv_source, invalid spec JSON, and spec JSON that parses to a list/null/int/str
     instead of an object) — each in its own isolated monkeypatch context so
     scenarios cannot leak patches into one another.
@@ -1306,3 +1205,164 @@ def test_main_emits_exactly_one_sentinel_block_as_last_stdout_line(monkeypatch, 
             assert out.count(result.SENTINEL_BEGIN) == 1, name
             assert out.count(result.SENTINEL_END) == 1, name
             assert out.strip().splitlines()[-1] == result.SENTINEL_END, name
+
+
+# --------------------------------------------------------------------------
+# main — the node's SQL comes from a local file and is rewritten in the pod
+# --------------------------------------------------------------------------
+
+def _node_sql_env(monkeypatch, tmp_path, op, sql, tables):
+    """Run *op* on a node whose compiled SQL is the local file the pod was given."""
+    _set_common_env(monkeypatch)
+    path = tmp_path / "compiled.sql"
+    path.write_text(sql, encoding="utf-8")
+    monkeypatch.setenv("VALIDATION_OP", op)
+    monkeypatch.setenv("CANDIDATE_SQL_PATH", str(path))
+    monkeypatch.setenv("CANDIDATE_TABLES", json.dumps(tables))
+
+
+def test_main_builds_the_compiled_sql_with_each_listed_upstream_read_from_the_candidate_schema(
+    monkeypatch, capsys, tmp_path
+):
+    _node_sql_env(
+        monkeypatch, tmp_path, "build_from_sql",
+        'select o.id from "analytics"."stg_orders" o join raw.events e on e.id = o.id',
+        [["analytics", "stg_orders"]],
+    )
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    runner.main()
+
+    assert fake.builds == [(
+        "_candidate_relA", "orders",
+        'SELECT o.id FROM "_candidate_relA"."stg_orders" AS o JOIN raw.events AS e ON e.id = o.id',
+    )]
+    assert _only_block(capsys.readouterr().out)["status"] == "success"
+
+
+def test_main_bind_checks_a_dbt_tests_sql_read_from_the_candidate_schema(monkeypatch, capsys, tmp_path):
+    _node_sql_env(
+        monkeypatch, tmp_path, "check_binds",
+        'select amount from "analytics"."orders" where amount is null',
+        [["analytics", "orders"]],
+    )
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    runner.main()
+
+    assert fake.checked_binds == ['SELECT amount FROM "_candidate_relA"."orders" WHERE amount IS NULL']
+    assert fake.builds == []
+
+
+@pytest.mark.parametrize("op", ["build_from_sql", "check_binds"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select 1; drop table analytics.orders",
+        "with x as (delete from analytics.orders returning *) select * from x",
+    ],
+)
+def test_main_refuses_node_sql_that_is_not_one_read_query_before_connecting(
+    monkeypatch, capsys, tmp_path, op, sql
+):
+    _node_sql_env(monkeypatch, tmp_path, op, sql, [])
+    connected = []
+
+    class _Plugin:
+        @staticmethod
+        def required_env():
+            return []
+
+        @staticmethod
+        def from_env():
+            connected.append(True)
+            return FakeWarehouseAdapter()
+
+    monkeypatch.setattr(runner, "discover_adapter", lambda: ("postgres", _Plugin))
+
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+
+    assert exc.value.code == 2
+    assert connected == []
+    assert _only_block(capsys.readouterr().out)["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [None, "not json", '{"analytics": "orders"}', '[["analytics"]]', '[["analytics", 1]]', '["analytics.orders"]'],
+    ids=["unset", "not-json", "object", "short-pair", "non-string", "flat-string"],
+)
+def test_main_refuses_a_missing_or_malformed_table_list(monkeypatch, capsys, tmp_path, tables):
+    _node_sql_env(monkeypatch, tmp_path, "build_from_sql", "select 1", [])
+    if tables is None:
+        monkeypatch.delenv("CANDIDATE_TABLES")
+    else:
+        monkeypatch.setenv("CANDIDATE_TABLES", tables)
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+
+    assert exc.value.code == 2
+    assert fake.builds == []
+    assert "CANDIDATE_TABLES" in _only_block(capsys.readouterr().out)["message"]
+
+
+@pytest.mark.parametrize("path", [None, "", "missing"], ids=["unset", "empty", "no-such-file"])
+def test_main_refuses_a_node_whose_sql_file_cannot_be_read(monkeypatch, capsys, tmp_path, path):
+    _node_sql_env(monkeypatch, tmp_path, "build_from_sql", "select 1", [])
+    if path is None:
+        monkeypatch.delenv("CANDIDATE_SQL_PATH")
+    elif path == "missing":
+        monkeypatch.setenv("CANDIDATE_SQL_PATH", str(tmp_path / "missing.sql"))
+    else:
+        monkeypatch.setenv("CANDIDATE_SQL_PATH", path)
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+
+    assert exc.value.code == 2
+    assert fake.builds == []
+    assert "CANDIDATE_SQL_PATH" in _only_block(capsys.readouterr().out)["message"]
+
+
+def test_main_bind_checks_each_python_read_from_the_candidate_schema(monkeypatch, capsys, tmp_path):
+    _set_common_env(monkeypatch)
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(json.dumps(_spec(["select id from analytics.upstream_a"])), encoding="utf-8")
+    monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
+    monkeypatch.setenv("CANDIDATE_SPEC_PATH", str(spec_path))
+    monkeypatch.setenv("CANDIDATE_TABLES", json.dumps([["analytics", "upstream_a"]]))
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    runner.main()
+
+    assert fake.checked_binds == ['SELECT id FROM "_candidate_relA".upstream_a']
+    assert len(fake.column_builds) == 1
+
+
+def test_main_refuses_a_python_read_that_is_not_one_read_query_before_connecting(
+    monkeypatch, capsys, tmp_path
+):
+    _set_common_env(monkeypatch)
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(json.dumps(_spec(["select * into analytics.copy from analytics.up"])), encoding="utf-8")
+    monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
+    monkeypatch.setenv("CANDIDATE_SPEC_PATH", str(spec_path))
+    monkeypatch.setenv("CANDIDATE_TABLES", "[]")
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+
+    assert exc.value.code == 2
+    assert fake.checked_binds == [] and fake.column_builds == []
+    assert fake.schemas_ensured == []

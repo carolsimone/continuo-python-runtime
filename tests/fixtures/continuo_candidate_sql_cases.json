@@ -1,0 +1,2473 @@
+{
+  "cases": [
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT id FROM public.users",
+      "engine": "postgres",
+      "release": "manifest_valid",
+      "rewritten_sql": "SELECT id FROM \"_candidate_rel_1\".users",
+      "tables": [
+        [
+          "public",
+          "users"
+        ]
+      ],
+      "unique_id": "public.orders",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "public.users",
+          "unique_id": "public.users"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT 1 AS id",
+      "engine": "postgres",
+      "release": "manifest_valid",
+      "rewritten_sql": "SELECT 1 AS id",
+      "tables": [],
+      "unique_id": "public.users",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT 1",
+      "engine": "postgres",
+      "release": "manifest_missing_tags",
+      "rewritten_sql": "SELECT 1",
+      "tables": [],
+      "unique_id": "public.orders",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT id FROM analytics.orders",
+      "engine": "postgres",
+      "release": "manifest_installed_package",
+      "rewritten_sql": "SELECT id FROM \"_candidate_rel_1\".orders",
+      "tables": [
+        [
+          "analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "analytics.monthly_report",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "analytics.orders",
+          "unique_id": "analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT id FROM analytics.pkg_model",
+      "engine": "postgres",
+      "release": "manifest_installed_package",
+      "rewritten_sql": "SELECT id FROM analytics.pkg_model",
+      "tables": [],
+      "unique_id": "analytics.orders",
+      "upstreams": [
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "analytics.pkg_model",
+          "unique_id": "analytics.pkg_model"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from test_schema.users where id is null",
+      "engine": "postgres",
+      "release": "manifest_with_test",
+      "rewritten_sql": "SELECT id FROM \"_candidate_rel_1\".users WHERE id IS NULL",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test.service-1.not_null_users_id.9f3a1b2c",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT 1 AS id",
+      "engine": "postgres",
+      "release": "manifest_with_test",
+      "rewritten_sql": "SELECT 1 AS id",
+      "tables": [],
+      "unique_id": "test_schema.users",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT * FROM test_schema.users",
+      "engine": "postgres",
+      "release": "manifest_service2",
+      "rewritten_sql": "SELECT * FROM test_schema.users",
+      "tables": [],
+      "unique_id": "test_schema.orders",
+      "upstreams": [
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT * FROM test_schema.py_metrics",
+      "engine": "postgres",
+      "release": "manifest_service4",
+      "rewritten_sql": "SELECT * FROM test_schema.py_metrics",
+      "tables": [],
+      "unique_id": "test_schema.summary",
+      "upstreams": [
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "test_schema.py_metrics",
+          "unique_id": "test_schema.py_metrics"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT * FROM test_schema.users",
+      "engine": "postgres",
+      "release": "manifests_service1_service2_service4",
+      "rewritten_sql": "SELECT * FROM \"_candidate_rel_1\".users",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.orders",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "WITH latest AS (SELECT * FROM test_schema.trino_events) SELECT l.day, count(*) AS n FROM latest l CROSS JOIN UNNEST(ARRAY[1, 2]) AS t(x) GROUP BY l.day",
+      "engine": "trino",
+      "release": "trino_manifest_trino",
+      "rewritten_sql": "WITH latest AS (SELECT * FROM \"_candidate_rel_1\".trino_events) SELECT l.day, COUNT(*) AS n FROM latest AS l CROSS JOIN UNNEST(ARRAY[1, 2]) AS t(x) GROUP BY l.day",
+      "tables": [
+        [
+          "test_schema",
+          "trino_events"
+        ]
+      ],
+      "unique_id": "test_schema.trino_daily",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.trino_events",
+          "unique_id": "test_schema.trino_events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT e.id, date_trunc('day', e.created_at) AS day, CAST(e.id AS VARCHAR) AS id_text FROM hive.raw.events e",
+      "engine": "trino",
+      "release": "trino_manifest_trino",
+      "rewritten_sql": "SELECT e.id, DATE_TRUNC('DAY', e.created_at) AS day, CAST(e.id AS VARCHAR) AS id_text FROM hive.raw.events AS e",
+      "tables": [],
+      "unique_id": "test_schema.trino_events",
+      "upstreams": [
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT n.node_id, t.table_name FROM system.runtime.nodes n CROSS JOIN information_schema.tables t",
+      "engine": "trino",
+      "release": "trino_manifest_trino",
+      "rewritten_sql": "SELECT n.node_id, t.table_name FROM system.runtime.nodes AS n CROSS JOIN information_schema.tables AS t",
+      "tables": [],
+      "unique_id": "test_schema.trino_health",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "SELECT d.day, d.n FROM warehouse.test_schema.trino_daily d",
+      "engine": "trino",
+      "release": "trino_manifest_trino",
+      "rewritten_sql": "SELECT d.day, d.n FROM warehouse.\"_candidate_rel_1\".trino_daily AS d",
+      "tables": [
+        [
+          "test_schema",
+          "trino_daily"
+        ]
+      ],
+      "unique_id": "test_schema.trino_report",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.trino_daily",
+          "unique_id": "test_schema.trino_daily"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"OrdersCap\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"OrdersCap\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orderscap"
+        ]
+      ],
+      "unique_id": "fp_analytics.cap_dep",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orderscap",
+          "unique_id": "fp_analytics.cap_src"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.cap_src",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, cast(amount as numeric(12,2)) as amount from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, CAST(amount AS DECIMAL(12, 2)) AS amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.contracted",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.dim_v.v1",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.dim_v.v2",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, 'eu' as region\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, 'eu' AS region FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.env_model",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\" where amount > 0",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE amount > 0",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, created_at from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, created_at FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.fresh",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "with __dbt__cte__eph as (\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\" where amount > 0\n) select * from __dbt__cte__eph",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "WITH __dbt__cte__eph AS (SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE amount > 0) SELECT * FROM __dbt__cte__eph",
+      "tables": [
+        [
+          "fp_analytics",
+          "eph"
+        ],
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.from_eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.eph",
+          "unique_id": "fp_analytics.eph"
+        },
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.gov",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\"\n",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.incr",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select 1 as p, 2 as q",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT 1 AS p, 2 AS q",
+      "tables": [],
+      "unique_id": "fp_analytics.macro_user",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select 1 as id, 10 as amount, 'ok  x' as status, current_timestamp as created_at",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT 1 AS id, 10 AS amount, 'ok  x' AS status, CURRENT_TIMESTAMP AS created_at",
+      "tables": [],
+      "unique_id": "fp_analytics.orders",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.orders_dep_1",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, status from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, status FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.orders_dep_2",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders\"\nwhere created_at >= current_date - 30",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at >= CURRENT_DATE - 30",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.recent",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect o.id, o.amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders\" as o\nleft join \"continuo_dbt\".\"fp_analytics\".\"self_incr_tbl\" as t on t.id = o.id\nwhere t.id is null",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT o.id, o.amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" AS o LEFT JOIN \"continuo_dbt\".\"fp_analytics\".\"self_incr_tbl\" AS t ON t.id = o.id WHERE t.id IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.self_incr",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect * from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_a",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_b",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_yml",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"raw\".\"events\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"raw\".\"events\"",
+      "tables": [],
+      "unique_id": "fp_analytics.src_model",
+      "upstreams": [
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"fp_analytics\".\"dim_v_v1\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"dim_v_v1\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "dim_v_v1"
+        ]
+      ],
+      "unique_id": "fp_analytics.uses_dim",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.dim_v_v1",
+          "unique_id": "fp_analytics.dim_v.v1"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, \"continuo_dbt\".\"fp_analytics\".\"double_it\"(amount) as doubled from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id, \"continuo_dbt\".\"fp_analytics\".\"double_it\"(amount) AS doubled FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.uses_udf",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:31.570899+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:31.570899+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect id\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders\"\nwhere id is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_access_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE id IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_id.84ef11d8fe",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:26.469714+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_adapters_upgrade",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:26.469714+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.cap_src",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, cast(amount as numeric(12,2)) as amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, CAST(amount AS DECIMAL(12, 2)) AS amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.contracted",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.dim_v.v1",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.dim_v.v2",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, 'eu' as region\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, 'eu' AS region FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.env_model",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\" where amount > 0",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\" WHERE amount > 0",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, created_at from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, created_at FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.fresh",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "with __dbt__cte__eph as (\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\" where amount > 0\n) select * from __dbt__cte__eph",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "WITH __dbt__cte__eph AS (SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\" WHERE amount > 0) SELECT * FROM __dbt__cte__eph",
+      "tables": [
+        [
+          "fp_analytics",
+          "eph"
+        ],
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.from_eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.eph",
+          "unique_id": "fp_analytics.eph"
+        },
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.gov",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"\n",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.incr",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect 1 as id, 10 as amount, 'ok  x' as status, current_timestamp as created_at",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT 1 AS id, 10 AS amount, 'ok  x' AS status, CURRENT_TIMESTAMP AS created_at",
+      "tables": [],
+      "unique_id": "fp_analytics.orders",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.orders_dep_1",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, status from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, status FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.orders_dep_2",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"\nwhere created_at >= current_date - 30",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\" WHERE created_at >= CURRENT_DATE - 30",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.recent",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect o.id, o.amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\" as o\nleft join \"continuo_dbt\".\"fp_analytics\".\"self_incr_tbl\" as t on t.id = o.id\nwhere t.id is null",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT o.id, o.amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\" AS o LEFT JOIN \"continuo_dbt\".\"fp_analytics\".\"self_incr_tbl\" AS t ON t.id = o.id WHERE t.id IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.self_incr",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect * from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_a",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_b",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_yml",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, \"continuo_dbt\".\"fp_analytics\".\"double_it\"(amount) as doubled from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id, \"continuo_dbt\".\"fp_analytics\".\"double_it\"(amount) AS doubled FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "fp_analytics.uses_udf",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\" where created_at > '2026-11-12 06:51:48.882583+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\" WHERE created_at > '2026-11-12 06:51:48.882583+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect id\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders_tbl\"\nwhere id is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_alias_change",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders_tbl\" WHERE id IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders_tbl"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_id.84ef11d8fe",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders_tbl",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:31.820036+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_base",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:31.820036+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:58.651492+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_contract_quote",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:58.651492+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:56.223777+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_contract_reorder",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:56.223777+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:53.837403+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_contract_type_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:53.837403+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, 'us' as region\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_env_var_change",
+      "rewritten_sql": "SELECT id, 'us' AS region FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.env_model",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:39.116842+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_env_var_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:39.116842+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\" where amount > 100",
+      "engine": "postgres",
+      "release": "fpshop_ephemeral_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE amount > 100",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "with __dbt__cte__eph as (\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"orders\" where amount > 100\n) select * from __dbt__cte__eph",
+      "engine": "postgres",
+      "release": "fpshop_ephemeral_change",
+      "rewritten_sql": "WITH __dbt__cte__eph AS (SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE amount > 100) SELECT * FROM __dbt__cte__eph",
+      "tables": [
+        [
+          "fp_analytics",
+          "eph"
+        ],
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.from_eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.eph",
+          "unique_id": "fp_analytics.eph"
+        },
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:51.264176+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_ephemeral_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:51.264176+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:13.266473+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_flags_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:13.266473+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:36.444751+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_freshness_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:36.444751+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"fp_OrdersCap\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_OrdersCap\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orderscap"
+        ]
+      ],
+      "unique_id": "fp_analytics.cap_dep",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orderscap",
+          "unique_id": "fp_analytics.cap_src"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.cap_src",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, cast(amount as numeric(12,2)) as amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, CAST(amount AS DECIMAL(12, 2)) AS amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.contracted",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.dim_v.v1",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.dim_v.v2",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, 'eu' as region\nfrom \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, 'eu' AS region FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.env_model",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\" where amount > 0",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\" WHERE amount > 0",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, created_at from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, created_at FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.fresh",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "with __dbt__cte__fp_eph as (\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\" where amount > 0\n) select * from __dbt__cte__fp_eph",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "WITH __dbt__cte__fp_eph AS (SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\" WHERE amount > 0) SELECT * FROM __dbt__cte__fp_eph",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_eph"
+        ],
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.from_eph",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_eph",
+          "unique_id": "fp_analytics.eph"
+        },
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.gov",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"\n",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.incr",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.orders_dep_1",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, status from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, status FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.orders_dep_2",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"\nwhere created_at >= current_date - 30",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\" WHERE created_at >= CURRENT_DATE - 30",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.recent",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\nselect o.id, o.amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"fp_orders\" as o\nleft join \"continuo_dbt\".\"fp_analytics\".\"fp_self_incr_tbl\" as t on t.id = o.id\nwhere t.id is null",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT o.id, o.amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\" AS o LEFT JOIN \"continuo_dbt\".\"fp_analytics\".\"fp_self_incr_tbl\" AS t ON t.id = o.id WHERE t.id IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.self_incr",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect * from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_a",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect id, amount from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_b",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_yml",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"fp_analytics\".\"fp_dim_v_v1\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_dim_v_v1\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_dim_v_v1"
+        ]
+      ],
+      "unique_id": "fp_analytics.uses_dim",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_dim_v_v1",
+          "unique_id": "fp_analytics.dim_v.v1"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, \"continuo_dbt\".\"fp_analytics\".\"fp_double_it\"(amount) as doubled from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id, \"continuo_dbt\".\"fp_analytics\".\"fp_double_it\"(amount) AS doubled FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.uses_udf",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"fp_orders\" where created_at > '2026-11-12 06:52:29.139169+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\" WHERE created_at > '2026-11-12 06:52:29.139169+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect id\nfrom \"continuo_dbt\".\"fp_analytics\".\"fp_orders\"\nwhere id is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_generate_alias_override",
+      "rewritten_sql": "SELECT id FROM \"continuo_dbt\".\"_candidate_rel_1\".\"fp_orders\" WHERE id IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "fp_orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_id.84ef11d8fe",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.fp_orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:34.007281+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_group_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:34.007281+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:15.710828+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_incremental_static_call",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:15.710828+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"fp_analytics\".\"dim_v_v2\"",
+      "engine": "postgres",
+      "release": "fpshop_latest_version_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"dim_v_v2\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "dim_v_v2"
+        ]
+      ],
+      "unique_id": "fp_analytics.uses_dim",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.dim_v_v2",
+          "unique_id": "fp_analytics.dim_v.v2"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:46.477609+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_latest_version_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:46.477609+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select 1 as id, 10 as amount, 'ok x' as status, current_timestamp as created_at",
+      "engine": "postgres",
+      "release": "fpshop_literal_whitespace",
+      "rewritten_sql": "SELECT 1 AS id, 10 AS amount, 'ok x' AS status, CURRENT_TIMESTAMP AS created_at",
+      "tables": [],
+      "unique_id": "fp_analytics.orders",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:43.994556+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_literal_whitespace",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:43.994556+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select 2 as p, 1 as q",
+      "engine": "postgres",
+      "release": "fpshop_macro_swap",
+      "rewritten_sql": "SELECT 2 AS p, 1 AS q",
+      "tables": [],
+      "unique_id": "fp_analytics.macro_user",
+      "upstreams": []
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:46.224804+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_macro_swap",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:46.224804+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:01.081278+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_materialization_override",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:01.081278+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:18.188987+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_on_run_start_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:18.188987+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:34.309119+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_rerun",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:34.309119+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:48.630272+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_seed_big_cell_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:48.630272+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:53.530379+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_seed_column_add",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:53.530379+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:03.530159+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_seed_loader_override",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:03.530159+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:51.101840+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_seed_trailing_space",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:51.101840+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:38.885891+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_severity_spelling",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:38.885891+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:10.844815+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_should_full_refresh_override",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:10.844815+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n\nselect id, amount, status from \"continuo_dbt\".\"fp_analytics\".\"orders\"",
+      "engine": "postgres",
+      "release": "fpshop_snapshot_sibling_change",
+      "rewritten_sql": "SELECT id, amount, status FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\"",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.snap_b",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:41.318251+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_snapshot_sibling_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:41.318251+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:08.399952+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_snapshot_strategy_override",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:08.399952+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:43.762741+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_snapshot_yaml_desc_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:43.762741+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select * from \"continuo_dbt\".\"raw2\".\"events\"",
+      "engine": "postgres",
+      "release": "fpshop_source_schema_change",
+      "rewritten_sql": "SELECT * FROM \"continuo_dbt\".\"raw2\".\"events\"",
+      "tables": [],
+      "unique_id": "fp_analytics.src_model",
+      "upstreams": [
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw2.events",
+          "unique_id": "raw2.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:41.579485+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_source_schema_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:41.579485+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:05.979988+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_test_sql_override",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:05.979988+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:20.638229+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_udf_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:20.638229+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:52:23.057436+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_unit_test_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:52:23.057436+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, amount\nfrom \"continuo_dbt\".\"fp_analytics\".\"orders\"\nwhere created_at >= current_date - 45",
+      "engine": "postgres",
+      "release": "fpshop_var_change",
+      "rewritten_sql": "SELECT id, amount FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at >= CURRENT_DATE - 45",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "fp_analytics.recent",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "\n    \n    \n\n\n\nselect created_at\nfrom (select * from \"continuo_dbt\".\"fp_analytics\".\"orders\" where created_at > '2026-11-12 06:51:36.698368+00:00') dbt_subquery\nwhere created_at is null\n\n\n",
+      "engine": "postgres",
+      "release": "fpshop_var_change",
+      "rewritten_sql": "SELECT created_at FROM (SELECT * FROM \"continuo_dbt\".\"_candidate_rel_1\".\"orders\" WHERE created_at > '2026-11-12 06:51:36.698368+00:00') AS dbt_subquery WHERE created_at IS NULL",
+      "tables": [
+        [
+          "fp_analytics",
+          "orders"
+        ]
+      ],
+      "unique_id": "test.fpshop.not_null_orders_created_at.e4dfb4cb11",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "fp_analytics.orders",
+          "unique_id": "fp_analytics.orders"
+        }
+      ]
+    }
+  ]
+}

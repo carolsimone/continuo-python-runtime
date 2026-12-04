@@ -1,12 +1,14 @@
 """Build a single node as an empty table in the candidate schema (blue/green validation).
 
 Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
-- ``build_from_sql``: fetch the node's compiled SQL from S3 (``CANDIDATE_SQL_URI``) and
-  materialize it empty (models/snapshots).
+- ``build_from_sql``: read the node's compiled SQL from the local file
+  ``CANDIDATE_SQL_PATH``, point each upstream that ``CANDIDATE_TABLES`` lists at the
+  candidate schema (``candidate_sql.move_to_candidate_schema``) and materialize it
+  empty (models/snapshots).
 - ``build_from_prod``: build the table empty, shaped like the prod table in ``PROD_SCHEMA``
   (unchanged upstreams, including seeds).
 - ``build_from_columns``: for python nodes, which have no SELECT to shape their output
-  from. Fetch the node's validation spec JSON from S3 (``CANDIDATE_SPEC_URI`` —
+  from. Read the node's validation spec JSON from the local file ``CANDIDATE_SPEC_PATH`` (
   ``{"reads": [sql, ...], "output_columns": [{"name","type","nullable"}, ...],
   "config": {...}, "csv_source": "s3://..." | "https://..."}``; ``config`` and
   ``csv_source`` are both optional. When ``csv_source`` is set, its header row is
@@ -14,12 +16,13 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   output columns: a declared column missing from the header fails the release gate,
   while a header column not declared only logs a ``csv_header_extra_columns``
   warning (it is silently dropped at load time). ``config`` defaults to ``{}``.
-  Every declared read is bind-checked against the candidate schema so an upstream
+  Each declared read is pointed at the candidate schema like a dbt node's SQL
+  (``CANDIDATE_TABLES``) and bind-checked there, so an upstream
   that dropped a column the script reads fails the release gate, then the output
   table is materialized empty from the declared typed columns and the declared
   physical layout.
-- ``check_binds``: for a dbt test's compiled SQL (``CANDIDATE_SQL_URI``, fetched
-  the same way as ``build_from_sql``). EXPLAINs it against the candidate schema
+- ``check_binds``: for a dbt test's compiled SQL (``CANDIDATE_SQL_PATH``, read and
+  rewritten the same way as ``build_from_sql``). EXPLAINs it against the candidate schema
   via the engine adapter and creates nothing — a test whose compiled SQL names
   a column a candidate change dropped or renamed fails the release at its
   source, before any table is built.
@@ -35,6 +38,13 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
   The inputs and the result block of each op are in its own module.
+
+``CANDIDATE_TABLES`` is a JSON array of ``[schema, table]`` pairs: the node's
+upstreams that the release check built in the candidate schema. It is required by
+``build_from_sql``, ``check_binds`` and ``build_from_columns``, and may be ``[]``.
+The node's SQL, and each read of a spec, must be one read query; anything else is
+refused with exit 2 before the warehouse is connected. The SQL is the node's own,
+so the list can only change which version of a table a read sees.
 
 Every op that takes ``DBT_TARGET_SCHEMA`` (the node ops and ``ensure_schema``/
 ``drop_schema``) creates, drops and builds only in a candidate schema: a name that
@@ -68,8 +78,11 @@ from continuo_python_runtime.validation import (
     dependents_check,
     drop_dependents,
     probe_views,
-    s3,
     warehouse_check,
+)
+from continuo_python_runtime.validation.candidate_sql import (
+    CandidateSqlRefused,
+    move_to_candidate_schema,
 )
 
 logger = logging.getLogger("validation_runner")
@@ -101,43 +114,63 @@ def _require(name: str) -> str:
     return value
 
 
-def load_candidate_sql() -> str:
-    """Fetch this node's candidate SQL from S3 at ``CANDIDATE_SQL_URI``.
+def _read_local_file(env: str) -> str:
+    """The UTF-8 text of the local file the env var *env* names.
 
-    Returns the raw UTF-8 body (no stripping; the caller normalizes). Returns ``""``
-    when ``CANDIDATE_SQL_URI`` is unset/empty (nothing to validate). Raises on
-    invalid-URI or S3-download errors so ``main`` maps them to a structured block.
+    Raises ValueError, naming *env*, when it is unset or empty or the file cannot
+    be read: the Job always stages the file, so a missing one is bad config.
     """
-    uri = os.environ.get("CANDIDATE_SQL_URI", "")
-    if not uri:
-        return ""
-    bucket, key = s3.parse_s3_uri(uri)
-    client = s3.make_s3_client()
-    body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
-    decoded: str = body.decode("utf-8")
-    return decoded
+    path = os.environ.get(env, "")
+    if not path:
+        raise ValueError(f"{env} is unset or empty")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{env} {path!r} cannot be read: {exc}") from exc
+
+
+def load_candidate_sql() -> str:
+    """This node's compiled SQL, from the local file ``CANDIDATE_SQL_PATH``.
+
+    Raises ValueError when the env var is unset or the file cannot be read.
+    """
+    return _read_local_file("CANDIDATE_SQL_PATH")
 
 
 def load_candidate_spec() -> dict:
-    """Fetch this node's validation spec JSON from S3 at ``CANDIDATE_SPEC_URI``.
+    """This node's validation spec, from the local file ``CANDIDATE_SPEC_PATH``.
 
-    Returns the parsed dict. Raises on unset/empty URI, invalid URI, S3
-    download errors, invalid JSON, or JSON that parses to something other than
-    an object (e.g. a list, ``null``, a number, or a string) — ``main`` maps
-    every failure to a structured block.
+    Raises ValueError (``json.JSONDecodeError`` included) when the env var is
+    unset, the file cannot be read, or it holds anything but a JSON object.
     """
-    uri = os.environ.get("CANDIDATE_SPEC_URI", "")
-    if not uri:
-        raise ValueError("CANDIDATE_SPEC_URI is unset or empty")
-    bucket, key = s3.parse_s3_uri(uri)
-    client = s3.make_s3_client()
-    body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
-    spec = json.loads(body.decode("utf-8"))
+    spec = json.loads(_read_local_file("CANDIDATE_SPEC_PATH"))
     if not isinstance(spec, dict):
         raise ValueError(
             f"candidate spec must be a JSON object, got {type(spec).__name__}"
         )
     return spec
+
+
+def load_candidate_tables() -> list[tuple[str, str]]:
+    """The upstreams to read from the candidate schema, from ``CANDIDATE_TABLES``.
+
+    Raises ValueError, naming the env var, when it is unset or is not a JSON
+    array of ``[schema, table]`` pairs of strings.
+    """
+    raw = os.environ.get("CANDIDATE_TABLES")
+    if raw is None:
+        raise ValueError("CANDIDATE_TABLES is unset")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"CANDIDATE_TABLES is not JSON: {exc}") from exc
+    if not isinstance(value, list) or not all(
+        isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) for name in pair)
+        for pair in value
+    ):
+        raise ValueError("CANDIDATE_TABLES must be a JSON array of [schema, table] pairs of strings")
+    return [(schema, table) for schema, table in value]
 
 
 _NODE_OPS = ("build_from_sql", "build_from_prod", "build_from_columns", "check_binds")
@@ -209,6 +242,7 @@ def main() -> None:
     candidate_sql = None
     prod_schema = None
     spec: dict | None = None
+    tables: list[tuple[str, str]] = []
     config: dict = {}
     csv_source: str = ""
     if op in _NODE_OPS:
@@ -216,33 +250,20 @@ def main() -> None:
         unique_id = _node_id() or f"model.{table}"
         if op in ("build_from_sql", "check_binds"):
             try:
-                raw_sql = load_candidate_sql()
-            except Exception as exc:
-                uri = os.environ.get("CANDIDATE_SQL_URI", "")
-                logger.error("ERROR fetching candidate SQL from %r: %s", uri, exc)
+                candidate_sql = load_candidate_sql()
+                tables = load_candidate_tables()
+            except ValueError as exc:
+                logger.error("invalid input for a %s node: %s", op, exc)
                 print(result.result_block("error", str(exc), unique_id=unique_id), flush=True)
-                sys.exit(1)
-            if not raw_sql:
-                logger.error(
-                    "CANDIDATE_SQL_URI is unset or the object is empty for a "
-                    "%s node; cannot validate", op
-                )
-                print(result.result_block("error", "CANDIDATE_SQL_URI is unset or empty",
-                                          unique_id=unique_id), flush=True)
                 sys.exit(2)
-            candidate_sql = raw_sql
         elif op == "build_from_columns":
             try:
                 spec = load_candidate_spec()
-            except (ValueError, json.JSONDecodeError) as exc:
+                tables = load_candidate_tables()
+            except ValueError as exc:
                 logger.error("invalid candidate spec: %s", exc)
                 print(result.result_block("error", str(exc), unique_id=unique_id), flush=True)
                 sys.exit(2)
-            except Exception as exc:
-                uri = os.environ.get("CANDIDATE_SPEC_URI", "")
-                logger.error("ERROR fetching candidate spec from %r: %s", uri, exc)
-                print(result.result_block("error", str(exc), unique_id=unique_id), flush=True)
-                sys.exit(1)
             if not spec.get("output_columns"):
                 logger.error("candidate spec has no output_columns; cannot validate")
                 print(result.result_block("error", "candidate spec has no output_columns",
@@ -280,6 +301,23 @@ def main() -> None:
         engine, adapter_cls = discover_adapter()
     except AdapterDiscoveryError as exc:
         logger.error("%s", exc)
+        print(result.result_block("error", str(exc), unique_id=unique_id), flush=True)
+        sys.exit(2)
+
+    # The node's SQL, and each read of a spec, becomes the SQL that runs only
+    # here, in the pod: each listed upstream is pointed at the candidate schema,
+    # and anything but one read query is refused before the warehouse is
+    # connected.
+    try:
+        if candidate_sql is not None:
+            candidate_sql = move_to_candidate_schema(candidate_sql, tables, schema, engine=engine)
+        if spec is not None:
+            reads = [
+                move_to_candidate_schema(read_sql, tables, schema, engine=engine)
+                for read_sql in spec.get("reads", [])
+            ]
+    except CandidateSqlRefused as exc:
+        logger.error("refused the SQL of a %s node: %s", op, exc)
         print(result.result_block("error", str(exc), unique_id=unique_id), flush=True)
         sys.exit(2)
 
@@ -330,7 +368,7 @@ def main() -> None:
                             "csv_header_extra_columns node=%s columns=%s — columns present in the "
                             "csv but not declared in output_columns; they will not be loaded",
                             unique_id, sorted(extras))
-                for read_sql in spec.get("reads", []):
+                for read_sql in reads:
                     adapter.check_binds(read_sql)
                 adapter.build_empty_from_columns(schema, table, spec["output_columns"], config)
             else:

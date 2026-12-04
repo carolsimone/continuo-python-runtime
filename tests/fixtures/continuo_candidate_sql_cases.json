@@ -2468,6 +2468,204 @@
           "unique_id": "fp_analytics.orders"
         }
       ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select table_name from information_schema.tables where table_schema = 'test_schema'",
+      "engine": "postgres",
+      "release": "python_reads_postgres",
+      "rewritten_sql": "SELECT table_name FROM information_schema.tables WHERE table_schema = 'test_schema'",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        },
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "with users as (select 1 as id) select id from users union all select id from test_schema.users",
+      "engine": "postgres",
+      "release": "python_reads_postgres",
+      "rewritten_sql": "WITH users AS (SELECT 1 AS id) SELECT id FROM users UNION ALL SELECT id FROM \"_candidate_rel_1\".users",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        },
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select u.id from test_schema.users u join raw.events e on e.user_id = u.id",
+      "engine": "postgres",
+      "release": "python_reads_postgres",
+      "rewritten_sql": "SELECT u.id FROM \"_candidate_rel_1\".users AS u JOIN raw.events AS e ON e.user_id = u.id",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        },
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select max(id) from test_schema.py_metrics",
+      "engine": "postgres",
+      "release": "python_reads_postgres",
+      "rewritten_sql": "SELECT MAX(id) FROM test_schema.py_metrics",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        },
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id, email from test_schema.users where id > 0",
+      "engine": "postgres",
+      "release": "python_reads_postgres",
+      "rewritten_sql": "SELECT id, email FROM \"_candidate_rel_1\".users WHERE id > 0",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        },
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select u.id from \"Test_Schema\".\"Users\" u",
+      "engine": "postgres",
+      "release": "python_reads_postgres",
+      "rewritten_sql": "SELECT u.id FROM \"_candidate_rel_1\".\"Users\" AS u",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        },
+        {
+          "node_type": "unknown-external",
+          "resolved_relation_id": "raw.events",
+          "unique_id": "raw.events"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select node_id from system.runtime.nodes",
+      "engine": "trino",
+      "release": "python_reads_trino",
+      "rewritten_sql": "SELECT node_id FROM system.runtime.nodes",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        }
+      ]
+    },
+    {
+      "candidate_schema": "_candidate_rel_1",
+      "compiled_sql": "select id from test_schema.users",
+      "engine": "trino",
+      "release": "python_reads_trino",
+      "rewritten_sql": "SELECT id FROM \"_candidate_rel_1\".users",
+      "tables": [
+        [
+          "test_schema",
+          "users"
+        ]
+      ],
+      "unique_id": "test_schema.py_metrics",
+      "upstreams": [
+        {
+          "node_type": "dbt-model",
+          "resolved_relation_id": "test_schema.users",
+          "unique_id": "test_schema.users"
+        }
+      ]
     }
   ]
 }

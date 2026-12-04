@@ -5,6 +5,31 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-04
+
+**TL;DR**
+
+- Validation builds the SQL it runs inside the pod: it reads the node's compiled
+  SQL as dbt wrote it from a local file, points each listed upstream at the
+  candidate schema itself, and runs only one read query.
+- A Python node's spec is read from a local file, and each read is pointed at the
+  candidate schema in the pod.
+- `ensure_single_read` refuses a query that writes and accepts every set
+  operation; every adapter runs the new `CheckBindsConformance`.
+- Projects need no change: node runs, `pack` and the hashes are the same as in
+  0.17.0, and no node changes its `content_hash`.
+
+**Upgrade**
+
+1. A caller of the validation ops `build_from_sql` and `check_binds` passes the
+   node's compiled SQL as a local file (`CANDIDATE_SQL_PATH`) and the upstreams
+   built in the candidate schema as `CANDIDATE_TABLES`; `build_from_columns`
+   takes `CANDIDATE_SPEC_PATH` and `CANDIDATE_TABLES`. `CANDIDATE_SQL_URI` and
+   `CANDIDATE_SPEC_URI` are gone. continuo passes the new inputs from the
+   version that pins this runtime.
+
+Versions: runtime 0.18.0 (pins continuo-contracts 0.5.0), engine contract 0.13.0, postgres adapter 0.5.2, trino adapter 0.7.1, duckdb adapter 0.5.1.
+
 ### Changed
 
 - Validation builds the SQL it runs inside the pod. `build_from_sql` and

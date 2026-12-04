@@ -1,12 +1,11 @@
-"""The rewrite writes the SQL continuo's topology-controller wrote for validation, byte for byte.
+"""The rewrite writes, byte for byte, the SQL of continuo's candidate-SQL cases.
 
-Until the rewrite moved into this runtime, continuo's topology-controller pointed each node's
-compiled SQL at the candidate schema and stored the result for the validation Job.
-fixtures/continuo_candidate_sql_cases.json holds, for every dbt node of continuo's
-topology-controller test releases, the node's compiled SQL, the table list a validation pod is
-given for it and the SQL topology-controller wrote (continuo's
-topology-controller/tests/fixtures/candidate_sql_cases.json). Given the same SQL and list, the
-rewrite in the pod must write that same SQL.
+fixtures/continuo_candidate_sql_cases.json is a copy of continuo's
+topology-controller/tests/fixtures/candidate_sql_cases.json. For every dbt node of
+topology-controller's test releases it holds the node's compiled SQL, the table list a
+validation pod is given for it, and the SQL that points those tables at the candidate schema,
+as topology-controller's own rewrite printed it. Given the same SQL and list, the rewrite in
+the pod must print that same SQL.
 """
 import json
 from pathlib import Path

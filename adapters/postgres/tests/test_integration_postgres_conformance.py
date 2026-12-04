@@ -16,6 +16,7 @@ from continuo_engine_contract.testing.conformance import (
     FX_COLUMNS,
     NAMES,
     AppendConformance,
+    CheckBindsConformance,
     ConformanceBase,
     DependentsConformance,
     IntrospectionConformance,
@@ -69,6 +70,10 @@ def adapter_from_env(monkeypatch):
 
 
 class TestPostgresStartup(StartupConformance):
+    pass
+
+
+class TestPostgresCheckBinds(CheckBindsConformance):
     pass
 
 

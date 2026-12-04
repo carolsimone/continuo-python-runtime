@@ -29,6 +29,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - sqlglot 30.35.0 (runtime and engine contract), the version continuo's
   topology-controller pins.
 
+### Added
+
+- `CheckBindsConformance` (engine contract's conformance suite), which every
+  adapter runs: `check_binds` binds a read query and a set operation, and
+  refuses a data-modifying CTE, `SELECT … INTO` and two statements with
+  `ValueError`. The postgres, trino and duckdb adapters run it.
+
 ### Removed
 
 - `CANDIDATE_SQL_URI` and `CANDIDATE_SPEC_URI`: validation no longer reads the

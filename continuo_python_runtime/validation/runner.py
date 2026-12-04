@@ -242,6 +242,7 @@ def main() -> None:
     candidate_sql = None
     prod_schema = None
     spec: dict | None = None
+    reads: list[str] = []
     tables: list[tuple[str, str]] = []
     config: dict = {}
     csv_source: str = ""

@@ -1,10 +1,12 @@
 """Conformance tests for the engine contract.
 
-:class:`StartupConformance`, which every adapter runs, plus one test class per
+:class:`StartupConformance` and :class:`CheckBindsConformance`, which every
+adapter runs, plus one test class per
 capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
 :class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
-``StartupConformance`` and the classes for exactly the capabilities it declares,
+``StartupConformance``, ``CheckBindsConformance`` and the classes for exactly the
+capabilities it declares,
 and runs them against its real engine; a bring-your-own adapter can do the same::
 
     from continuo_engine_contract.testing.conformance import AppendConformance
@@ -286,6 +288,43 @@ class ConformanceBase:
         wanted = canonical(expected)
         if actual != wanted:
             raise AssertionError(f"{schema}.{table} holds {actual}, expected {wanted}")
+
+
+class CheckBindsConformance(ConformanceBase):
+    """For every adapter: ``check_binds`` takes one read query and nothing else.
+
+    A read query, a set operation such as ``EXCEPT`` included, binds against a
+    table. A query that would write when it ran (a data-modifying CTE, ``SELECT
+    ... INTO``) and two statements are refused with ``ValueError`` before any of
+    the text reaches the engine (:func:`continuo_engine_contract.sql.ensure_single_read`).
+    """
+
+    def _table_ref(self, adapter: Any, schema: str) -> str:
+        table = self.new_table(adapter, schema, COLUMNS)
+        return f"{quote(schema)}.{quote(table)}"
+
+    def test_check_binds_accepts_a_read_of_a_table(self, adapter, schema):
+        ref = self._table_ref(adapter, schema)
+        adapter.check_binds(f"SELECT {quote('id')} FROM {ref}")
+
+    def test_check_binds_accepts_a_set_operation(self, adapter, schema):
+        ref = self._table_ref(adapter, schema)
+        adapter.check_binds(f"SELECT {quote('id')} FROM {ref} EXCEPT SELECT {quote('id')} FROM {ref}")
+
+    def test_check_binds_refuses_a_query_that_deletes_in_a_cte(self, adapter, schema):
+        ref = self._table_ref(adapter, schema)
+        with pytest.raises(ValueError):
+            adapter.check_binds(f"WITH x AS (DELETE FROM {ref} RETURNING *) SELECT * FROM x")
+
+    def test_check_binds_refuses_select_into(self, adapter, schema):
+        ref = self._table_ref(adapter, schema)
+        with pytest.raises(ValueError):
+            adapter.check_binds(f"SELECT * INTO {quote(schema)}.{quote('conf_copy')} FROM {ref}")
+
+    def test_check_binds_refuses_two_statements(self, adapter, schema):
+        ref = self._table_ref(adapter, schema)
+        with pytest.raises(ValueError):
+            adapter.check_binds(f"SELECT {quote('id')} FROM {ref}; DELETE FROM {ref}")
 
 
 class IntrospectionConformance(ConformanceBase):

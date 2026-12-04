@@ -14,6 +14,7 @@ from continuo_engine_contract.testing.conformance import (
     ARROW,
     COLUMNS,
     AppendConformance,
+    CheckBindsConformance,
     ConformanceBase,
     DependentsConformance,
     DependentsRemovalConformance,
@@ -69,6 +70,10 @@ def adapter_from_env(monkeypatch):
 
 
 class TestTrinoStartup(StartupConformance):
+    pass
+
+
+class TestTrinoCheckBinds(CheckBindsConformance):
     pass
 
 

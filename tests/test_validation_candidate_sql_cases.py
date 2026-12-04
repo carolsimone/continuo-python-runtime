@@ -2,9 +2,10 @@
 
 fixtures/continuo_candidate_sql_cases.json is a copy of continuo's
 topology-controller/tests/fixtures/candidate_sql_cases.json. For every dbt node of
-topology-controller's test releases it holds the node's compiled SQL, the table list a
-validation pod is given for it, and the SQL that points those tables at the candidate schema,
-as topology-controller's own rewrite printed it. Given the same SQL and list, the rewrite in
+topology-controller's test releases, and every read of a release's Python nodes, it holds the
+node's compiled SQL or the read, the table list a validation pod is given for it, and the SQL
+that points those tables at the candidate schema, as topology-controller's own rewrite printed
+it. Given the same SQL and list, the rewrite in
 the pod must print that same SQL.
 """
 import json

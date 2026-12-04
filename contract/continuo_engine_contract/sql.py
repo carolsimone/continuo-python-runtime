@@ -21,12 +21,20 @@ from sqlglot import exp
 
 logger = logging.getLogger(__name__)
 
-# The expression types a legitimate read parses to. Validated against the full
-# set of read shapes a spec may declare (plain/star selects, WHERE/ORDER
-# BY/LIMIT, CTEs, UNION ALL, GROUP BY, joins, FROM-less selects, VALUES,
-# duplicate output names, trailing semicolons, trailing line comments). Narrow
-# it further and legitimate reads start getting rejected.
-_READ_TYPES = (exp.Select, exp.Union, exp.Values, exp.Subquery)
+# The expression types a legitimate read parses to: a query (a SELECT, a set
+# operation such as UNION, EXCEPT or INTERSECT, or a parenthesized query) or a
+# VALUES list. Validated against the full set of read shapes a spec may declare
+# (plain/star selects, WHERE/ORDER BY/LIMIT, CTEs, set operations, GROUP BY,
+# joins, FROM-less selects, VALUES, duplicate output names, trailing
+# semicolons, trailing line comments). Narrow it further and legitimate reads
+# start getting rejected.
+_READ_TYPES = (exp.Query, exp.Values)
+
+# The expressions that write when a query runs, wherever they sit in it: an
+# INSERT, UPDATE, DELETE or MERGE (in a data-modifying CTE), any DDL statement,
+# a statement sqlglot keeps as an opaque command, and SELECT ... INTO, which
+# creates a table.
+_WRITES = (exp.DML, exp.DDL, exp.Command, exp.Into)
 
 # Rejection messages quote the offending read, and ride back to the controller
 # inside the runner's result block — so bound every variable-length part of
@@ -57,7 +65,9 @@ def ensure_single_read(sql: str, dialect: str | None = None) -> None:
     ------
     ValueError
         If *sql* does not parse, parses to anything other than exactly one
-        statement, or parses to a statement that is not a query. Every
+        statement, parses to a statement that is not a query, or parses to a
+        query that writes when it runs (a data-modifying CTE, SELECT ... INTO,
+        any DDL). Every
         rejection is a ValueError — a sqlglot ``ParseError`` never escapes, so
         callers need not import sqlglot to handle a rejected read.
     """
@@ -65,22 +75,29 @@ def ensure_single_read(sql: str, dialect: str | None = None) -> None:
         parsed = sqlglot.parse(sql, dialect=dialect)
     except sqlglot.ParseError as exc:
         raise ValueError(
-            f"check_binds accepts a single read query, and this read does not parse "
+            f"expected a single read query, and this read does not parse "
             f"as {dialect or 'SQL'}: {_excerpt(sql)} [{_excerpt(str(exc))}]"
         ) from exc
 
     statements = [statement for statement in parsed if statement is not None]
     if len(statements) != 1:
         raise ValueError(
-            f"check_binds accepts exactly one read query, but this read parses as "
+            f"expected exactly one read query, but this read parses as "
             f"{len(statements)} statements: {_excerpt(sql)}"
         )
 
     statement = statements[0]
     if not isinstance(statement, _READ_TYPES):
         raise ValueError(
-            f"check_binds accepts a single read query, but this read is a "
+            f"expected a single read query, but this read is a "
             f"{statement.key.upper()} statement: {_excerpt(sql)}"
+        )
+
+    writer = statement.find(*_WRITES)
+    if writer is not None:
+        raise ValueError(
+            f"expected a single read query, but this read writes "
+            f"({writer.key.upper()}): {_excerpt(sql)}"
         )
 
     logger.debug("read accepted as a single query by the %s gate", dialect or "default")

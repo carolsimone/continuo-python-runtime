@@ -5,6 +5,43 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Validation builds the SQL it runs inside the pod. `build_from_sql` and
+  `check_binds` read the node's compiled SQL, as dbt wrote it, from the local
+  file `CANDIDATE_SQL_PATH`. `build_from_columns` reads the node's spec from the
+  local file `CANDIDATE_SPEC_PATH`. The runner points each table that
+  `CANDIDATE_TABLES` lists (a JSON array of `[schema, table]` pairs: the node's
+  upstreams that the release check built in the candidate schema) at the
+  candidate schema, in the SQL and in each read of a spec, and only then runs
+  it. A table of the engine's own (`information_schema`, a `pg_` schema,
+  Trino's `system` catalog) and a name with no schema are never moved. The
+  query is printed again in the engine's sqlglot dialect, as continuo's
+  topology-controller printed it: for every dbt node of continuo's test
+  releases the runner writes the same SQL, byte for byte
+  (`tests/fixtures/continuo_candidate_sql_cases.json`).
+- The node's SQL, and each read of a spec, must be one read query. Anything
+  else is refused with exit 2 before the warehouse is connected.
+- `ensure_single_read` (engine contract) accepts a set operation of any kind
+  (`EXCEPT` and `INTERSECT` beside `UNION`) and refuses a query that writes when
+  it runs: a data-modifying CTE (`WITH x AS (DELETE … RETURNING *) SELECT …`),
+  `SELECT … INTO` and any DDL inside a query.
+- sqlglot 30.35.0 (runtime and engine contract), the version continuo's
+  topology-controller pins.
+
+### Added
+
+- `CheckBindsConformance` (engine contract's conformance suite), which every
+  adapter runs: `check_binds` binds a read query and a set operation, and
+  refuses a data-modifying CTE, `SELECT … INTO` and two statements with
+  `ValueError`. The postgres, trino and duckdb adapters run it.
+
+### Removed
+
+- `CANDIDATE_SQL_URI` and `CANDIDATE_SPEC_URI`: validation no longer reads the
+  node's SQL or spec from object storage. A python-csv node's validation still
+  reads its CSV header with the pod's storage credentials.
+
 ## [0.17.0] - 2026-12-03
 
 **TL;DR**

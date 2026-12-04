@@ -16,8 +16,10 @@ from continuo_engine_contract.port import (
     UpsertCapable,
     WarehouseAdapter,
 )
+from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
     AppendConformance,
+    CheckBindsConformance,
     DependentsConformance,
     DependentsRemovalConformance,
     IntrospectionConformance,
@@ -81,7 +83,7 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
         ...
 
     def check_binds(self, sql):
-        ...
+        ensure_single_read(sql)
 
     def fetch(self, sql):
         raise AssertionError("the memory adapter is read through read_rows, never fetch")
@@ -171,6 +173,10 @@ def schema(adapter):
     adapter.drop_schema("conf")
 
 
+class TestMemoryCheckBinds(_ReadsMemory, CheckBindsConformance):
+    pass
+
+
 class TestMemoryIntrospection(_ReadsMemory, IntrospectionConformance):
     pass
 
@@ -247,6 +253,26 @@ class _MemoryAppendCase(_ReadsMemory, AppendConformance):
 
 class _MemoryUpsertCase(_ReadsMemory, UpsertConformance):
     pass
+
+
+class _UncheckedReadWarehouse(_MemoryWarehouse):
+    """Accepts every read, never asking whether it is a single read query."""
+
+    def check_binds(self, sql):
+        pass
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "test_check_binds_refuses_a_query_that_deletes_in_a_cte",
+        "test_check_binds_refuses_select_into",
+        "test_check_binds_refuses_two_statements",
+    ],
+)
+def test_the_suite_catches_a_bind_check_that_lets_a_write_through(case):
+    with pytest.raises(pytest.fail.Exception):
+        getattr(TestMemoryCheckBinds(), case)(_UncheckedReadWarehouse(), "conf")
 
 
 def test_the_suite_catches_a_non_atomic_append():

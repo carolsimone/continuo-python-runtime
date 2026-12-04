@@ -20,6 +20,9 @@ LEGIT_READS = [
     "select a as x, b as x from s.up",
     "select a from s.up;",
     "select a from s.up -- trailing comment",
+    "select a from s.up except select a from s.up2",
+    "select a from s.up intersect select a from s.up2",
+    "(select a from s.up)",
 ]
 
 # The paren-balanced escapes: the wrap alone lets these through, because the
@@ -28,6 +31,16 @@ PAREN_ESCAPE_DELETE = "select 1) AS x; DELETE FROM s.target; SELECT * FROM (SELE
 PAREN_ESCAPE_DROP = "select 1) AS x; DROP TABLE s.target; SELECT * FROM (SELECT 1"
 
 STACKED = "select a from s.up; delete from s.up"
+
+# A query whose outer statement is a SELECT but that writes when it runs: a
+# data-modifying CTE, and SELECT ... INTO, which creates a table.
+WRITES_INSIDE_A_SELECT = [
+    "with x as (delete from s.up returning *) select * from x",
+    "with x as (insert into s.up values (1) returning *) select * from x",
+    "with x as (update s.up set a = 1 returning *) select * from x",
+    "select * into s.copy from s.up",
+    "select a from (select * into s.copy from s.up) t",
+]
 
 BARE_DML = [
     "delete from s.up",
@@ -101,3 +114,10 @@ def test_long_read_is_truncated_in_the_message(sql: str) -> None:
     with pytest.raises(ValueError) as excinfo:
         ensure_single_read(sql, dialect="postgres")
     assert len(str(excinfo.value)) < 600
+
+
+@pytest.mark.parametrize("sql", WRITES_INSIDE_A_SELECT)
+def test_a_select_that_writes_is_rejected(sql: str) -> None:
+    """A SELECT that would insert, update, delete or create a table is not a read."""
+    with pytest.raises(ValueError, match="writes"):
+        ensure_single_read(sql, dialect="postgres")

@@ -10,6 +10,7 @@ import pytest
 
 from continuo_engine_contract.testing.conformance import (
     AppendConformance,
+    CheckBindsConformance,
     DependentsConformance,
     DependentsRemovalConformance,
     IntrospectionConformance,
@@ -38,6 +39,10 @@ def adapter_from_env(lake_env, monkeypatch):
 
 
 class TestDuckDBStartup(StartupConformance):
+    pass
+
+
+class TestDuckDBCheckBinds(CheckBindsConformance):
     pass
 
 

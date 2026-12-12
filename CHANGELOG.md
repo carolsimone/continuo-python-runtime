@@ -5,6 +5,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-12
+
+**TL;DR**
+
+- The Postgres adapter's `ensure_schema` finds a schema that is there without
+  creating it, so a login that may only create tables in the candidate schema
+  runs every node op.
+- Docstrings and docs use the runtime's glossary words (#126); nothing else
+  changes.
+- Projects need no change.
+
+Versions: runtime 0.18.1 (pins continuo-contracts 0.5.0), engine contract 0.13.1, postgres adapter 0.5.3, trino adapter 0.7.2, duckdb adapter 0.5.2.
+
 ### Fixed
 
 - Postgres adapter: `ensure_schema` runs no `CREATE SCHEMA` when the schema is

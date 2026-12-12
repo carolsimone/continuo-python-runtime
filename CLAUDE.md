@@ -71,3 +71,17 @@ images and the PyPI packages. See `CONTRIBUTING.md` for the full steps.
   sentinel-framed result blocks, which own stdout.
 - In-repo packages are pinned exactly, not with ranges (see `pyproject.toml`).
 - Commits are signed off (`git commit -s`); CI enforces the DCO.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for `carolsimone/continuo-python-runtime`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage labels, unrenamed: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one root `GLOSSARY.md` plus `docs/adr/`, both created when first needed. See `docs/agents/domain.md`.

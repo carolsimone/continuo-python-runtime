@@ -46,8 +46,8 @@ implementations are required to run rather than reinvent:
 physical-layout `config` block, to reject keys this engine doesn't recognize.
 Every adapter also declares the class attribute `drop_semantics`, with no
 default: `"cascade"` when dropping a table destroys the objects that read it,
-`"late_binding"` when they survive and fail on their next read. Continuo's seed
-reload rules follow it.
+`"late_binding"` when they survive and fail on their next read. Continuo's rules
+for a seed's full refresh follow it.
 Four capability interfaces are opt-in on top of the port. An adapter that
 also inherits `AppendCapable` (`table_columns`, `append`) or `UpsertCapable`
 (`table_columns`, `_upsert`; the port's own `upsert` checks key uniqueness

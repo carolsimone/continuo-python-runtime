@@ -1,4 +1,4 @@
-"""The ``warehouse_check`` validation op.
+"""The ``warehouse_check`` warehouse op.
 
 ``warehouse_check`` proves that a pod reaches the warehouse with the login it was
 given: it connects through the installed adapter and runs one trivial query,

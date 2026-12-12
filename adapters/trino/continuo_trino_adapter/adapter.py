@@ -2,7 +2,7 @@
 
 One class covers both roles Continuo asks of an engine: validation DDL
 (``ensure_schema``/``drop_schema``, the empty builds, ``check_binds``)
-and python-node data-plane I/O (``fetch`` executes one declared read and returns
+and Python node data-plane I/O (``fetch`` executes one declared read and returns
 an Arrow table; ``ensure_table``/``load`` build and replace a table's contents;
 ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape),
 plus the views that read a table: ``dependents`` lists them and
@@ -595,7 +595,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         connector's own table properties (``partitioning``, ``sorted_by``,
         ``format``, ``format_version``) — rendered into the CREATE TABLE's
         ``WITH`` clause. Every key and value is validated before the first
-        statement runs, so a bad block fails the release gate without leaving a
+        statement runs, so a bad block fails the release check without leaving a
         half-built table behind. An empty *config* emits exactly the statement
         contract 0.4.0 emitted.
         """

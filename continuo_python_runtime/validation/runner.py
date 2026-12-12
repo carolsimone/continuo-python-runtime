@@ -1,4 +1,5 @@
-"""Build a single node as an empty table in the candidate schema (blue/green validation).
+"""Run one warehouse op: most build a single node as an empty table in the candidate schema
+during a release check.
 
 Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
 - ``build_from_sql``: read the node's compiled SQL from the local file
@@ -13,12 +14,12 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   "config": {...}, "csv_source": "s3://..." | "https://..."}``; ``config`` and
   ``csv_source`` are both optional. When ``csv_source`` is set, its header row is
   fetched (without downloading the full object) and checked against the declared
-  output columns: a declared column missing from the header fails the release gate,
+  output columns: a declared column missing from the header fails the release check,
   while a header column not declared only logs a ``csv_header_extra_columns``
   warning (it is silently dropped at load time). ``config`` defaults to ``{}``.
   Each declared read is pointed at the candidate schema like a dbt node's SQL
   (``CANDIDATE_TABLES``) and bind-checked there, so an upstream
-  that dropped a column the script reads fails the release gate, then the output
+  that dropped a column the script reads fails the release check, then the output
   table is materialized empty from the declared typed columns and the declared
   physical layout.
 - ``check_binds``: for a dbt test's compiled SQL (``CANDIDATE_SQL_PATH``, read and
@@ -28,13 +29,13 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   source, before any table is built.
 - ``warehouse_check``: connect to the warehouse and run ``SELECT 1``, the probe of a
   worker's warehouse start-up check. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
-- ``dependents_check``: before a seed's production table is reloaded, list the objects
+- ``dependents_check``: before a seed's full refresh creates its production table again,
+  list the objects
   (``PROD_SCHEMA``.``TABLE_NAME``) that read it and compare them with the operator's
   allowed and acknowledged lists. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``probe_views``: try each view of ``PROBE_VIEWS`` with a zero-row read and report
   which ones no longer bind. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
-- ``drop_dependents``: after a seed's production table is reloaded on a
-  ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
+- ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
   The inputs and the result block of each op are in its own module.
@@ -191,7 +192,7 @@ _OPS_WITHOUT_A_CANDIDATE_SCHEMA = {
 
 
 def main() -> None:
-    """Run one validation op end to end; exits non-zero on failure.
+    """Run one warehouse op end to end; exits non-zero on failure.
 
     Node ops (``build_from_sql``/``build_from_prod``/``build_from_columns``)
     materialize one empty node table and require ``TABLE_NAME``. ``check_binds``

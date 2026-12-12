@@ -7,7 +7,7 @@ One class covers both roles Continuo asks of an engine:
   empty build shaped like a production table through ``CTAS … WHERE 1=0``, and
   ``check_binds`` EXPLAINs a read without scanning data. Schema creation is serialized on a session advisory
   lock because parallel root validation nodes race on ``CREATE SCHEMA``.
-* **Python-node data-plane I/O** — ``fetch`` executes one declared read and
+* **Python node data-plane I/O** — ``fetch`` executes one declared read and
   returns an Arrow table; ``ensure_table`` builds the table (an upsert key as
   its ``PRIMARY KEY``); ``load`` atomically replaces its contents, ``append``
   adds rows and ``_upsert`` inserts or overwrites by key, all through one
@@ -721,7 +721,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         str}`` mirroring dbt-postgres's own config. Every key — top level and
         per entry — is validated before the first statement runs, and the
         rebuild itself runs in one transaction, so a bad block fails the
-        release gate without leaving a half-built table behind. An empty
+        release check without leaving a half-built table behind. An empty
         *config* emits exactly the statements contract 0.4.0 emitted, plus the
         transaction around them.
         """
@@ -870,9 +870,9 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         that is not listed.
 
         The table is found case-insensitively, so a seed loaded under another
-        letter case still has its dependants listed, and the walk never
+        letter case still has its dependents listed, and the walk never
         under-reports; a schema holding two tables that differ only by case
-        lists the dependants of both. A missing table or schema gives no objects.
+        lists the dependents of both. A missing table or schema gives no objects.
         """
         with self._conn.cursor() as cur:
             cur.execute(_DEPENDENTS_SQL, {"schema": schema, "table": table})

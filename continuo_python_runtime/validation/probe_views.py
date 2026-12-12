@@ -1,4 +1,4 @@
-"""The ``probe_views`` validation op.
+"""The ``probe_views`` warehouse op.
 
 ``probe_views`` tries each view of ``PROBE_VIEWS`` with a zero-row read and
 reports which ones no longer bind, and never fails the op for a view that does

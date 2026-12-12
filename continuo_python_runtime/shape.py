@@ -7,7 +7,7 @@ names, DuckDB matches them case-insensitively) and nullability exactly. Order
 is ignored, because every insert names its columns; types are ignored,
 because engines report them in their own spelling (Trino and DuckDB drop a
 VARCHAR's length) and there is no engine-to-contract type mapping. Type
-changes are the release gate's job.
+changes are the release check's job.
 """
 from __future__ import annotations
 

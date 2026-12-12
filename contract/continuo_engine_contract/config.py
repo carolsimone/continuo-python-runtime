@@ -6,7 +6,7 @@ under an engine namespace: the contract is engine-bound anyway, so there is no
 "someone else's namespace" to excuse a key the engine does not know. An
 unrecognized key is therefore an authoring error and must reject the node — a
 config the author believes is applied but is silently dropped would ship an
-unindexed, unpartitioned table to production behind a green release gate.
+unindexed, unpartitioned table to production behind a passed release check.
 
 Adapters call :func:`ensure_known_keys` before building any DDL.
 """
@@ -29,7 +29,7 @@ def ensure_known_keys(
         The keys this engine's adapter recognizes. May be empty.
     engine
         Engine name, quoted into the message so an author reading a failed
-        release gate knows which vocabulary was expected.
+        release check knows which vocabulary was expected.
     where
         Label for the block under inspection, so a nested caller (an index
         entry, say) can point the message at the right part of the config.

@@ -71,7 +71,7 @@ on any address among them, surfaces immediately.
 - Columns must be declared in `output_columns`. Any other key, including
   postgres's `indexes`, is rejected before any DDL runs.
 - Layout is applied when `ensure_table` creates the table; changing it on an
-  existing table is a no-op. `build_empty_from_columns` (the release gate)
+  existing table is a no-op. `build_empty_from_columns` (the release check)
   always rebuilds.
 
 ## Engine behaviour to know

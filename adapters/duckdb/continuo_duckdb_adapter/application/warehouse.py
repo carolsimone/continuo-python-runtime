@@ -1,6 +1,6 @@
 """The warehouse use cases: one class for both roles the port serves.
 
-Validation DDL (this task) and python-node data-plane I/O (next task) share one
+Validation DDL (this task) and Python node data-plane I/O (next task) share one
 connection, so they are one implementation, as in the postgres and trino
 adapters. The class depends only on the LakeGateway port; ``required_env`` and
 ``from_env`` stay abstract and are supplied by the composition root

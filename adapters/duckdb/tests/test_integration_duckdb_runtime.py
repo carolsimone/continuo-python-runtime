@@ -1,4 +1,4 @@
-"""Python-node data-plane behaviours against a real DuckLake, plus the csv node end to end."""
+"""Python node data-plane behaviours against a real DuckLake, plus the csv node end to end."""
 import concurrent.futures
 from datetime import date, datetime
 from decimal import Decimal

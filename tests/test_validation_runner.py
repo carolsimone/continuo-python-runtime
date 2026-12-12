@@ -760,7 +760,7 @@ def test_main_build_from_columns_adapter_config_rejection_fails_the_gate(monkeyp
     """An adapter rejecting an unknown key surfaces as an error block and exit 1.
 
     This is the whole point of applying config at validation: the engine's own
-    fail-closed rejection has to reach the release gate as a normal validation
+    fail-closed rejection has to reach the release check as a normal validation
     failure, not as a crash or a silent success.
     """
     _set_common_env(monkeypatch)

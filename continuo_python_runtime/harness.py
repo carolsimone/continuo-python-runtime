@@ -302,7 +302,7 @@ def _check_shape(adapter: Any, node: Node, schema: str, table: str) -> None:
 
     Runs before an append or upsert only: those keep earlier rows, so a table
     whose columns or nullability drifted (changed outside the contract, or
-    created before the release gate recorded shapes) must not be written. It
+    created before the release check recorded shapes) must not be written. It
     inspects the table actually written -- ``TARGET_SCHEMA.TABLE_NAME`` -- not
     ``node.relation``.
 

@@ -2,11 +2,11 @@
 
 One port covers both roles an engine plays in Continuo:
 
-* **validation DDL** — a release gate builds each node as an EMPTY table in the
+* **validation DDL** — a release check builds each node as an EMPTY table in the
   candidate schema and bind-checks its compiled SQL (``ensure_schema``,
   ``drop_schema``, ``build_empty_from_sql``, ``build_empty_from_columns``,
   ``build_empty_from_prod``, ``check_binds``);
-* **python-node data-plane I/O** — the runtime harness reads declared inputs and
+* **Python node data-plane I/O** — the runtime harness reads declared inputs and
   writes a node's result (``fetch``, ``ensure_table``, ``load``).
 
 Writing modes beyond replace are opt-in capabilities an adapter declares by
@@ -19,8 +19,8 @@ a drop of a table would destroy or leave reading a missing table.
 listed objects an operator acknowledged, which such an engine's drop leaves.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
-the objects that read it. It decides the seed reload rules continuo applies: a
-drop that destroys the dependants (``cascade``), or one that leaves them reading
+the objects that read it. It decides the rules continuo applies to a seed's
+full refresh: a drop that destroys the dependents (``cascade``), or one that leaves them reading
 a missing table (``late_binding``).
 
 Both roles are served by the same connection to the same warehouse, so they are

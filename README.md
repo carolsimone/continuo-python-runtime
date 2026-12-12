@@ -601,7 +601,7 @@ So a request can never make the runner drop or build in a production schema.
 `build_from_prod` still reads its shape from `PROD_SCHEMA`; it builds in the
 candidate schema. The ops on a seed's dependents take no candidate schema (see
 below). `dependents_check` and `probe_views` only read; `drop_dependents` is the
-one op that drops in a production schema, and only what a seed's reload leaves
+one op that drops in a production schema, and only what a seed's full refresh leaves
 behind: an object its request names and the warehouse lists as reading the
 seed, the outside views an operator acknowledged. Any other object its request
 names is skipped, never dropped.
@@ -627,22 +627,24 @@ none was found).
 
 ## Dependents check, view probe and dependents drop
 
-Three validation ops act on what reads a seed. `dependents_check` and
+Three warehouse ops act on what reads a seed. `dependents_check` and
 `probe_views` read the warehouse and change nothing; `drop_dependents` drops the
 objects an operator acknowledged. They run through the same runner image as the
-other validation ops (`VALIDATION_OP`), need no `DBT_TARGET_SCHEMA`, and print
+validation ops (`VALIDATION_OP`), need no `DBT_TARGET_SCHEMA`, and print
 one result block as the last line of stdout.
 
-A seed reload drops and recreates the seed's production table. On an engine where
-a drop destroys the objects that read the table (`drop_semantics` `cascade`,
+A seed's full refresh creates its production table again: on postgres and duckdb
+dbt drops the table and loads it again, and on trino continuo replaces it in one
+commit. On an engine where a drop destroys the objects that read the table (`drop_semantics` `cascade`,
 postgres) that takes every view, function and constraint built on the seed with
 it, including objects continuo does not own. On an engine where those objects
 survive and fail on their next read (`late_binding`, trino and duckdb) they
 may break once the table's columns change. `dependents_check` lists what a
-reload would touch and compares it with what the operator has allowed or
-acknowledged; `drop_dependents` removes the acknowledged objects after a reload
-on a `late_binding` engine, as `DROP ... CASCADE` already does on postgres;
-`probe_views` tries named views after a reload and says which no longer bind.
+full refresh would touch and compares it with the views the same run rebuilds
+and the objects an operator acknowledged; `drop_dependents` removes the
+acknowledged objects after a full refresh on a `late_binding` engine, as
+`DROP ... CASCADE` already does on postgres; `probe_views` tries named views
+after a full refresh and says which no longer bind.
 
 Postgres lists every kind of object that reads the seed, exactly (a recursive
 `pg_depend` walk). Trino and duckdb list every view that reads it directly or
@@ -651,8 +653,8 @@ through other views, at its depth, by parsing each view's SQL
 missed); see the adapters' READMEs.
 
 `dependents_check` runs in two places. `check` runs in the seed task's own pod just
-before dbt and stops the reload with exit 1 when the check concludes it must.
-`report` runs in the release's seed-build Job and only reports what a `check`
+before dbt and stops the full refresh with exit 1 when the check concludes it
+must. `report` runs in the seed build leg of a release check and only reports what a `check`
 would conclude; it exits 0 whatever happens, a bad input or an unexpected error
 included, so its container needs no shell around it to keep a load going.
 
@@ -661,14 +663,14 @@ included, so its container needs no shell around it to keep a load going.
 | Variable | Meaning |
 |---|---|
 | `DEPENDENTS_CHECK_MODE` | `check` or `report`. |
-| `DEPENDENTS_CHECK_ENGINE_FAMILY` | `schema_bound` or `late_binding`, the family the release plan expects of the engine. |
+| `DEPENDENTS_CHECK_ENGINE_FAMILY` | The drop semantics the release plan expects of the engine, in continuo's spelling: `schema_bound` (for `cascade`) or `late_binding`. |
 | `PROD_SCHEMA`, `TABLE_NAME` | The seed's production relation. |
-| `DEPENDENTS_CHECK_ALLOWED`, `DEPENDENTS_CHECK_ACKNOWLEDGED` | JSON arrays of `"<schema>.<name>"`, default `[]`. An object is allowed when `<schema>.<name>`, in lower case, is in either list (entries are trimmed and lower-cased). |
+| `DEPENDENTS_CHECK_ALLOWED`, `DEPENDENTS_CHECK_ACKNOWLEDGED` | The views the same run rebuilds, and the objects an operator acknowledged. JSON arrays of `"<schema>.<name>"`, default `[]`. An object is allowed when `<schema>.<name>`, in lower case, is in either list (entries are trimmed and lower-cased). |
 | `NODE_ID` | Optional; the block's `unique_id`. Default `<PROD_SCHEMA>.<TABLE_NAME>`. |
 
 The adapter's own variables (`POSTGRES_*`, `TRINO_*`, ...) are needed as for any
-other op. An adapter's family is `schema_bound` when its `drop_semantics` is
-`cascade`, and `late_binding` when it is `late_binding`.
+other op. `schema_bound` is continuo's spelling of `cascade`: the check matches
+`DEPENDENTS_CHECK_ENGINE_FAMILY` against the adapter's `drop_semantics`.
 
 ### `dependents_check` block
 
@@ -687,16 +689,17 @@ After the standard keys (and `reason` when one applies): `op` (`dependents_check
 | Situation | `reason` | `check` | `report` |
 |---|---|---|---|
 | a missing or malformed input, no adapter, missing adapter env, an unexpected error | none | exit 2 | exit 0 |
-| the adapter's family differs from `DEPENDENTS_CHECK_ENGINE_FAMILY`, or it declares none | `engine_mismatch` | exit 1 | exit 0 |
+| the adapter's drop semantics differ from `DEPENDENTS_CHECK_ENGINE_FAMILY`, or it declares none | `engine_mismatch` | exit 1 | exit 0 |
 | the adapter cannot list dependents | `unowned_dependents` | exit 1 | exit 0 |
 | the connection fails | `warehouse_unreachable` | exit 1 | exit 0 |
 | the listing fails | none | exit 1 | exit 0 |
 | listed, an object is not allowed | `unowned_dependents` | exit 1 | exit 0 |
 | anything else listed | none | exit 0 | exit 0 |
 
-The table is the same on both families: a reload stops on an object continuo
-does not own whether the engine's drop destroys it (`schema_bound`) or leaves
-it reading a re-created table (`late_binding`). A seed table that does not
+The table is the same whatever the engine's drop semantics: a full refresh
+stops on an object continuo does not rebuild and no operator acknowledged,
+whether the engine's drop destroys it (`cascade`) or leaves it reading a
+re-created table (`late_binding`). A seed table that does not
 exist yet has no dependents and passes. A stop's `message` starts with its
 `reason` and names each object outside the set as `<schema>.<name> (<kind>,
 owner <owner>)`, or `<schema>.<name> (<kind>)` when the engine records no
@@ -704,7 +707,7 @@ owner.
 
 ### `drop_dependents`
 
-Runs after a seed's reload succeeds on a `late_binding` engine, with the
+Runs after a seed's full refresh succeeds on a `late_binding` engine, with the
 objects the operator acknowledged. Its inputs:
 
 | Variable | Meaning |

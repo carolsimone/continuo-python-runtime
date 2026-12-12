@@ -1,7 +1,7 @@
-"""The ``drop_dependents`` validation op.
+"""The ``drop_dependents`` warehouse op.
 
 On a ``late_binding`` engine a drop of a seed's table destroys nothing else, so
-after a reload the objects an operator acknowledged as reading the seed are
+after a full refresh the objects an operator acknowledged as reading the seed are
 still there. ``drop_dependents`` drops each acknowledged object that still reads
 the seed, through the adapter's ``DependentsRemoval``: deepest first, and an
 object the listing no longer ties to the seed is skipped and never dropped. On a

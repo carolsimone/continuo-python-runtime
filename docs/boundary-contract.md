@@ -276,11 +276,11 @@ names another project.
   the CSV (`csv_loader.produce_csv` in this repo). It conforms the result to
   the declared columns exactly as it would a script node's returned
   dataframe (§13.4's "Sole write sink" paragraph, unchanged from that point
-  on). The validation runner mirrors the same idea at release-validation
-  time: its `build_from_columns` op checks the CSV's header line — fetched
+  on). The validation runner mirrors the same idea during the release
+  check: its `build_from_columns` op checks the CSV's header line — fetched
   via a `csv_source` key on the candidate spec, without downloading the full
   object — against the declared columns instead of bind-checking a SELECT,
-  so a `python-csv` node fails the release gate on a missing declared column
+  so a `python-csv` node fails the release check on a missing declared column
   exactly as a script node fails it on a missing bind.
 - **`python-api`** is a script node, like `python-node`, that declares no read
   queries and may name a Kubernetes Secret in `secretRef`; only this kind may
@@ -384,7 +384,7 @@ dialect (see above), so there is no ambiguity to resolve at parse time.
   own `IF NOT EXISTS`, so once the table exists nothing in `config` is
   applied at all. DuckLake behaves like Iceberg here: `partitioned_by` and
   `sorted_by` are applied only when `ensure_table` creates the table, so
-  changing them on an existing table is a silent no-op; the release gate's
+  changing them on an existing table is a silent no-op; the release check's
   `build_empty_from_columns` always rebuilds with the new layout. None of the
   three engines is a migration mechanism for an index or property that
   already exists under the same name: flipping `unique: false → true` under a
@@ -393,7 +393,7 @@ dialect (see above), so there is no ambiguity to resolve at parse time.
   trino table that already exists is a silent no-op for the reason above —
   not an applied change and not an error in any of these cases. The same
   vocabulary is checked ahead of runtime by `build_empty_from_columns`, so a
-  malformed config fails the release gate rather than surfacing in
+  malformed config fails the release check rather than surfacing in
   production.
 - Trino's `format` is case-normalized to uppercase in the emitted DDL, so
   `format: parquet` and `format: PARQUET` produce identical `WITH (...)`
@@ -630,7 +630,7 @@ executor runs it as a Kubernetes Job:
   repository files the nodes run below `APP_ROOT` (`/app`). They are the same
   files CI validated and packed.
 - **Selection env**: the executor sets `NODE_ID`, `TABLE_NAME`, and the
-  target schema env; the harness loads the contracts in `CONTRACT_DIR`, picks
+  production schema env; the harness loads the contracts in `CONTRACT_DIR`, picks
   the node and runs it. One image serves all of the project's nodes.
 - **Start check**: when continuo sets `CONTENT_HASH`, the harness recomputes
   the node's `content_hash` from the files in the image, with the helpers
@@ -712,9 +712,9 @@ executor runs it as a Kubernetes Job:
   sorted by name, and nothing else on stdout. `pack --image` runs it to fill
   the bundle's `image_packages` (§13.1).
 
-### Python-node env contract (normative)
+### Python node env contract (normative)
 
-§13.4's "the executor sets `NODE_ID`, `TABLE_NAME`, and the target schema
+§13.4's "the executor sets `NODE_ID`, `TABLE_NAME`, and the production schema
 env" is spelled out loosely above; this subsection pins the exact
 environment variable names `continuo-python-runtime`'s harness
 (`continuo_python_runtime.harness.run_node`) requires. These names are
@@ -726,7 +726,7 @@ verbatim; the python dispatch path injects the names below instead:
 | --- | --- | --- |
 | `NODE_ID` | **required** | Any identifier whose trailing two dot-separated segments MUST be `<schema>.<table>` of the declared node (e.g. `python-node.<project>.<schema>.<table>`); the harness splits on `.` and matches the last two segments against the nodes the contracts declare. |
 | `TABLE_NAME` | **required** | The target table name; must match the `table` of the node selected via `NODE_ID`. |
-| `TARGET_SCHEMA` | **required** | The target schema name; must match the `schema` of the node selected via `NODE_ID`. There is no fallback — `SCHEMA` and `DBT_TARGET_SCHEMA` are **not** recognized. |
+| `TARGET_SCHEMA` | **required** | The production schema's name; must match the `schema` of the node selected via `NODE_ID`. There is no fallback — `SCHEMA` and `DBT_TARGET_SCHEMA` are **not** recognized. |
 | `TASK_ATTEMPT` | set by the executor, not read by the harness | The 0-based number of the task's attempt: `0` on a task's first run, `1` on its first retry, and so on. The executor sets it on every production Job, dbt and python alike, so a node script can read it; the harness neither requires nor interprets it. |
 | `CONTENT_HASH` | optional | The `content_hash` the release promoted for the node, set by continuo; absent or empty means no check. When set, the harness recomputes the node's hash from the files in the image (the helpers `continuo-runtime hash` uses) before it builds the adapter, and a different value, a value that is not byte-for-byte the recomputed string (no `sha256:` prefix, upper-case hex, surrounding whitespace) or a file the release hashed that the image lacks fails the node with `ImageContractMismatch`: one result block with `"reason":"image_contract_mismatch"` and exit 1. The message names the node, `CONTENT_HASH`, the image's `content_hash`, its three parts, the sorted unit paths and the runtime version, and says to rebuild the image from the released commit. Unset or empty logs a WARNING and runs. |
 | `CONTRACT_DIR` | optional | The folder of the node contracts baked into the image, one `*.odcs.yaml` file per node. Defaults to `/app/contracts`. |

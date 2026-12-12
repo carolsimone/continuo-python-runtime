@@ -455,9 +455,10 @@ def test_run_success_emits_sentinel_block(harness_repo, monkeypatch, capsys):
 
 
 def test_validation_op_subcommand_dispatches_runner(monkeypatch):
-    """`continuo-runtime validation-op` executes one blue/green validation op —
-    the container command continuo's executor sets on validation and schema-op
-    pods. (`validate` was taken: it lints contract dirs in domain-repo CI.)"""
+    """`continuo-runtime validation-op` executes one warehouse op — the container
+    command continuo's executor sets on a release check's validation and schema
+    Jobs. (`validate` was taken: it runs data contract validation in a project's
+    own CI.)"""
     calls = []
     import continuo_python_runtime.validation.runner as vrunner
     monkeypatch.setattr(vrunner, "main", lambda: calls.append("ran"))

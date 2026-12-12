@@ -1,9 +1,9 @@
-"""The ``dependents_check`` validation op.
+"""The ``dependents_check`` warehouse op.
 
-``dependents_check`` asks the warehouse which objects a reload of a seed's
-production table would destroy or leave reading a missing table, and compares
-them with the objects the operator has allowed or acknowledged. ``check`` stops
-a reload that would hit an object outside that set; ``report`` prints the same
+``dependents_check`` asks the warehouse which objects a full refresh of a
+seed's production table would destroy or leave reading a missing table, and
+compares them with the views the same run rebuilds (allowed) and the objects an
+operator acknowledged. ``check`` stops a full refresh that would hit an object outside that set; ``report`` prints the same
 conclusion and never stops: it exits 0 whatever happened, a bad input or an
 unexpected error included, so its container needs nothing around it to keep a
 load going. The block and the other exit codes follow
@@ -38,7 +38,8 @@ from continuo_python_runtime.validation.warehouse_read import (
 
 logger = logging.getLogger("validation_dependents_check")
 
-# The adapter's ``drop_semantics`` mapped to the engine family the release plan declares.
+# The adapter's ``drop_semantics`` in the spelling continuo's release plan passes as
+# DEPENDENTS_CHECK_ENGINE_FAMILY: ``schema_bound`` is its word for ``cascade``.
 _FAMILY_OF_DROP_SEMANTICS = {"cascade": "schema_bound", "late_binding": "late_binding"}
 _MODES = ("check", "report")
 _FAMILIES = ("schema_bound", "late_binding")
@@ -88,10 +89,10 @@ def decide(
 
     *detail* is the text that explains the situation, *completeness* the
     adapter's own and *has_unowned* whether a listed object is outside the
-    allowed set. The table is the same on every engine family: a reload stops
-    on an object continuo does not own whether the engine's drop destroys it
-    (``schema_bound``) or leaves it reading a re-created table
-    (``late_binding``). A situation that a ``check`` stops on gives ``error``
+    allowed set. The table is the same whatever the engine's drop semantics: a
+    full refresh stops on an object continuo does not rebuild and no operator
+    acknowledged, whether the engine's drop destroys it (``cascade``) or leaves
+    it reading a re-created table (``late_binding``). A situation that a ``check`` stops on gives ``error``
     and exit 1; ``report`` mode gives the same ``reason`` on a ``success`` block
     and exit 0. A check that did not run (a bad input or an unexpected error)
     gives ``error`` with no ``reason``, and exit 2 in ``check`` mode and exit 0

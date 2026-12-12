@@ -52,7 +52,7 @@ cast) are parts of the type: none is listed. A cast a user created, such as
 The walk follows at most 32 dependency levels; an object deeper than that is not
 listed. The table is found case-insensitively, so a seed loaded under another
 letter case never makes the walk skip it, and a schema holding two tables that
-differ only by letter case lists the dependants of both; a missing table or
+differ only by letter case lists the dependents of both; a missing table or
 schema gives no objects. Each `kind` is one of `view`, `materialized_view`,
 `table`, `function`, `procedure`, `constraint`, `policy`, `rule` or `other`.
 `other` is anything else: a domain, a range type or another type (named

@@ -5,6 +5,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Postgres adapter: `ensure_schema` runs no `CREATE SCHEMA` when the schema is
+  there. Postgres checks the right to create schemas in the database before it
+  looks for the schema, so every node op (each ensures its schema first) failed
+  with `permission denied for database` for a login that may only create tables
+  in the candidate schema, such as the verify login continuo gives a fix's code
+  in a fix's release check. A login with no right to create schemas still fails
+  on a missing schema.
+
 ## [0.18.0] - 2026-12-04
 
 **TL;DR**

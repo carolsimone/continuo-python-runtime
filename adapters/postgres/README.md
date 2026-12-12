@@ -19,6 +19,12 @@ for a few seconds after the pod starts, until the cluster's NetworkPolicy
 engine has admitted the pod. Every other failure, an authentication failure or
 a connect timeout on any address among them, is raised at once.
 
+`ensure_schema` looks the schema up first and creates it only when it is
+missing, under a session advisory lock keyed by the schema's name. A login with
+no CREATE on the database therefore finds a schema that is there, and fails
+only on a missing one: Postgres checks that right before it looks for the
+schema, so `CREATE SCHEMA IF NOT EXISTS` alone would fail for it either way.
+
 The connection runs with `autocommit = True`; every method owns its
 transaction explicitly. `load()` and `ensure_table()` open an explicit
 `BEGIN` around their statements and `COMMIT`/`ROLLBACK` themselves, so a

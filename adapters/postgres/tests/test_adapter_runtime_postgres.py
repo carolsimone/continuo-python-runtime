@@ -38,8 +38,9 @@ from psycopg2 import sql as pg_sql
 class _FakeCursor:
     """Minimal cursor double: records every statement passed to execute() on itself.
 
-    ``ensure_table`` opens ``ensure_schema``'s advisory-lock/CREATE SCHEMA/unlock
-    sequence in its own ``with self._conn.cursor()`` block, then a second,
+    ``fetchone`` finds no row, so ``ensure_schema``'s look-up finds no schema.
+    ``ensure_table`` opens ``ensure_schema``'s look-up/advisory-lock/CREATE
+    SCHEMA/unlock sequence in its own ``with self._conn.cursor()`` block, then a second,
     separate cursor block for the table + index DDL under test — so each call
     to ``cursor()`` gets its own statement list, keeping the two sequences
     apart without the test needing to know how many statements schema-creation
@@ -57,6 +58,9 @@ class _FakeCursor:
 
     def execute(self, statement: Any, params: Any = None) -> None:
         self.statements.append(statement)
+
+    def fetchone(self) -> None:
+        return None
 
 
 class _FakeConnection:

@@ -4,7 +4,9 @@ import os
 import uuid
 
 import psycopg2
+import psycopg2.errors
 import pytest
+from psycopg2 import sql as pg_sql
 
 from continuo_postgres_adapter.adapter import PostgresAdapter
 
@@ -141,6 +143,66 @@ def test_ensure_schema_race_all_callers_succeed():
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         assert all(f.result() for f in [ex.submit(_one) for _ in range(8)])
+
+
+@pytest.fixture()
+def table_login(prod_table):
+    """A login that may create tables in one candidate schema but no schema
+    in the database, as a project's verify login may in a fix's release
+    check; it reads prod_it.src_table. Yields (login's connection settings,
+    the candidate schema), which the fixture creates as the superuser."""
+    login = f"it_verify_{uuid.uuid4().hex[:8]}"
+    schema = f"_candidate_present_{uuid.uuid4().hex[:8]}"
+    admin = _conn()
+    admin.autocommit = True
+    with admin.cursor() as cur:
+        cur.execute(
+            pg_sql.SQL("CREATE ROLE {} LOGIN PASSWORD %s").format(pg_sql.Identifier(login)),
+            (login,),
+        )
+        cur.execute(pg_sql.SQL("CREATE SCHEMA {}").format(pg_sql.Identifier(schema)))
+        cur.execute(
+            pg_sql.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(
+                pg_sql.Identifier(schema), pg_sql.Identifier(login)
+            )
+        )
+        cur.execute(pg_sql.SQL("GRANT USAGE ON SCHEMA prod_it TO {}").format(pg_sql.Identifier(login)))
+        cur.execute(
+            pg_sql.SQL("GRANT SELECT ON prod_it.src_table TO {}").format(pg_sql.Identifier(login))
+        )
+    yield {**PG, "user": login, "password": login}, schema
+    with admin.cursor() as cur:
+        cur.execute(pg_sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(pg_sql.Identifier(schema)))
+        cur.execute(pg_sql.SQL("DROP OWNED BY {}").format(pg_sql.Identifier(login)))
+        cur.execute(pg_sql.SQL("DROP ROLE {}").format(pg_sql.Identifier(login)))
+    admin.close()
+
+
+@pytest.mark.integration
+def test_ensure_schema_finds_a_present_schema_without_the_right_to_create_schemas(table_login):
+    """ensure_schema on a schema that is there issues no CREATE SCHEMA, which
+    Postgres refuses to a login with no CREATE on the database even when the
+    schema exists, so a login that may only create tables in the schema
+    still builds the node there."""
+    settings, schema = table_login
+    a = PostgresAdapter(psycopg2.connect(**settings))
+    a.ensure_schema(schema)
+    a.build_empty_from_sql(schema, "built", "SELECT id, name FROM prod_it.src_table")
+    a.close()
+    assert _columns(schema, "built") == [("id", "integer"), ("name", "text")]
+
+
+@pytest.mark.integration
+def test_ensure_schema_of_a_missing_schema_fails_without_the_right_to_create_schemas(table_login):
+    """A login with no CREATE on the database cannot create a missing schema:
+    ensure_schema raises Postgres's refusal instead of carrying on."""
+    settings, _ = table_login
+    missing = f"_candidate_missing_{uuid.uuid4().hex[:8]}"
+    a = PostgresAdapter(psycopg2.connect(**settings))
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+        a.ensure_schema(missing)
+    a.close()
+    assert not _schema_exists(missing)
 
 
 @pytest.mark.integration

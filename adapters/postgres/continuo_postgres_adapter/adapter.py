@@ -621,7 +621,14 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
     # --- Schema lifecycle ---------------------------------------------------
 
     def ensure_schema(self, schema: str) -> None:
-        """Idempotently create *schema*; safe under concurrent callers.
+        """Create *schema* when it is missing; safe under concurrent callers.
+
+        A schema that is already there is left alone, with no CREATE SCHEMA:
+        Postgres checks the right to create schemas in the database before it
+        looks for the schema, so ``CREATE SCHEMA IF NOT EXISTS`` fails for a
+        login that may only create tables in the schema (a project's verify
+        login in a fix's release check) even when the schema exists. A login
+        with no CREATE on the database still fails on a missing schema.
 
         Race-safe: root validation nodes dispatch in parallel and can collide
         on CREATE SCHEMA. Serialize on a session advisory lock keyed by schema
@@ -641,6 +648,12 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         non-autocommit connection.
         """
         with self._conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %s", (schema,))
+            present = cur.fetchone() is not None
+            self._conn.commit()
+            if present:
+                logger.info("schema %s exists", schema)
+                return
             cur.execute("SELECT pg_advisory_lock(hashtext(%s))", (schema,))
             self._conn.commit()
             try:

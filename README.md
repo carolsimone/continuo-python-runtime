@@ -598,6 +598,17 @@ digits or underscores, the names continuo gives the schemas of a release check:
 | `_candidate_`, `_CANDIDATE_r42`, `_candidate_r-42`, `_candidate_r42; DROP SCHEMA analytics` | refused |
 
 So a request can never make the runner drop or build in a production schema.
+
+### A login that may only create tables
+
+Each node op ensures its candidate schema before it builds, and finds a schema
+that is already there without creating it. So a login that may create tables in
+the candidate schema but no schema in the database, such as the verify login
+continuo gives a fix's code, runs every node op once the release check has
+created the schema; it fails only on a missing schema. The Postgres adapter
+looks the schema up first, since Postgres checks the right to create schemas
+before it looks for the schema; the Trino adapter goes on when Trino refuses
+`CREATE SCHEMA` for a schema that is there.
 `build_from_prod` still reads its shape from `PROD_SCHEMA`; it builds in the
 candidate schema. The ops on a seed's dependents take no candidate schema (see
 below). `dependents_check` and `probe_views` only read; `drop_dependents` is the

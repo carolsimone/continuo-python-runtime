@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A warehouse op, `tables_exist` (`VALIDATION_OP=tables_exist`): it answers, for
+  each table of `TABLES` (`"<schema>.<name>"`), whether the warehouse holds it,
+  as the pod's login sees it, through the adapter's `table_columns`, and reads
+  no row. Its block carries `op` and `tables` (`{schema, name, present}` each).
+  An unreachable warehouse is exit 1 with `reason` `warehouse_unreachable`, a
+  lookup that fails for another reason exit 1 with `lookup_failed`, and neither
+  lists a table. continuo's release check asks it, with the login of the
+  project that owns the tables, before it plans its candidate build.
+
 ## [0.18.1] - 2026-12-12
 
 **TL;DR**

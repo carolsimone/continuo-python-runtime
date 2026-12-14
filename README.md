@@ -94,7 +94,7 @@ last line of stdout, and Continuo's Go side parses it byte-for-byte
 sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
-`image_contract_mismatch`), and the op's own keys that the `warehouse_check`,
+`image_contract_mismatch`), and the op's own keys that the `warehouse_check`, `tables_exist`,
 `dependents_check`, `probe_views` and `drop_dependents` ops write after `reason`; a
 block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
@@ -635,6 +635,32 @@ none was found).
 | the connection failed | `warehouse_unreachable` | 1 | `cannot connect to the warehouse (engine 'postgres'): <the driver's first line>` |
 | the query failed | `warehouse_unreachable` | 1 | `the warehouse did not answer a trivial query (engine 'trino'): <the driver's first line>` |
 | no adapter, missing adapter env, an unexpected error | none | 2 | what is missing, or `unexpected error: ...` |
+
+### `tables_exist`
+
+`VALIDATION_OP=tables_exist` answers, for each table of `TABLES`, whether the
+warehouse holds it, as the login of the pod sees it, and creates, changes and
+reads no row. continuo's release check runs it with the login of the project that
+owns the tables, before it plans which tables it builds from their production
+shape and which from their code. It needs no `DBT_TARGET_SCHEMA`.
+
+`TABLES` is a JSON array of `"<schema>.<name>"`, split on the first dot, each
+asked about once, in order; `NODE_ID` is optional (the block's `unique_id`,
+default `tables_exist`). Each table is looked up with the adapter's
+`table_columns`: a `LookupError` means it is not there, and a view counts as a
+table. A table the login has no right to see is not there for it. The block has
+`op` (`tables_exist`) and `tables`, a list of `{schema, name, present}` in the
+order given.
+
+| Situation | `reason` | exit | `message` |
+|---|---|---|---|
+| every table answered | none | 0 | empty, or `<n> of <total> tables are not there: <names>` |
+| the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
+| a lookup failed for another reason than a missing table | `lookup_failed` | 1 | `could not look up <schema>.<name>: <the driver's first line>` |
+| a missing or malformed `TABLES`, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
+
+An exit of 1 or 2 lists no table, since a part of the answer would read as an
+answer.
 
 ## Dependents check, view probe and dependents drop
 

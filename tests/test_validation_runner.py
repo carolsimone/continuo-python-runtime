@@ -330,6 +330,19 @@ def test_main_runs_the_warehouse_check_without_a_candidate_schema(monkeypatch, c
     assert "DBT_TARGET_SCHEMA" not in block["message"]
 
 
+def test_main_runs_tables_exist_without_a_candidate_schema(monkeypatch, capsys):
+    """VALIDATION_OP=tables_exist reads TABLES, not DBT_TARGET_SCHEMA, and prints a tables_exist block."""
+    monkeypatch.setenv("VALIDATION_OP", "tables_exist")
+    monkeypatch.delenv("DBT_TARGET_SCHEMA", raising=False)
+    monkeypatch.setenv("TABLES", '["fx_rates"]')
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["op"] == "tables_exist"
+    assert block["message"] == "TABLES entry 'fx_rates' is not <schema>.<name>"
+
+
 @pytest.mark.parametrize("op", ["seed_preflight", "clone_from_prod"])
 def test_main_refuses_an_old_op_name_as_unknown_before_reading_any_input(monkeypatch, capsys, op):
     """The ops' old names are unknown ops, refused before the inputs of any op are read."""

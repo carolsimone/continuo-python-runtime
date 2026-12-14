@@ -35,6 +35,10 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   allowed and acknowledged lists. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``probe_views``: try each view of ``PROBE_VIEWS`` with a zero-row read and report
   which ones no longer bind. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
+- ``tables_exist``: answer, for each table of ``TABLES``, whether the warehouse holds it,
+  as the pod's login sees it: a release check asks it, with the login of the project
+  that owns the tables, before it plans its candidate build. Needs no
+  ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
@@ -79,6 +83,7 @@ from continuo_python_runtime.validation import (
     dependents_check,
     drop_dependents,
     probe_views,
+    tables_exist,
     warehouse_check,
 )
 from continuo_python_runtime.validation.candidate_sql import (
@@ -182,12 +187,14 @@ _SCHEMA_OPS = ("ensure_schema", "drop_schema")
 # cannot make the runner drop or build in one.
 _CANDIDATE_SCHEMA = re.compile(r"_candidate_[A-Za-z0-9_]+")
 # The ops that read their own inputs and need no candidate schema: the warehouse
-# check and the ops on a seed's dependents.
+# check, the question which tables the warehouse holds and the ops on a seed's
+# dependents.
 _OPS_WITHOUT_A_CANDIDATE_SCHEMA = {
     "warehouse_check": warehouse_check.run_warehouse_check,
     "dependents_check": dependents_check.run_dependents_check,
     "probe_views": probe_views.run_probe_views,
     "drop_dependents": drop_dependents.run_drop_dependents,
+    "tables_exist": tables_exist.run_tables_exist,
 }
 
 
@@ -202,8 +209,9 @@ def main() -> None:
     Schema ops (``ensure_schema``/``drop_schema``) act on the whole candidate
     schema — the executor schedules them as one-shot engine-image Jobs to own
     the candidate-schema lifecycle without connecting to the warehouse itself —
-    and take no table. The warehouse check (``warehouse_check``) and the ops
-    on a seed's dependents (``dependents_check``, ``probe_views``,
+    and take no table. The warehouse check (``warehouse_check``), the question
+    which tables the warehouse holds (``tables_exist``) and the ops on a seed's
+    dependents (``dependents_check``, ``probe_views``,
     ``drop_dependents``) read their own inputs, need no candidate schema and
     exit with the code their own module's function returns. An unknown op is
     refused before any input is read, and a ``DBT_TARGET_SCHEMA`` that is not a

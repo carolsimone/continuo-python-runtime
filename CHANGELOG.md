@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-14
+
+**TL;DR**
+
+- A new warehouse op, `tables_exist`, answers which of a list of tables the
+  warehouse holds, as the pod's login sees them. continuo's release check asks
+  it before it plans its candidate build.
+- Projects need no change.
+
+Versions: runtime 0.19.0 (pins continuo-contracts 0.5.0), engine contract 0.13.1, postgres adapter 0.5.3, trino adapter 0.7.2, duckdb adapter 0.5.2.
+
 ### Added
 
 - A warehouse op, `tables_exist` (`VALIDATION_OP=tables_exist`): it answers, for

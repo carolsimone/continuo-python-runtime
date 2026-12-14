@@ -1,4 +1,4 @@
-"""``dependents_check`` and ``probe_views`` against postgres:16 (tests/smoke/postgres-stack).
+"""``dependents_check``, ``probe_views`` and ``tables_exist`` against postgres:16 (tests/smoke/postgres-stack).
 
 Run the stack first:
     docker compose -f tests/smoke/postgres-stack/docker-compose.yml up -d --wait
@@ -20,7 +20,7 @@ import pytest
 from continuo_engine_contract import result
 from continuo_postgres_adapter import adapter as adapter_module
 from continuo_postgres_adapter.adapter import PostgresAdapter
-from continuo_python_runtime.validation import dependents_check, probe_views
+from continuo_python_runtime.validation import dependents_check, probe_views, tables_exist
 
 from .test_integration_postgres_conformance import PG
 
@@ -139,3 +139,65 @@ def test_an_unreachable_warehouse_is_warehouse_unreachable(estate, monkeypatch):
     assert block["reason"] == "warehouse_unreachable" and block["checked"] is False
     code, block = _run("probe_views", PROBE_VIEWS=json.dumps([f"{s}.v"]))
     assert code == 0 and block["reason"] == "warehouse_unreachable" and block["views"] == []
+
+
+@pytest.fixture
+def owned(monkeypatch) -> Iterator[tuple[str, str]]:
+    """A schema whose table and view a LOGIN role owns, a schema of another owner the
+    role cannot use, and the env connecting as that role."""
+    suffix = uuid.uuid4().hex[:10]
+    s, hidden, owner, stranger = f"te_{suffix}", f"teh_{suffix}", f"te_owner_{suffix}", f"te_other_{suffix}"
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"CREATE ROLE \"{owner}\" LOGIN PASSWORD 'owner-pw'")
+            cur.execute(f'CREATE ROLE "{stranger}" NOLOGIN')
+            cur.execute(f'CREATE SCHEMA "{s}" AUTHORIZATION "{owner}"')
+            cur.execute(f'CREATE SCHEMA "{hidden}" AUTHORIZATION "{stranger}"')
+            cur.execute(f'CREATE TABLE "{hidden}".fx_rates (id int)')
+            cur.execute(f'ALTER TABLE "{hidden}".fx_rates OWNER TO "{stranger}"')
+            cur.execute(f'SET ROLE "{owner}"')
+            cur.execute(f'CREATE TABLE "{s}".fx_rates (id int)')
+            cur.execute(f'CREATE VIEW "{s}".fx_rates_v AS SELECT id FROM "{s}".fx_rates')
+            cur.execute("RESET ROLE")
+        monkeypatch.setenv("POSTGRES_HOST", "localhost")
+        monkeypatch.setenv("POSTGRES_PORT", str(PG["port"]))
+        monkeypatch.setenv("POSTGRES_DB", PG["dbname"])
+        monkeypatch.setenv("POSTGRES_USER", owner)
+        monkeypatch.setenv("POSTGRES_PASSWORD", "owner-pw")
+        yield s, hidden
+    finally:
+        with conn.cursor() as cur:
+            for schema in (s, hidden):
+                with contextlib.suppress(psycopg2.Error):
+                    cur.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            for role in (owner, stranger):
+                with contextlib.suppress(psycopg2.Error):
+                    cur.execute(f'DROP OWNED BY "{role}"')
+                with contextlib.suppress(psycopg2.Error):
+                    cur.execute(f'DROP ROLE IF EXISTS "{role}"')
+        conn.close()
+
+
+def _tables_exist(*tables):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = tables_exist.run_tables_exist(
+            {**os.environ, "TABLES": json.dumps(list(tables))}, discover=lambda: ("postgres", PostgresAdapter)
+        )
+    lines = out.getvalue().splitlines()
+    assert lines[-3] == result.SENTINEL_BEGIN and lines[-1] == result.SENTINEL_END
+    return code, json.loads(lines[-2])
+
+
+def test_tables_exist_answers_as_the_owner_sees_its_tables(owned):
+    s, hidden = owned
+    code, block = _tables_exist(f"{s}.fx_rates", f"{s}.fx_rates_v", f"{s}.fx_rates_latest", f"{hidden}.fx_rates")
+    assert code == 0 and block["status"] == "success"
+    assert block["tables"] == [
+        {"schema": s, "name": "fx_rates", "present": True},
+        {"schema": s, "name": "fx_rates_v", "present": True},
+        {"schema": s, "name": "fx_rates_latest", "present": False},
+        # Another owner's table the login has no right on is not there for it.
+        {"schema": hidden, "name": "fx_rates", "present": False},
+    ]

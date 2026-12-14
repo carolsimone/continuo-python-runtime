@@ -1,4 +1,4 @@
-"""``dependents_check``, ``drop_dependents`` and ``probe_views`` against Trino + Iceberg (tests/smoke/trino-stack).
+"""``dependents_check``, ``drop_dependents``, ``probe_views`` and ``tables_exist`` against Trino + Iceberg (tests/smoke/trino-stack).
 
 Run the stack first:
     docker compose -f tests/smoke/trino-stack/docker-compose.yml up -d --wait
@@ -16,7 +16,7 @@ from collections.abc import Iterator
 import pytest
 
 from continuo_engine_contract import result
-from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views
+from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views, tables_exist
 from continuo_trino_adapter.adapter import TrinoAdapter
 
 pytestmark = pytest.mark.integration
@@ -56,6 +56,7 @@ def _run(op, **env):
         "dependents_check": dependents_check.run_dependents_check,
         "drop_dependents": drop_dependents.run_drop_dependents,
         "probe_views": probe_views.run_probe_views,
+        "tables_exist": tables_exist.run_tables_exist,
     }[op]
     with contextlib.redirect_stdout(out):
         code = run({**os.environ, **env}, discover=lambda: ("trino", TrinoAdapter))
@@ -153,3 +154,16 @@ def test_drop_dependents_drops_a_view_the_reload_broke(warehouse):
         f"SELECT table_name FROM \"iceberg\".information_schema.views WHERE table_schema = '{other}'"
     )
     assert views == []
+
+
+def test_tables_exist_answers_a_table_and_a_view_present_and_a_missing_table_not(warehouse):
+    adapter, s, _ = warehouse
+    adapter._execute(f'CREATE TABLE "iceberg"."{s}"."fx_rates" ("id" integer)')
+    _view(adapter, s, "fx_rates_v", s, "fx_rates")
+    code, block = _run("tables_exist", TABLES=json.dumps([f"{s}.fx_rates", f"{s}.fx_rates_v", f"{s}.fx_rates_latest"]))
+    assert code == 0 and block["status"] == "success"
+    assert block["tables"] == [
+        {"schema": s, "name": "fx_rates", "present": True},
+        {"schema": s, "name": "fx_rates_v", "present": True},
+        {"schema": s, "name": "fx_rates_latest", "present": False},
+    ]

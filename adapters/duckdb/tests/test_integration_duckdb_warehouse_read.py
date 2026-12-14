@@ -1,4 +1,4 @@
-"""``dependents_check``, ``drop_dependents`` and ``probe_views`` against a real DuckLake (tests/smoke/duckdb-stack).
+"""``dependents_check``, ``drop_dependents``, ``probe_views`` and ``tables_exist`` against a real DuckLake (tests/smoke/duckdb-stack).
 
 The ``lake_env`` and ``adapter_factory`` fixtures come from this directory's
 conftest.py. DuckDB declares ``drop_semantics = "late_binding"``, lists the views
@@ -22,7 +22,7 @@ import pytest
 from continuo_engine_contract import result
 from continuo_duckdb_adapter.adapter import DuckDBAdapter
 from continuo_duckdb_adapter.infrastructure import session as session_module
-from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views
+from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views, tables_exist
 
 pytestmark = pytest.mark.integration
 
@@ -74,6 +74,7 @@ _OPS = {
     "dependents_check": dependents_check.run_dependents_check,
     "drop_dependents": drop_dependents.run_drop_dependents,
     "probe_views": probe_views.run_probe_views,
+    "tables_exist": tables_exist.run_tables_exist,
 }
 
 
@@ -234,3 +235,23 @@ def test_drop_dependents_drops_a_view_the_reload_broke(lake):
     )
     assert code == 0 and [d["name"] for d in block["dropped"]] == ["ext"]
     assert _views_in(adapter, s) == []
+
+
+def test_tables_exist_answers_a_table_and_a_view_present_and_a_missing_table_not(lake, lake_env, monkeypatch):
+    for key, value in lake_env.items():
+        monkeypatch.setenv(key, value)
+    adapter, s = lake
+    adapter.fetch(f'CREATE TABLE "{s}"."fx_rates" (id integer)')
+    adapter.fetch(f'CREATE VIEW "{s}"."fx_rates_v" AS SELECT id FROM "{s}"."fx_rates"')
+    code, block = _run("tables_exist", TABLES=json.dumps([f"{s}.fx_rates", f"{s}.fx_rates_v", f"{s}.fx_rates_latest"]))
+    assert code == 0 and block["status"] == "success"
+    assert block["tables"] == [
+        {"schema": s, "name": "fx_rates", "present": True},
+        {"schema": s, "name": "fx_rates_v", "present": True},
+        {"schema": s, "name": "fx_rates_latest", "present": False},
+    ]
+
+
+def test_tables_exist_fails_when_the_catalog_cannot_be_reached(refusing_catalog):
+    code, block = _run("tables_exist", TABLES=json.dumps(["analytics.fx_rates"]))
+    assert code == 1 and block["reason"] == "warehouse_unreachable" and block["tables"] == []

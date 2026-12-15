@@ -98,8 +98,11 @@ for _names, _bits in (
     for _name in _names:
         _INTEGERS[_name] = (0, 2**_bits - 1)
 
-_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
-_INTEGER_TEXT = re.compile(r"\s*[+-]?\d+\s*")
+# ASCII only: no engine reads another script's digits or a no-break space.
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_INTEGER_TEXT = re.compile(r"\s*[+-]?\d+\s*", re.ASCII)
+# The blanks an engine skips around a value: ASCII ones only.
+_ASCII_BLANKS = " \t\n\r\f\v"
 # Float values that are not numerals, which engines take as text.
 _FLOAT_WORDS = {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 _BOOLEAN_WORDS = {"t", "true", "y", "yes", "on", "1", "f", "false", "n", "no", "off", "0"}
@@ -168,11 +171,20 @@ def _max_length(n: int, name: str) -> Rule:
 
 
 def _number(value: str, declared: bool) -> decimal.Decimal | None:
-    """*value* as a number, or None when it is not one; without *declared*, "," separators are dropped first."""
-    text = value.strip() if declared else value.strip().replace(",", "")
+    """*value* as a number, or None when it is not one; without *declared*, "," separators are dropped first.
+
+    A number whose exponent no decimal holds is an infinity of its sign.
+    """
+    text = value.strip(_ASCII_BLANKS)
+    if not declared:
+        text = text.replace(",", "")
     if not _NUMBER.fullmatch(text):
         return None
-    return decimal.Decimal(text)
+    try:
+        return decimal.Decimal(text)
+    except decimal.InvalidOperation:
+        # An exponent too large for any decimal: no type holds it.
+        return decimal.Decimal("-Infinity" if text.startswith("-") else "Infinity")
 
 
 def _integer(low: int, high: int, name: str, declared: bool) -> Rule:
@@ -213,17 +225,16 @@ def _decimal(precision: int | None, scale: int, name: str, declared: bool) -> Ru
 
 def _float(single: bool, name: str, declared: bool) -> Rule:
     def rule(value: str) -> str | None:
-        if value.strip().lower() in _FLOAT_WORDS:
+        if value.strip(_ASCII_BLANKS).lower() in _FLOAT_WORDS:
             return None
         number = _number(value, declared)
         if number is None:
             return _not_a_number(name, declared)
+        if not number.is_finite():
+            return f"is out of the range of {name}"
         limit = _MAX_SINGLE if single else float("inf")
-        try:
-            magnitude = abs(float(number))
-        except OverflowError:
-            magnitude = float("inf")
-        if magnitude > limit or (magnitude == float("inf") and number.is_finite()):
+        magnitude = abs(float(number))
+        if magnitude > limit or magnitude == float("inf"):
             return f"is out of the range of {name}"
         return None
 
@@ -232,7 +243,7 @@ def _float(single: bool, name: str, declared: bool) -> Rule:
 
 def _parsed(reads: Callable[[str], bool], what: str, name: str) -> Rule:
     def rule(value: str) -> str | None:
-        return None if reads(value.strip()) else f"is not {what}, as {name} needs"
+        return None if reads(value.strip(_ASCII_BLANKS)) else f"is not {what}, as {name} needs"
 
     return rule
 
@@ -241,33 +252,24 @@ def _is_boolean(value: str) -> bool:
     return value.lower() in _BOOLEAN_WORDS
 
 
-def _with_other_separators(value: str, fmt: str) -> bool:
-    """Whether *value* reads with the strptime format *fmt*, its date written with "/" or "."."""
-    for separator in ("/", "."):
-        try:
-            datetime.datetime.strptime(value, fmt.replace("-", separator))
-            return True
-        except ValueError:
-            continue
-    return False
-
-
 def _is_date(value: str) -> bool:
+    """Whether *value* is an ISO 8601 date, a time after it allowed."""
     for reads in (datetime.date.fromisoformat, datetime.datetime.fromisoformat):
         try:
             reads(value)
             return True
         except ValueError:
             continue
-    return _with_other_separators(value, "%Y-%m-%d")
+    return False
 
 
 def _is_timestamp(value: str) -> bool:
+    """Whether *value* is an ISO 8601 date and time, or date."""
     try:
         datetime.datetime.fromisoformat(value)
         return True
     except ValueError:
-        return _with_other_separators(value, "%Y-%m-%d %H:%M:%S") or _with_other_separators(value, "%Y-%m-%d")
+        return False
 
 
 def _is_time(value: str) -> bool:
@@ -294,9 +296,10 @@ def refusals(
     *declared* maps a CSV column to the type the seed declares for it;
     *table_types* maps a column of the candidate table to the type the warehouse
     names, matched to a CSV column by its exact name, else by its name in lower
-    case. The table's type decides a value's kind and bounds, and a declared
-    string length the table's type lacks applies too; a column the table does
-    not report is checked against its declared type. A line is the CSV's line
+    case. The table's type decides a value's kind and bounds, and a bound of
+    the declared type that the table's type name lost applies too (a string's
+    length; single precision, where an engine names its 4-byte float FLOAT); a
+    column the table does not report is checked against its declared type. A line is the CSV's line
     where the value's row starts, the header being line 1.
     """
     reader = csv.reader(io.StringIO(csv_text.removeprefix("\ufeff"), newline=""), delimiter=delimiter)
@@ -320,6 +323,12 @@ def refusals(
     return found
 
 
+def _is_single_float(type_name: str) -> bool:
+    """Whether *type_name* is a 4-byte float."""
+    m = _FLOAT.fullmatch(_normalize(type_name))
+    return m is not None and m.group(1) in _SINGLE_FLOATS
+
+
 def _column_rules(declared_type: str | None, table_type: str | None) -> list[Rule]:
     """The rules of one column, the declared length first: see :func:`refusals`."""
     if not table_type:
@@ -329,6 +338,9 @@ def _column_rules(declared_type: str | None, table_type: str | None) -> list[Rul
     length = string_length(declared_type) if declared_type else None
     if length is not None and string_length(table_type) is None:
         rules.append(_max_length(length, _normalize(declared_type or "")))
+    if declared_type and _is_single_float(declared_type) and _FLOAT.fullmatch(_normalize(table_type)):
+        # DuckDB names its 4-byte float FLOAT, Snowflake its 8-byte one.
+        rules.append(_float(True, _normalize(declared_type), True))
     rule = rule_for(table_type, declared=declared_type is not None)
     if rule is not None:
         rules.append(rule)

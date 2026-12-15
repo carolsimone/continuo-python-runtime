@@ -41,8 +41,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``check_seed``: a changed seed's candidate table (``DBT_TARGET_SCHEMA``.``TABLE_NAME``),
   which the release check's seed build created with no rows: confirm it holds no row, and
-  check each value of the seed's CSV (the seed check file ``SEED_CHECK_PATH``) against its
-  declared type and its table type. Creates and writes nothing.
+  check each value of the seed's CSV (the seed check file ``SEED_CHECK_PATH``, optional)
+  against its table type and its declared type. Creates and writes nothing.
 - ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.

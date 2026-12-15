@@ -703,12 +703,12 @@ own names and adds no rule.
 | Type | A value is refused when |
 |---|---|
 | a string with a length (`varchar(n)`, `char(n)`, `string(n)`) | it is longer than `n` characters |
-| an integer (`smallint`, `integer`, `bigint`, `tinyint`, `hugeint` and the unsigned ones) | it is not written as digits (with a sign and blanks around it), or it is out of the type's range |
+| an integer (`smallint`, `integer`, `bigint`, `tinyint`, `hugeint` and the unsigned ones) | it is not written as ASCII digits (with a sign and blanks around it), or it is out of the type's range |
 | `decimal(p,s)` and its spellings | it is not a number, or rounded to `s` places it has more than `p - s` digits before the point |
-| a floating point type (`real`, `double precision`, `float64`, ...) | it is not a number or out of the type's range |
+| a floating point type (`real`, `double precision`, `float64`, ...) | it is not a number or out of the type's range; a declared `real` keeps its 4-byte range where the engine names its column `FLOAT` (DuckDB) |
 | `boolean` | it is none of `t`, `true`, `y`, `yes`, `on`, `1`, `f`, `false`, `n`, `no`, `off`, `0`, in any case |
-| `date` | it is not an ISO 8601 date (a time after it is allowed), nor one with `/` or `.` between its parts |
-| a timestamp (`timestamp`, `timestamp with time zone`, `datetime`, `timestamp_ntz`, ...) | it is not an ISO 8601 date and time, nor one with `/` or `.` between the date's parts |
+| `date` | it is not an ISO 8601 date (a time after it is allowed) |
+| a timestamp (`timestamp`, `timestamp with time zone`, `datetime`, `timestamp_ntz`, ...) | it is not an ISO 8601 date and time, or date |
 | `time` | it is not an ISO 8601 time |
 
 A value of a declared column reaches the engine as text, so the rules take the

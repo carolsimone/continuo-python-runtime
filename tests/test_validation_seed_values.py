@@ -41,10 +41,11 @@ def test_a_value_that_is_not_an_integer_is_refused_in_an_integer_column():
     ]
 
 
-def test_a_value_that_is_not_a_date_is_refused_in_a_date_column():
-    assert _one_column(["2024-01-31", "2024/02/01", "2024-02-30", "yesterday"], declared="date") == [
-        "column v, line 4: '2024-02-30' is not a date, as date needs",
-        "column v, line 5: 'yesterday' is not a date, as date needs",
+def test_a_value_that_is_not_an_iso_date_is_refused_in_a_date_column():
+    assert _one_column(["2024-01-31", "2024-01-31 10:00:00", "2024/02/01", "2024-02-30", "yesterday"], declared="date") == [
+        "column v, line 4: '2024/02/01' is not a date, as date needs",
+        "column v, line 5: '2024-02-30' is not a date, as date needs",
+        "column v, line 6: 'yesterday' is not a date, as date needs",
     ]
 
 
@@ -136,7 +137,7 @@ SPELLINGS = [
     ("bigint", "9223372036854775807", "9223372036854775808"),
     ("double precision", "1e308", "1e309"),
     ("real", "3.4e38", "3.5e38"),
-    ("timestamp without time zone", "2024-01-31 10:00:00", "31.01.2024 10h"),
+    ("timestamp without time zone", "2024-01-31 10:00:00", "2024/01/31 10:00:00"),
     ("timestamp with time zone", "2024-01-31 10:00:00+02:00", "noon"),
     ("time without time zone", "10:00:00", "25:00:00"),
     # Trino (Iceberg)
@@ -211,3 +212,25 @@ def test_without_a_table_type_the_declared_type_decides():
     assert _one_column(["9999999999"], declared="integer") == [
         "column v, line 2: '9999999999' is out of the range of integer (-2147483648 to 2147483647)"
     ]
+
+
+@pytest.mark.parametrize(("declared", "table_type"), [
+    ("decimal(10,2)", "decimal(10,2)"), ("integer", "integer"), ("double precision", "double precision"),
+])
+def test_a_number_too_large_to_read_is_refused_not_crashed(declared, table_type):
+    assert len(_one_column(["1e9999999999999999999"], declared=declared, table_type=table_type)) == 1
+
+
+@pytest.mark.parametrize("value", ["\u0663", "\u00a07", "\uff17"])
+def test_a_declared_number_takes_ascii_digits_and_blanks_only(value):
+    # Arabic-Indic three, a no-break space before 7, a full-width 7: no engine reads them.
+    assert len(_one_column([value], declared="integer", table_type="integer")) == 1
+    assert len(_one_column([value], declared="decimal(6,2)", table_type="decimal(6,2)")) == 1
+
+
+def test_a_declared_single_precision_float_keeps_its_bound_where_the_engine_names_it_float():
+    # DuckDB reports its 4-byte float as FLOAT, the name Snowflake gives its 8-byte one.
+    assert _one_column(["3.4e38", "1e39"], declared="real", table_type="FLOAT") == [
+        "column v, line 3: '1e39' is out of the range of real"
+    ]
+

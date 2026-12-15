@@ -219,7 +219,10 @@ def main() -> None:
     Schema ops (``ensure_schema``/``drop_schema``) act on the whole candidate
     schema — the executor schedules them as one-shot engine-image Jobs to own
     the candidate-schema lifecycle without connecting to the warehouse itself —
-    and take no table. The warehouse check (``warehouse_check``), the question
+    and take no table. The seed check (``check_seed``) reads its own inputs, a
+    changed seed's table in the candidate schema and the seed check file, writes
+    nothing, and exits with the code its own module's function returns. The
+    warehouse check (``warehouse_check``), the question
     which tables the warehouse holds (``tables_exist``) and the ops on a seed's
     dependents (``dependents_check``, ``probe_views``,
     ``drop_dependents``) read their own inputs, need no candidate schema and

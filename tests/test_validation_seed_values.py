@@ -34,10 +34,10 @@ def test_a_value_out_of_range_of_the_tables_integer_type_is_refused_when_the_see
     ]
 
 
-def test_a_value_that_is_not_a_whole_number_is_refused_in_an_integer_column():
-    assert _one_column(["3", "3.0", "-7", "3.5", "abc"], declared="int") == [
-        "column v, line 5: '3.5' is not a whole number, as int needs",
-        "column v, line 6: 'abc' is not a number, as int needs",
+def test_a_value_that_is_not_an_integer_is_refused_in_an_integer_column():
+    assert _one_column(["3", "-7", "3.5", "abc"], declared="int") == [
+        "column v, line 4: '3.5' is not an integer, as int needs",
+        "column v, line 5: 'abc' is not an integer, as int needs",
     ]
 
 
@@ -180,3 +180,34 @@ def test_a_type_without_a_bound_or_a_rule_checks_only_what_it_can(type_name):
     rule = rule_for(type_name)
 
     assert rule is None or rule("12") is None
+
+
+def test_null_in_any_case_and_with_blanks_around_it_is_null_as_dbt_reads_it():
+    assert _one_column(["NULL", " null ", "Null", "  "], declared="integer", table_type="integer") == []
+
+
+def test_a_decimal_too_large_to_round_is_refused_not_crashed():
+    assert _one_column(["1e2000"], declared="decimal(10,2)", table_type="decimal(10,2)") == [
+        "column v, line 2: '1e2000' has more digits before the point than decimal(10,2) holds (8)"
+    ]
+
+
+def test_a_declared_integer_column_takes_only_whole_numbers_written_as_digits():
+    # The engine reads a declared column's text: Postgres refuses '3.0' and '1e3' for an integer.
+    assert _one_column(["3", " -7 ", "3.0", "1e3"], declared="integer", table_type="integer") == [
+        "column v, line 4: '3.0' is not an integer, as integer needs",
+        "column v, line 5: '1e3' is not an integer, as integer needs",
+    ]
+
+
+@pytest.mark.parametrize("table_type", ["bigint", "NUMBER(38,0)", "INT64"])
+def test_the_tables_type_decides_the_range_whatever_the_seed_declared(table_type):
+    # A seed may declare "integer" on an engine whose integer is 64 bits wide (BigQuery's INT64,
+    # Snowflake's NUMBER(38,0)): the type the warehouse reports for the column decides the range.
+    assert _one_column(["9999999999"], declared="integer", table_type=table_type) == []
+
+
+def test_without_a_table_type_the_declared_type_decides():
+    assert _one_column(["9999999999"], declared="integer") == [
+        "column v, line 2: '9999999999' is out of the range of integer (-2147483648 to 2147483647)"
+    ]

@@ -273,7 +273,7 @@ def test_check_seed_reads_the_tables_types_from_postgres(seed_table, tmp_path):
 
     assert code == 1 and block["reason"] == "seed_value_refused"
     assert block["message"] == (
-        "seed finance.fx_rates: 2 values do not fit their column's type: "
-        "column code, line 2: 'EURO' is 4 characters long, longer than character varying(3) allows; "
-        "column units, line 2: '9999999999' is out of the range of integer (-2147483648 to 2147483647)"
+        "seed finance.fx_rates: 2 values do not fit their column's type; the first: "
+        "column code, line 2: 'EURO' is 4 characters long, longer than character varying(3) allows"
     )
+    assert block["refused"] == 2

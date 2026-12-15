@@ -876,7 +876,8 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         """Whether ``schema.table`` holds a row, reading at most one.
 
         Raises:
-            LookupError: If the table does not exist (or this role cannot see it).
+            LookupError: If the table or its schema does not exist. A table this
+                role may not read raises the driver's own error.
         """
         query = pg_sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{})").format(
             pg_sql.Identifier(schema), pg_sql.Identifier(table)

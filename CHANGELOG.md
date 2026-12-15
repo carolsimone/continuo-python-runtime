@@ -12,14 +12,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `SEED_CHECK_PATH` (`version` 1, the seed's `csv`, `delimiter` and declared
   `column_types`), confirms that the seed's candidate table
   (`DBT_TARGET_SCHEMA`.`TABLE_NAME`) holds no row, and checks every CSV value
-  against its declared type and the type the warehouse gives its column: a
-  string longer than its length, a number with too many digits for its
-  decimal or out of its integer's range, and, in a declared column, a value
-  that is not a number, a boolean, a date, a timestamp or a time. It writes
-  nothing. Its block carries `op` and `refused`; a table that holds rows is
-  exit 1 with `reason` `seed_table_not_empty`, a missing one `seed_table_missing`,
-  a value that does not fit `seed_value_refused`, the message naming the first
-  five by column, CSV line and value.
+  against the type the warehouse gives its column, and a declared string
+  length that type lost (DuckDB, Iceberg): a string longer than its length, a
+  number with too many digits for its decimal or out of its integer's range,
+  and, in a declared column, a value not written in its type's standard form
+  (an integer as digits, a decimal or float as a number, a date, a timestamp or
+  a time in ISO 8601, a boolean). A seed check file is optional: without one
+  the op only confirms the table is empty. It writes nothing. Its block carries
+  `op` and `refused`; a table that holds rows is exit 1 with `reason`
+  `seed_table_not_empty`, a missing one `seed_table_missing`, a value that does
+  not fit `seed_value_refused`, the message counting the values and naming the
+  first by column, CSV line and value.
 
 ### Changed
 

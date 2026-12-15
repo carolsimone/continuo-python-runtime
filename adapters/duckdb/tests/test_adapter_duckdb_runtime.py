@@ -116,18 +116,6 @@ def test_table_columns_returns_the_gateways_columns(warehouse, gateway):
     assert gateway.calls == [("columns", T)]
 
 
-def test_has_rows_asks_the_gateway_of_a_table_that_exists(warehouse, gateway):
-    gateway.existing.add(("s", "t"))
-    gateway.holding_rows.add(("s", "t"))
-    assert warehouse.has_rows("s", "t") is True
-    assert gateway.calls == [("table_exists", T), ("has_rows", T)]
-
-
-def test_has_rows_of_a_missing_table_raises_lookup_error(warehouse, gateway):
-    with pytest.raises(LookupError):
-        warehouse.has_rows("s", "t")
-    assert gateway.names() == ["table_exists"]
-
 
 def test_table_columns_of_a_missing_table_raises_lookup_error(warehouse, gateway):
     with pytest.raises(LookupError, match=r"s\.t"):

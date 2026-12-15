@@ -38,8 +38,6 @@ class FakeLakeGateway(LakeGateway):
         self.fail_on: dict[str, Exception] = {}
         self.fetch_result = None
         self.live_columns: list = []
-        # The (schema, table) pairs that hold a row.
-        self.holding_rows: set = set()
         self.lake_views: list = []
 
     def names(self) -> list[str]:
@@ -78,8 +76,9 @@ class FakeLakeGateway(LakeGateway):
         return list(self.live_columns)
 
     def has_rows(self, table):
-        self._do("has_rows", table)
-        return (table.schema.name, table.table.name) in self.holding_rows
+        raise NotImplementedError(
+            "no unit test asks; IntrospectionConformance checks has_rows on a real DuckLake"
+        )
 
     def drop_table_if_exists(self, table):
         self._do("drop_table_if_exists", table)

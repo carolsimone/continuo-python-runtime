@@ -302,7 +302,7 @@ class FakeAppendAdapter(FakeWarehouseAdapter, AppendCapable):
         return [LiveColumn(c["name"], c["nullable"], c["type"]) for c in self.ensured[2]]
 
     def has_rows(self, schema, table):
-        return self.loaded is not None and self.loaded[2].num_rows > 0
+        raise NotImplementedError("the harness never asks whether a table holds rows")
 
     def append(self, schema, table, data):
         self.appended = (schema, table, data)
@@ -329,7 +329,7 @@ class FakeUpsertAdapter(FakeWarehouseAdapter, UpsertCapable):
         return [LiveColumn(c["name"], c["nullable"], c["type"]) for c in self.ensured[2]]
 
     def has_rows(self, schema, table):
-        return self.loaded is not None and self.loaded[2].num_rows > 0
+        raise NotImplementedError("the harness never asks whether a table holds rows")
 
     def _upsert(self, schema, table, data, primary_key):
         self.upserted = (schema, table, data, tuple(primary_key))

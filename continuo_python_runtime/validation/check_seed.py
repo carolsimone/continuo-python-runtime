@@ -8,7 +8,9 @@ which owns the table. It creates, changes and writes nothing, in this order:
 1. It reads the seed check file at ``SEED_CHECK_PATH``, which the release's
    compile wrote and the worker staged: a JSON object of ``version`` (1),
    ``csv`` (the seed's CSV text), ``delimiter`` and ``column_types`` (the
-   seed's declared types, by CSV column).
+   seed's declared types, by CSV column). A seed of a project the release check
+   did not compile has none, and ``SEED_CHECK_PATH`` is unset: the op then
+   only confirms that its table is empty.
 2. It confirms that the candidate table ``DBT_TARGET_SCHEMA``.``TABLE_NAME``
    holds no row (:meth:`~continuo_engine_contract.port.TableIntrospection.has_rows`).
    Every project's login may read every candidate schema, so a row there could
@@ -16,7 +18,7 @@ which owns the table. It creates, changes and writes nothing, in this order:
    holds one fails the op, naming the seed, whatever put it there.
 3. It reads the table's column types
    (:meth:`~continuo_engine_contract.port.TableIntrospection.table_columns`) and
-   checks every CSV value against its declared type and its table type
+   checks every CSV value against its table type and its declared type
    (:mod:`~continuo_python_runtime.validation.seed_values`), since no engine
    sees the values in an empty table.
 
@@ -25,13 +27,15 @@ when the table is empty and every value fits; exit 1 when the warehouse cannot
 be reached (``reason`` ``warehouse_unreachable``), the table is missing
 (``seed_table_missing``), it holds rows (``seed_table_not_empty``), a lookup
 fails (``lookup_failed``) or a value does not fit (``seed_value_refused``, the
-message naming the first five, each by its column, CSV line and value); exit 2
+message counting them and naming the first by its column, CSV line and value,
+the one value of the seed the release check keeps); exit 2
 when the op could not run (a bad input, no adapter, an adapter that cannot read
 a table's columns and rows, missing adapter env, an unexpected error).
 """
 import json
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     TableIntrospection,
@@ -52,15 +56,23 @@ logger = logging.getLogger("validation_check_seed")
 
 _OP = "check_seed"
 _SEED_CHECK_VERSION = 1
-# How many refusals the message names; the rest are counted.
-_NAMED_REFUSALS = 5
 
 
-def _seed_check_file(env: Mapping[str, str]) -> tuple[str, str, dict[str, str]]:
-    """The seed check file's CSV text, delimiter and declared column types."""
+@dataclass(frozen=True)
+class SeedCheckFile:
+    """What the release's compile copied of one seed: its CSV text, its
+    delimiter and its declared column types, by CSV column."""
+
+    csv: str
+    delimiter: str
+    column_types: dict[str, str]
+
+
+def _seed_check_file(env: Mapping[str, str]) -> SeedCheckFile | None:
+    """The seed check file at ``SEED_CHECK_PATH``, or None when the env var is unset or empty."""
     path = env.get("SEED_CHECK_PATH", "")
     if not path:
-        raise InputError("missing required env var SEED_CHECK_PATH")
+        return None
     try:
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
@@ -82,7 +94,7 @@ def _seed_check_file(env: Mapping[str, str]) -> tuple[str, str, dict[str, str]]:
         isinstance(k, str) and isinstance(v, str) for k, v in column_types.items()
     ):
         raise InputError("the seed check file's column_types must map column names to type names")
-    return csv_text, delimiter, column_types
+    return SeedCheckFile(csv_text, delimiter, column_types)
 
 
 def _finish(env: Mapping[str, str], code: int, message: str, reason: str, refused: int) -> int:
@@ -112,7 +124,7 @@ def _check_seed(env: Mapping[str, str], discover: Discover) -> int:
         for name in ("DBT_TARGET_SCHEMA", "TABLE_NAME"):
             if not env.get(name):
                 raise InputError(f"missing required env var {name}")
-        csv_text, delimiter, column_types = _seed_check_file(env)
+        seed_file = _seed_check_file(env)
         engine, adapter_cls = discover_and_check_env(env, discover)
     except InputError as exc:
         return _finish(env, 2, str(exc), "", 0)
@@ -151,12 +163,17 @@ def _check_seed(env: Mapping[str, str], discover: Discover) -> int:
             "post-hook of the seed or its seed command",
             "seed_table_not_empty", 0,
         )
-    found = refusals(csv_text, delimiter, column_types, table_types)
+    if seed_file is None:
+        logger.info("check_seed %s: the candidate table is empty; no seed check file, so no value is checked", seed)
+        return _finish(env, 0, "", "", 0)
+    found = refusals(seed_file.csv, seed_file.delimiter, seed_file.column_types, table_types)
     if found:
-        named = "; ".join(str(r) for r in found[:_NAMED_REFUSALS])
-        rest = len(found) - _NAMED_REFUSALS
-        more = f"; and {rest} more" if rest > 0 else ""
-        values = "value does not fit its column's type" if len(found) == 1 else "values do not fit their column's type"
-        return _finish(env, 1, f"seed {seed}: {len(found)} {values}: {named}{more}", "seed_value_refused", len(found))
+        # The message names one value only: it stays in the release's result
+        # after the check, which keeps no other row of the seed.
+        if len(found) == 1:
+            message = f"seed {seed}: a value does not fit its column's type: {found[0]}"
+        else:
+            message = f"seed {seed}: {len(found)} values do not fit their column's type; the first: {found[0]}"
+        return _finish(env, 1, message, "seed_value_refused", len(found))
     logger.info("check_seed %s: the candidate table is empty and every value fits", seed)
     return _finish(env, 0, "", "", 0)

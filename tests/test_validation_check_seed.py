@@ -1,24 +1,79 @@
 """Unit tests for the check_seed op: a small working adapter over in-memory tables, no warehouse."""
 import json
 
+import pytest
+
 from continuo_engine_contract.port import LiveColumn, TableIntrospection
+from continuo_engine_contract.testing.conformance import IntrospectionConformance
 from continuo_python_runtime.validation import check_seed
 from tests.warehouse_read_fakes import run_op, with_env
 
 SCHEMA = "_candidate_rel_1"
 
 
-def _warehouse(tables, *, connect_error=None):
-    """An adapter class over *tables*: ``"<schema>.<name>"`` to ``(columns, rows)``.
+class _MemoryTables(TableIntrospection):
+    """Tables held in memory: what each one's columns are and how many rows it holds.
 
-    *columns* is a list of ``(name, data_type)``; *rows* how many rows the table
-    holds. A table it does not hold raises ``LookupError``, as every engine
-    adapter does.
+    ``TestTheTestAdapterIsHeldToTheRealOnes`` runs the conformance suite's
+    ``IntrospectionConformance`` against it, the assertions every engine
+    adapter's integration suite runs against its real engine.
     """
 
-    class _Warehouse(TableIntrospection):
-        closed = 0
+    def __init__(self, tables=None):
+        # "<schema>.<table>" -> {"columns": [(name, nullable, data_type)], "rows": int}
+        self.tables = dict(tables or {})
+        self.closed = 0
 
+    def _table(self, schema, table):
+        key = f"{schema}.{table}"
+        if key not in self.tables:
+            raise LookupError(f"table {key} does not exist")
+        return self.tables[key]
+
+    def ensure_table(self, schema, table, columns, *, config, primary_key=()):
+        self.tables.setdefault(f"{schema}.{table}", {
+            "columns": [(c["name"], c.get("nullable", True), c["type"]) for c in columns], "rows": 0,
+        })
+
+    def load(self, schema, table, data):
+        self._table(schema, table)["rows"] = data.num_rows
+
+    def drop_schema(self, schema):
+        self.tables = {key: value for key, value in self.tables.items() if not key.startswith(f"{schema}.")}
+
+    def table_columns(self, schema, table):
+        return [LiveColumn(name, nullable, data_type) for name, nullable, data_type in self._table(schema, table)["columns"]]
+
+    def has_rows(self, schema, table):
+        return self._table(schema, table)["rows"] > 0
+
+    def close(self):
+        self.closed += 1
+
+
+class TestTheTestAdapterIsHeldToTheRealOnes(IntrospectionConformance):
+    @pytest.fixture
+    def adapter(self):
+        return _MemoryTables()
+
+    @pytest.fixture
+    def schema(self, adapter):
+        yield "conf"
+        adapter.drop_schema("conf")
+
+
+def _warehouse(tables, *, connect_error=None):
+    """The discovered adapter class over *tables*: ``"<schema>.<name>"`` to ``(columns, rows)``.
+
+    *columns* is a list of ``(name, data_type)``; *rows* how many rows the table
+    holds. ``cls.memory`` is the one connection every ``from_env`` returns.
+    """
+    memory = _MemoryTables({
+        key: {"columns": [(name, True, data_type) for name, data_type in columns], "rows": rows}
+        for key, (columns, rows) in tables.items()
+    })
+
+    class _Discovered(_MemoryTables):
         @classmethod
         def required_env(cls):
             return []
@@ -27,26 +82,10 @@ def _warehouse(tables, *, connect_error=None):
         def from_env(cls):
             if connect_error is not None:
                 raise connect_error
-            return cls()
+            return memory
 
-        def _table(self, schema, table):
-            key = f"{schema}.{table}"
-            if key not in tables:
-                raise LookupError(f"table {key} does not exist")
-            return tables[key]
-
-        def table_columns(self, schema, table):
-            columns, _ = self._table(schema, table)
-            return [LiveColumn(name=name, nullable=True, data_type=data_type) for name, data_type in columns]
-
-        def has_rows(self, schema, table):
-            _, rows = self._table(schema, table)
-            return rows > 0
-
-        def close(self):
-            type(self).closed += 1
-
-    return _Warehouse
+    _Discovered.memory = memory
+    return _Discovered
 
 
 FX_COLUMNS = [("code", "VARCHAR"), ("rate", "DECIMAL(10,4)"), ("since", "DATE")]
@@ -82,7 +121,7 @@ def test_an_empty_table_whose_seed_values_fit_passes(tmp_path):
 
     assert code == 0 and block["status"] == "success"
     assert block["unique_id"] == "finance.fx_rates" and block["op"] == "check_seed"
-    assert cls.closed == 1
+    assert cls.memory.closed == 1
 
 
 def test_a_table_that_holds_a_row_fails_naming_the_seed(tmp_path):
@@ -107,9 +146,8 @@ def test_a_value_that_does_not_fit_fails_naming_the_column_line_and_value(tmp_pa
 
     assert code == 1 and block["reason"] == "seed_value_refused"
     assert block["message"] == (
-        "seed finance.fx_rates: 2 values do not fit their column's type: "
-        "column code, line 3: 'EURO' is 4 characters long, longer than varchar(3) allows; "
-        "column since, line 3: '2024-02-30' is not a date, as date needs"
+        "seed finance.fx_rates: 2 values do not fit their column's type; the first: "
+        "column code, line 3: 'EURO' is 4 characters long, longer than varchar(3) allows"
     )
     assert block["refused"] == 2
 
@@ -120,19 +158,24 @@ def test_the_table_type_checks_a_column_the_seed_does_not_declare(tmp_path):
     code, block = _check(_env(tmp_path, "units\n9999999999\n"), cls)
 
     assert code == 1
-    assert block["message"].endswith("column units, line 2: '9999999999' is out of the range of integer "
-                                     "(-2147483648 to 2147483647)")
+    assert block["message"] == (
+        "seed finance.fx_rates: a value does not fit its column's type: column units, line 2: '9999999999' is out "
+        "of the range of integer (-2147483648 to 2147483647)"
+    )
 
 
-def test_the_message_names_the_first_five_refusals_and_counts_the_rest(tmp_path):
+def test_the_message_counts_the_refused_values_and_names_only_the_first(tmp_path):
+    # The message stays in the release's result after the check, which keeps no other row of the seed.
     cls = _warehouse({f"{SCHEMA}.fx_rates": ([("code", "varchar")], 0)})
     csv_text = "code\n" + "".join(f"TOO{i}\n" for i in range(8))
 
     code, block = _check(_env(tmp_path, csv_text, {"code": "char(3)"}), cls)
 
     assert code == 1 and block["refused"] == 8
-    assert block["message"].count("is 4 characters long") == 5
-    assert block["message"].endswith("; and 3 more")
+    assert block["message"] == (
+        "seed finance.fx_rates: 8 values do not fit their column's type; the first: "
+        "column code, line 2: 'TOO0' is 4 characters long, longer than char(3) allows"
+    )
 
 
 def test_a_missing_candidate_table_fails_naming_the_seed(tmp_path):
@@ -160,7 +203,6 @@ def test_a_missing_or_malformed_seed_check_file_exits_2_before_the_warehouse(tmp
     bad.write_text('{"version": 1, "csv": 3}')
 
     for changes, message in [
-        ({"SEED_CHECK_PATH": None}, "missing required env var SEED_CHECK_PATH"),
         ({"SEED_CHECK_PATH": str(tmp_path / "nowhere.json")}, "cannot be read"),
         ({"SEED_CHECK_PATH": str(bad)}, "the seed check file's csv must be a string"),
         ({"TABLE_NAME": None}, "missing required env var TABLE_NAME"),
@@ -190,3 +232,16 @@ def test_an_adapter_that_cannot_read_a_tables_columns_exits_2(tmp_path):
 
     assert code == 2
     assert block["message"] == "the 'fake' adapter cannot read a table's columns and rows (table_columns, has_rows)"
+
+
+def test_without_a_seed_check_file_it_only_confirms_the_table_is_empty(tmp_path):
+    # A seed of a project the release check did not compile has no seed check file.
+    empty = _warehouse({f"{SCHEMA}.fx_rates": (FX_COLUMNS, 0)})
+    code, block = _check(_env(tmp_path, "unused", SEED_CHECK_PATH=None), empty)
+    assert code == 0 and block["status"] == "success"
+    assert block["message"] == ""
+
+    holding = _warehouse({f"{SCHEMA}.fx_rates": (FX_COLUMNS, 3)})
+    code, block = _check(_env(tmp_path, "unused", SEED_CHECK_PATH=None), holding)
+    assert code == 1 and block["reason"] == "seed_table_not_empty"
+

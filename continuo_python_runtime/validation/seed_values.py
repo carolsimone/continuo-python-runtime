@@ -5,12 +5,15 @@ engine ever sees the seed's values there; the ``check_seed`` op
 (:mod:`~continuo_python_runtime.validation.check_seed`) reads them with these
 rules instead, before production loads them.
 
-Each value is checked against two types of its column, when it has them: the
-type the seed declares (its ``column_types`` in the compile's manifest) and the
-type of the column in the seed's candidate table, as the warehouse names it. A
-value must fit both. The declared type keeps a length that the table's type can
-lose: DuckDB ignores ``varchar(n)`` and Iceberg has no ``varchar(n)``. The
-table's type covers a column the seed does not declare, whose type dbt chose.
+Each value is checked against the type of its column in the seed's candidate
+table, as the warehouse names it: the engine's own type decides the value's
+kind and its bounds, so a type name that means another size on another engine
+(``integer`` is BigQuery's ``INT64``) is never read with the wrong one. The type
+the seed declares (its ``column_types`` in the compile's manifest) adds the one
+bound the table's type can lose, a string's length: DuckDB ignores
+``varchar(n)`` and Iceberg has no ``varchar(n)``. A column the table does not
+report is checked against its declared type alone. A column the seed does not
+declare has the type dbt chose from its values.
 
 Type names are read without regard to the engine: the common SQL spellings of
 Postgres, Trino, DuckDB, Snowflake, BigQuery and Redshift map to one rule each
@@ -18,8 +21,13 @@ Postgres, Trino, DuckDB, Snowflake, BigQuery and Redshift map to one rule each
 not checked.
 
 The CSV is read as dbt reads a seed: UTF-8 with a leading BOM dropped, its
-first row the header, the seed's delimiter, and an empty cell or ``null`` a
-NULL, which every type takes.
+first row the header, the seed's delimiter, and a cell that is empty, blank or
+``null`` in any case a NULL, which every type takes. A value of a declared
+column reaches the engine as text, so it must be written in the standard form
+of its type, which every engine reads: an integer as digits, a decimal or a
+float as a number, a date, a timestamp or a time in ISO 8601. A looser form one
+engine alone takes (Postgres's month-first date, a string whose extra length is
+trailing blanks) is refused.
 """
 from __future__ import annotations
 
@@ -91,6 +99,7 @@ for _names, _bits in (
         _INTEGERS[_name] = (0, 2**_bits - 1)
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+_INTEGER_TEXT = re.compile(r"\s*[+-]?\d+\s*")
 # Float values that are not numerals, which engines take as text.
 _FLOAT_WORDS = {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
 _BOOLEAN_WORDS = {"t", "true", "y", "yes", "on", "1", "f", "false", "n", "no", "off", "0"}
@@ -104,29 +113,28 @@ def _normalize(type_name: str) -> str:
     return " ".join(type_name.lower().split())
 
 
-def rule_for(type_name: str, *, as_text: bool = True) -> Rule | None:
+def rule_for(type_name: str, *, declared: bool = True) -> Rule | None:
     """The rule of *type_name*, or None when no rule knows the type or it bounds nothing.
 
-    *as_text* says how the value reaches the engine. True for a column the seed
-    declares: dbt passes the CSV's text, which the engine reads strictly, so a
-    value that is not a number, a boolean, a date, a timestamp or a time of the
-    type is refused. False for a column dbt typed itself from the CSV's values:
-    every value already reads as that type, the way dbt reads it (a number may
-    hold "," group separators), so only a bound (a length, a precision, a range)
-    can refuse it.
+    *declared* says how the value reaches the engine. True for a column the
+    seed declares: dbt passes the CSV's text, which the engine reads strictly,
+    so a value not written in the standard form of the type is refused. False
+    for a column dbt typed itself from the CSV's values: every value already
+    reads as that type, the way dbt reads it (a number may hold "," group
+    separators), so only a bound (a length, a precision, a range) can refuse it.
     """
     name = _normalize(type_name)
     if m := _STRING.fullmatch(name):
         return None if m.group(2) is None else _max_length(int(m.group(2)), name)
     if name in _INTEGERS:
         low, high = _INTEGERS[name]
-        return _integer(low, high, name, as_text)
+        return _integer(low, high, name, declared)
     if m := _DECIMAL.fullmatch(name):
         precision = int(m.group(2)) if m.group(2) else None
-        return _decimal(precision, int(m.group(3) or 0), name, as_text)
+        return _decimal(precision, int(m.group(3) or 0), name, declared)
     if m := _FLOAT.fullmatch(name):
-        return _float(m.group(1) in _SINGLE_FLOATS, name, as_text)
-    if not as_text:
+        return _float(m.group(1) in _SINGLE_FLOATS, name, declared)
+    if not declared:
         return None
     if name in _BOOLEAN:
         return _parsed(_is_boolean, "a boolean", name)
@@ -139,6 +147,17 @@ def rule_for(type_name: str, *, as_text: bool = True) -> Rule | None:
     return None
 
 
+def string_length(type_name: str) -> int | None:
+    """The length of *type_name* when it is a string type that bounds one, else None."""
+    m = _STRING.fullmatch(_normalize(type_name))
+    return int(m.group(2)) if m and m.group(2) is not None else None
+
+
+def _not_a_number(name: str, declared: bool) -> str | None:
+    """Why a value that does not read as a number does not fit *name*; None for an undeclared column."""
+    return f"is not a number, as {name} needs" if declared else None
+
+
 def _max_length(n: int, name: str) -> Rule:
     def rule(value: str) -> str | None:
         if len(value) > n:
@@ -148,21 +167,21 @@ def _max_length(n: int, name: str) -> Rule:
     return rule
 
 
-def _number(value: str, as_text: bool) -> decimal.Decimal | None:
-    """*value* as a number, or None when it is not one; without *as_text*, "," separators are dropped first."""
-    text = value.strip() if as_text else value.strip().replace(",", "")
+def _number(value: str, declared: bool) -> decimal.Decimal | None:
+    """*value* as a number, or None when it is not one; without *declared*, "," separators are dropped first."""
+    text = value.strip() if declared else value.strip().replace(",", "")
     if not _NUMBER.fullmatch(text):
         return None
     return decimal.Decimal(text)
 
 
-def _integer(low: int, high: int, name: str, as_text: bool) -> Rule:
+def _integer(low: int, high: int, name: str, declared: bool) -> Rule:
     def rule(value: str) -> str | None:
-        number = _number(value, as_text)
-        if number is None:
-            return f"is not a number, as {name} needs" if as_text else None
-        if number != number.to_integral_value(context=_WIDE):
-            return f"is not a whole number, as {name} needs" if as_text else None
+        if declared and not _INTEGER_TEXT.fullmatch(value):
+            return f"is not an integer, as {name} needs"
+        number = _number(value, declared)
+        if number is None or number != number.to_integral_value(context=_WIDE):
+            return None
         if not low <= number <= high:
             return f"is out of the range of {name} ({low} to {high})"
         return None
@@ -170,15 +189,20 @@ def _integer(low: int, high: int, name: str, as_text: bool) -> Rule:
     return rule
 
 
-def _decimal(precision: int | None, scale: int, name: str, as_text: bool) -> Rule:
+def _decimal(precision: int | None, scale: int, name: str, declared: bool) -> Rule:
     def rule(value: str) -> str | None:
-        number = _number(value, as_text)
+        number = _number(value, declared)
         if number is None:
-            return f"is not a number, as {name} needs" if as_text else None
+            return _not_a_number(name, declared)
         if precision is None:
             return None
         # The engine rounds to the scale first, half away from zero, then counts.
-        rounded = number.quantize(decimal.Decimal(1).scaleb(-scale), rounding=decimal.ROUND_HALF_UP, context=_WIDE)
+        try:
+            rounded = number.quantize(
+                decimal.Decimal(1).scaleb(-scale), rounding=decimal.ROUND_HALF_UP, context=_WIDE
+            )
+        except decimal.InvalidOperation:
+            return f"has more digits before the point than {name} holds ({precision - scale})"
         digits = rounded.copy_abs().adjusted() + 1 if rounded.copy_abs() >= 1 else 0
         if digits > precision - scale:
             return f"has {digits} digits before the point, more than {name} holds ({precision - scale})"
@@ -187,13 +211,13 @@ def _decimal(precision: int | None, scale: int, name: str, as_text: bool) -> Rul
     return rule
 
 
-def _float(single: bool, name: str, as_text: bool) -> Rule:
+def _float(single: bool, name: str, declared: bool) -> Rule:
     def rule(value: str) -> str | None:
         if value.strip().lower() in _FLOAT_WORDS:
             return None
-        number = _number(value, as_text)
+        number = _number(value, declared)
         if number is None:
-            return f"is not a number, as {name} needs" if as_text else None
+            return _not_a_number(name, declared)
         limit = _MAX_SINGLE if single else float("inf")
         try:
             magnitude = abs(float(number))
@@ -217,7 +241,7 @@ def _is_boolean(value: str) -> bool:
     return value.lower() in _BOOLEAN_WORDS
 
 
-def _with_slashes(value: str, fmt: str) -> bool:
+def _with_other_separators(value: str, fmt: str) -> bool:
     """Whether *value* reads with the strptime format *fmt*, its date written with "/" or "."."""
     for separator in ("/", "."):
         try:
@@ -235,7 +259,7 @@ def _is_date(value: str) -> bool:
             return True
         except ValueError:
             continue
-    return _with_slashes(value, "%Y-%m-%d")
+    return _with_other_separators(value, "%Y-%m-%d")
 
 
 def _is_timestamp(value: str) -> bool:
@@ -243,7 +267,7 @@ def _is_timestamp(value: str) -> bool:
         datetime.datetime.fromisoformat(value)
         return True
     except ValueError:
-        return _with_slashes(value, "%Y-%m-%d %H:%M:%S") or _with_slashes(value, "%Y-%m-%d")
+        return _with_other_separators(value, "%Y-%m-%d %H:%M:%S") or _with_other_separators(value, "%Y-%m-%d")
 
 
 def _is_time(value: str) -> bool:
@@ -255,8 +279,8 @@ def _is_time(value: str) -> bool:
 
 
 def _is_null(value: str) -> bool:
-    """Whether dbt reads *value* as NULL: an empty cell or ``null``."""
-    return value in ("", "null")
+    """Whether dbt reads *value* as NULL: a cell that is empty, blank or ``null`` in any case."""
+    return value.strip().lower() in ("", "null")
 
 
 def refusals(
@@ -270,22 +294,16 @@ def refusals(
     *declared* maps a CSV column to the type the seed declares for it;
     *table_types* maps a column of the candidate table to the type the warehouse
     names, matched to a CSV column by its exact name, else by its name in lower
-    case. A line is the CSV's line where the value's row starts, the header
-    being line 1.
+    case. The table's type decides a value's kind and bounds, and a declared
+    string length the table's type lacks applies too; a column the table does
+    not report is checked against its declared type. A line is the CSV's line
+    where the value's row starts, the header being line 1.
     """
     reader = csv.reader(io.StringIO(csv_text.removeprefix("\ufeff"), newline=""), delimiter=delimiter)
     header = next(reader, [])
     by_lower = {name.lower(): type_name for name, type_name in table_types.items()}
-    rules: list[list[Rule]] = []
-    for column in header:
-        column_rules = []
-        table_type = table_types.get(column, by_lower.get(column.lower()))
-        declared_type = declared.get(column)
-        for type_name, as_text in ((declared_type, True), (table_type, declared_type is not None)):
-            rule = rule_for(type_name, as_text=as_text) if type_name else None
-            if rule is not None:
-                column_rules.append(rule)
-        rules.append(column_rules)
+    rules = [_column_rules(declared.get(column), table_types.get(column, by_lower.get(column.lower())))
+             for column in header]
 
     found: list[Refusal] = []
     line = reader.line_num + 1
@@ -300,3 +318,18 @@ def refusals(
                     break
         line = reader.line_num + 1
     return found
+
+
+def _column_rules(declared_type: str | None, table_type: str | None) -> list[Rule]:
+    """The rules of one column, the declared length first: see :func:`refusals`."""
+    if not table_type:
+        rule = rule_for(declared_type) if declared_type else None
+        return [rule] if rule is not None else []
+    rules: list[Rule] = []
+    length = string_length(declared_type) if declared_type else None
+    if length is not None and string_length(table_type) is None:
+        rules.append(_max_length(length, _normalize(declared_type or "")))
+    rule = rule_for(table_type, declared=declared_type is not None)
+    if rule is not None:
+        rules.append(rule)
+    return rules

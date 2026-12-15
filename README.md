@@ -585,8 +585,9 @@ them.
 
 `continuo-runtime validation-op` creates, drops and builds only in a candidate
 schema. Every op that takes `DBT_TARGET_SCHEMA` (`ensure_schema`, `drop_schema`,
-`build_from_sql`, `build_from_prod`, `build_from_columns` and `check_binds`, which
-creates the schema before its EXPLAIN) refuses any other name, with exit 2 and an
+`build_from_sql`, `build_from_prod`, `build_from_columns`, `check_binds`, which
+creates the schema before its EXPLAIN, and `check_seed`, which reads a seed's
+table there and writes nothing) refuses any other name, with exit 2 and an
 `error` block, before it reads any other input or looks for an adapter. A
 candidate schema's name is `_candidate_` followed by one or more ASCII letters,
 digits or underscores, the names continuo gives the schemas of a release check:
@@ -674,17 +675,25 @@ The op creates, changes and writes nothing:
    wrote and the worker staged: a JSON object of `version` (`1`), `csv` (the
    seed's CSV text), `delimiter` (one character) and `column_types` (the seed's
    declared types, by CSV column, from its `column_types` in the manifest).
+   A seed of a project the release check did not compile has none, and
+   `SEED_CHECK_PATH` is unset: the op then only confirms that its table is
+   empty.
 2. It confirms that the table holds no row (`has_rows`). Every project's login may
    read every candidate schema, so a row there could be read by a project that
    may not read the seed in production; a table that holds one fails the op,
    naming the seed, whatever put it there (a project's own `load_csv_rows`
    macro, a post-hook of the seed or its seed command).
 3. It reads the table's column types (`table_columns`) and checks every CSV value
-   against its declared type and its table type, both of which it must fit.
+   against them: the engine's own type of a column decides the value's kind and
+   bounds, so a name that means another size on another engine (`integer` is
+   BigQuery's `INT64`) is never read with the wrong one, and the declared type
+   adds the one bound the engine's type can lose, a string's length (DuckDB
+   ignores `varchar(n)`, Iceberg has none). A column the table does not report
+   is checked against its declared type.
 
 The CSV is read as dbt reads a seed: UTF-8 with a leading byte order mark
-dropped, the first row the header, the seed's delimiter, and an empty cell or
-`null` a NULL, which every type takes. A table column is matched to a CSV column
+dropped, the first row the header, the seed's delimiter, and a cell that is
+empty, blank or `null` in any case a NULL, which every type takes. A table column is matched to a CSV column
 by its exact name, else by its name in lower case. The rules are the same for
 every engine: they read the type names engine-neutrally (Postgres's
 `character varying(3)`, Trino's `varchar(3)`, DuckDB's `VARCHAR(3)`, and the
@@ -694,7 +703,7 @@ own names and adds no rule.
 | Type | A value is refused when |
 |---|---|
 | a string with a length (`varchar(n)`, `char(n)`, `string(n)`) | it is longer than `n` characters |
-| an integer (`smallint`, `integer`, `bigint`, `tinyint`, `hugeint` and the unsigned ones) | it is not a number or not a whole number, or it is out of the type's range |
+| an integer (`smallint`, `integer`, `bigint`, `tinyint`, `hugeint` and the unsigned ones) | it is not written as digits (with a sign and blanks around it), or it is out of the type's range |
 | `decimal(p,s)` and its spellings | it is not a number, or rounded to `s` places it has more than `p - s` digits before the point |
 | a floating point type (`real`, `double precision`, `float64`, ...) | it is not a number or out of the type's range |
 | `boolean` | it is none of `t`, `true`, `y`, `yes`, `on`, `1`, `f`, `false`, `n`, `no`, `off`, `0`, in any case |
@@ -702,10 +711,14 @@ own names and adds no rule.
 | a timestamp (`timestamp`, `timestamp with time zone`, `datetime`, `timestamp_ntz`, ...) | it is not an ISO 8601 date and time, nor one with `/` or `.` between the date's parts |
 | `time` | it is not an ISO 8601 time |
 
-A column the seed does not declare has the type dbt chose from its values, and
-dbt reads those values itself (a number may hold `,` group separators), so only
-a bound refuses one: a length, a precision, a range. A type no rule knows
-(`json`, `uuid`, an array, a string without a length) is not checked.
+A value of a declared column reaches the engine as text, so the rules take the
+standard form of its type, which every engine reads; a looser form one engine
+alone takes (Postgres's month-first date, a string whose extra length is
+trailing blanks) is refused. A column the seed does not declare has the type
+dbt chose from its values, and dbt reads those values itself (a number may hold
+`,` group separators), so only a bound refuses one: a length, a precision, a
+range. A type no rule knows (`json`, `uuid`, an array, a string without a
+length) is not checked.
 
 The block has `op` (`check_seed`) and `refused`, how many values do not fit.
 
@@ -716,7 +729,7 @@ The block has `op` (`check_seed`) and `refused`, how many values do not fit.
 | the table does not exist | `seed_table_missing` | 1 | `seed <NODE_ID>: its candidate table <schema>.<table> does not exist, so its seed build did not create it` |
 | the table holds a row | `seed_table_not_empty` | 1 | `seed <NODE_ID>: its candidate table <schema>.<table> holds rows, and a release check keeps every candidate table empty; ...` |
 | a lookup failed for another reason | `lookup_failed` | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
-| a value does not fit | `seed_value_refused` | 1 | `seed <NODE_ID>: <n> values do not fit their column's type: column <c>, line <l>: '<value>' <why>; ...`, the first five named, the rest counted (`; and <m> more`) |
+| a value does not fit | `seed_value_refused` | 1 | `seed <NODE_ID>: <n> values do not fit their column's type; the first: column <c>, line <l>: '<value>' <why>` (`a value does not fit its column's type: ...` for one); it names one value only, since it stays in the release's result after the check |
 | a missing or malformed input or seed check file, no adapter, an adapter that is not a `TableIntrospection`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 A line is the CSV's line where the value's row starts, the header being line 1.

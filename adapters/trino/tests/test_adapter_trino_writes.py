@@ -229,3 +229,19 @@ def test_upsert_with_a_repeated_key_runs_no_statement():
     with pytest.raises(DuplicateKeyError):
         _adapter(conn).upsert("s", "t", pa.table({"id": [1, 1]}), ["id"])
     assert conn.statements == []
+
+
+def test_has_rows_looks_the_table_up_then_reads_at_most_one_row():
+    conn = _ScriptedConnection(rows_for={
+        "information_schema.columns": [["id", "NO", "bigint"]], "LIMIT 1": [[1]],
+    })
+    assert _adapter(conn).has_rows("MixedSchema", "MixedTable") is True
+    assert conn.statements[-1] == 'SELECT 1 FROM "iceberg"."mixedschema"."mixedtable" LIMIT 1'
+
+
+def test_has_rows_of_a_missing_table_raises_lookup_error_and_reads_nothing():
+    conn = _ScriptedConnection()
+    with pytest.raises(LookupError):
+        _adapter(conn).has_rows("s", "t")
+    assert not any("LIMIT 1" in statement for statement in conn.statements)
+

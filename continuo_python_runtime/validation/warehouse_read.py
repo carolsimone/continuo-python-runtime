@@ -1,6 +1,8 @@
 """What the warehouse ops share: their inputs, their one block and their adapter.
 
 The ops ``warehouse_check`` (:mod:`~continuo_python_runtime.validation.warehouse_check`),
+``tables_exist`` (:mod:`~continuo_python_runtime.validation.tables_exist`),
+``check_seed`` (:mod:`~continuo_python_runtime.validation.check_seed`),
 ``dependents_check`` (:mod:`~continuo_python_runtime.validation.dependents_check`)
 and ``probe_views`` (:mod:`~continuo_python_runtime.validation.probe_views`) read the
 warehouse and change nothing; ``drop_dependents``
@@ -8,7 +10,7 @@ warehouse and change nothing; ``drop_dependents``
 operator acknowledged. Each prints exactly one structured result block as the
 last line on stdout (``continuo_engine_contract.result``) and returns the process
 exit code: 0 when the op ran to its conclusion, 1 when the warehouse check fails,
-a ``check`` stops or a drop fails, 2 when the op could not run (a bad input, no
+a ``check`` stops, a seed check refuses or a drop fails, 2 when the op could not run (a bad input, no
 adapter, missing adapter env, an unexpected error). The block's ``status`` is
 ``error`` in those two cases. A ``report``-mode ``dependents_check`` is the one
 exception to the exit code: it exits 0 whatever happened, and its block still says

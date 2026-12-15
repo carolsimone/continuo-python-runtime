@@ -13,26 +13,26 @@ DECLARED = (
 
 def test_a_matching_table_has_no_difference():
     diff = shape_diff(
-        DECLARED, [LiveColumn("rate_date", False), LiveColumn("base", False), LiveColumn("rate", True)]
+        DECLARED, [LiveColumn("rate_date", False, "date"), LiveColumn("base", False, "varchar"), LiveColumn("rate", True, "double")]
     )
     assert not diff
     assert diff == ShapeDiff()
 
 
 def test_column_order_is_ignored():
-    live = [LiveColumn("rate", True), LiveColumn("base", False), LiveColumn("rate_date", False)]
+    live = [LiveColumn("rate", True, "double"), LiveColumn("base", False, "varchar"), LiveColumn("rate_date", False, "date")]
     assert not shape_diff(DECLARED, live)
 
 
 def test_names_compare_case_insensitively():
-    live = [LiveColumn("RATE_DATE", False), LiveColumn("Base", False), LiveColumn("rate", True)]
+    live = [LiveColumn("RATE_DATE", False, "date"), LiveColumn("Base", False, "varchar"), LiveColumn("rate", True, "double")]
     assert not shape_diff(DECLARED, live)
 
 
 def test_missing_unexpected_and_nullability_are_all_reported():
     diff = shape_diff(
         DECLARED,
-        [LiveColumn("rate_date", True), LiveColumn("base", False), LiveColumn("old_rate", True)],
+        [LiveColumn("rate_date", True, "date"), LiveColumn("base", False, "varchar"), LiveColumn("old_rate", True, "double")],
     )
     assert diff.missing == ("rate",)
     assert diff.unexpected == ("old_rate",)
@@ -42,7 +42,7 @@ def test_missing_unexpected_and_nullability_are_all_reported():
 
 def test_the_exact_spelling_is_paired_first():
     declared = (Column("Rate", "BIGINT", nullable=False), Column("rate", "BIGINT"))
-    assert not shape_diff(declared, [LiveColumn("rate", True), LiveColumn("Rate", False)])
+    assert not shape_diff(declared, [LiveColumn("rate", True, "double"), LiveColumn("Rate", False, "double")])
 
 
 def test_the_message_names_every_difference_and_the_remedy():

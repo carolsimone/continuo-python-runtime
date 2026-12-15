@@ -75,6 +75,11 @@ class FakeLakeGateway(LakeGateway):
         self._do("columns", table)
         return list(self.live_columns)
 
+    def has_rows(self, table):
+        raise NotImplementedError(
+            "no unit test asks; IntrospectionConformance checks has_rows on a real DuckLake"
+        )
+
     def drop_table_if_exists(self, table):
         self._do("drop_table_if_exists", table)
 

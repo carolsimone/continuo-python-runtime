@@ -109,9 +109,12 @@ def test_load_rolls_back_when_the_insert_fails(warehouse, gateway):
 
 
 def test_table_columns_returns_the_gateways_columns(warehouse, gateway):
-    gateway.live_columns = [LiveColumn("id", False), LiveColumn("ts", True)]
-    assert warehouse.table_columns("s", "t") == [LiveColumn("id", False), LiveColumn("ts", True)]
+    gateway.live_columns = [LiveColumn("id", False, "BIGINT"), LiveColumn("ts", True, "TIMESTAMP")]
+    assert warehouse.table_columns("s", "t") == [
+        LiveColumn("id", False, "BIGINT"), LiveColumn("ts", True, "TIMESTAMP"),
+    ]
     assert gateway.calls == [("columns", T)]
+
 
 
 def test_table_columns_of_a_missing_table_raises_lookup_error(warehouse, gateway):

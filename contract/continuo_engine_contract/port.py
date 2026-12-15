@@ -216,17 +216,28 @@ class WarehouseAdapter(ABC):
 
 @dataclass(frozen=True)
 class LiveColumn:
-    """One column of an existing table, as the engine reports it."""
+    """One column of an existing table, as the engine reports it.
+
+    ``data_type`` is the column's type as the engine names it in its own
+    catalog, with its length, precision and scale when it has them
+    (``character varying(3)``, ``decimal(10,2)``, ``timestamp(6) with time
+    zone``). The runtime reads it engine-neutrally
+    (``continuo_python_runtime.validation.seed_values``), so an adapter reports
+    the engine's own name and never translates it.
+    """
 
     name: str
     nullable: bool
+    data_type: str
 
 
 class TableIntrospection(ABC):
-    """Reads the shape of an existing table.
+    """Reads the shape of an existing table, and whether it holds rows.
 
     The base of every write capability: before an append or upsert the
-    harness compares the live table with the node's declared columns.
+    harness compares the live table with the node's declared columns. A
+    release check's seed check reads a changed seed's candidate table through
+    it: that the table holds no row, and each column's type.
     """
 
     @abstractmethod
@@ -235,6 +246,13 @@ class TableIntrospection(ABC):
 
         Raises ``LookupError`` naming ``schema.table`` when it does not exist.
         Column order is not part of the contract; callers compare by name.
+        """
+
+    @abstractmethod
+    def has_rows(self, schema: str, table: str) -> bool:
+        """Whether the existing table holds at least one row; reads at most one.
+
+        Raises ``LookupError`` naming ``schema.table`` when it does not exist.
         """
 
 

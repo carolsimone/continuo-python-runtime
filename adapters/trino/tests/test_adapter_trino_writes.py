@@ -93,11 +93,11 @@ def test_a_failed_stage_insert_on_load_drops_the_stage_and_never_swaps():
 
 
 def test_table_columns_reads_information_schema_with_lowercased_names():
-    conn = _ScriptedConnection(rows_for={"information_schema.columns": [["id", "NO"], ["label", "YES"]]})
+    conn = _ScriptedConnection(rows_for={"information_schema.columns": [["id", "NO", "bigint"], ["label", "YES", "varchar"]]})
     columns = _adapter(conn).table_columns("MixedSchema", "MixedTable")
-    assert columns == [LiveColumn("id", False), LiveColumn("label", True)]
+    assert columns == [LiveColumn("id", False, "bigint"), LiveColumn("label", True, "varchar")]
     assert conn.statements == [
-        'SELECT column_name, is_nullable FROM "iceberg".information_schema.columns '
+        'SELECT column_name, is_nullable, data_type FROM "iceberg".information_schema.columns '
         "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position"
     ]
     assert conn.params == [["mixedschema", "mixedtable"]]
@@ -229,3 +229,19 @@ def test_upsert_with_a_repeated_key_runs_no_statement():
     with pytest.raises(DuplicateKeyError):
         _adapter(conn).upsert("s", "t", pa.table({"id": [1, 1]}), ["id"])
     assert conn.statements == []
+
+
+def test_has_rows_looks_the_table_up_then_reads_at_most_one_row():
+    conn = _ScriptedConnection(rows_for={
+        "information_schema.columns": [["id", "NO", "bigint"]], "LIMIT 1": [[1]],
+    })
+    assert _adapter(conn).has_rows("MixedSchema", "MixedTable") is True
+    assert conn.statements[-1] == 'SELECT 1 FROM "iceberg"."mixedschema"."mixedtable" LIMIT 1'
+
+
+def test_has_rows_of_a_missing_table_raises_lookup_error_and_reads_nothing():
+    conn = _ScriptedConnection()
+    with pytest.raises(LookupError):
+        _adapter(conn).has_rows("s", "t")
+    assert not any("LIMIT 1" in statement for statement in conn.statements)
+

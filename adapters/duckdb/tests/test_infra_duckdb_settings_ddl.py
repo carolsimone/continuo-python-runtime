@@ -295,9 +295,13 @@ def test_table_exists_query_prefilters_with_lower_and_binds_every_name():
     )
 
 
+def test_has_rows_reads_at_most_one_row():
+    assert R.has_rows(T) == 'SELECT 1 FROM "lake"."s"."t" LIMIT 1'
+
+
 def test_columns_query_prefilters_with_lower_and_keeps_table_order():
     assert DdlRenderer.COLUMNS_QUERY == (
-        "SELECT schema_name, table_name, column_name, is_nullable FROM duckdb_columns() "
+        "SELECT schema_name, table_name, column_name, is_nullable, data_type FROM duckdb_columns() "
         "WHERE lower(database_name) = lower(?) AND lower(schema_name) = lower(?) "
         "AND lower(table_name) = lower(?) ORDER BY column_index"
     )

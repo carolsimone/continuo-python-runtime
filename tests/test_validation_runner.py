@@ -1379,3 +1379,27 @@ def test_main_refuses_a_python_read_that_is_not_one_read_query_before_connecting
     assert exc.value.code == 2
     assert fake.checked_binds == [] and fake.column_builds == []
     assert fake.schemas_ensured == []
+
+
+def test_main_runs_check_seed_in_a_candidate_schema(monkeypatch, capsys):
+    """VALIDATION_OP=check_seed runs the seed check op once DBT_TARGET_SCHEMA is a candidate schema."""
+    monkeypatch.setenv("VALIDATION_OP", "check_seed")
+    monkeypatch.setenv("DBT_TARGET_SCHEMA", "_candidate_rel_1")
+    monkeypatch.delenv("TABLE_NAME", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["op"] == "check_seed"
+    assert block["message"] == "missing required env var TABLE_NAME"
+
+
+def test_main_refuses_check_seed_outside_a_candidate_schema(monkeypatch, capsys):
+    """A seed check reads only a candidate schema's table: a production schema is refused before any input."""
+    monkeypatch.setenv("VALIDATION_OP", "check_seed")
+    monkeypatch.setenv("DBT_TARGET_SCHEMA", "finance")
+    monkeypatch.setenv("TABLE_NAME", "fx_rates")
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    assert "is not a candidate schema" in _only_block(capsys.readouterr().out)["message"]

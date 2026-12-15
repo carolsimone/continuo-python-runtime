@@ -20,7 +20,7 @@ import pytest
 from continuo_engine_contract import result
 from continuo_postgres_adapter import adapter as adapter_module
 from continuo_postgres_adapter.adapter import PostgresAdapter
-from continuo_python_runtime.validation import dependents_check, probe_views, tables_exist
+from continuo_python_runtime.validation import check_seed, dependents_check, probe_views, tables_exist
 
 from .test_integration_postgres_conformance import PG
 
@@ -201,3 +201,79 @@ def test_tables_exist_answers_as_the_owner_sees_its_tables(owned):
         # Another owner's table the login has no right on is not there for it.
         {"schema": hidden, "name": "fx_rates", "present": False},
     ]
+
+
+@pytest.fixture
+def seed_table(monkeypatch, tmp_path) -> Iterator[tuple[str, psycopg2.extensions.connection]]:
+    """A candidate schema whose seed table a LOGIN role owns and created with no rows, as a
+    release check's seed build leaves it, and the env connecting as that role."""
+    suffix = uuid.uuid4().hex[:10]
+    schema, owner = f"_candidate_cs_{suffix}", f"cs_owner_{suffix}"
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"CREATE ROLE \"{owner}\" LOGIN PASSWORD 'owner-pw'")
+            cur.execute(f'CREATE SCHEMA "{schema}" AUTHORIZATION "{owner}"')
+            cur.execute(f'SET ROLE "{owner}"')
+            cur.execute(f'CREATE TABLE "{schema}".fx_rates (code varchar(3), rate numeric(10,4), units integer)')
+            cur.execute("RESET ROLE")
+        monkeypatch.setenv("POSTGRES_HOST", "localhost")
+        monkeypatch.setenv("POSTGRES_PORT", str(PG["port"]))
+        monkeypatch.setenv("POSTGRES_DB", PG["dbname"])
+        monkeypatch.setenv("POSTGRES_USER", owner)
+        monkeypatch.setenv("POSTGRES_PASSWORD", "owner-pw")
+        monkeypatch.setenv("DBT_TARGET_SCHEMA", schema)
+        monkeypatch.setenv("TABLE_NAME", "fx_rates")
+        monkeypatch.setenv("NODE_ID", "finance.fx_rates")
+        yield schema, conn
+    finally:
+        with conn.cursor() as cur:
+            with contextlib.suppress(psycopg2.Error):
+                cur.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            with contextlib.suppress(psycopg2.Error):
+                cur.execute(f'DROP OWNED BY "{owner}"')
+            with contextlib.suppress(psycopg2.Error):
+                cur.execute(f'DROP ROLE IF EXISTS "{owner}"')
+        conn.close()
+
+
+def _check_seed(tmp_path, csv_text, column_types=None):
+    path = tmp_path / "seed.json"
+    path.write_text(json.dumps({"version": 1, "csv": csv_text, "delimiter": ",", "column_types": column_types or {}}))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = check_seed.run_check_seed(
+            {**os.environ, "SEED_CHECK_PATH": str(path)}, discover=lambda: ("postgres", PostgresAdapter)
+        )
+    lines = out.getvalue().splitlines()
+    assert lines[-3] == result.SENTINEL_BEGIN and lines[-1] == result.SENTINEL_END
+    return code, json.loads(lines[-2])
+
+
+def test_check_seed_passes_an_empty_seed_table_whose_values_fit(seed_table, tmp_path):
+    code, block = _check_seed(tmp_path, "code,rate,units\nEUR,1.0832,3\nUSD,1,\n", {"code": "varchar(3)"})
+
+    assert code == 0 and block["status"] == "success", block["message"]
+
+
+def test_check_seed_fails_a_seed_table_that_holds_a_row_naming_the_seed(seed_table, tmp_path):
+    schema, conn = seed_table
+    with conn.cursor() as cur:
+        cur.execute(f"INSERT INTO \"{schema}\".fx_rates VALUES ('EUR', 1.0832, 3)")
+
+    code, block = _check_seed(tmp_path, "code,rate,units\nEUR,1.0832,3\n")
+
+    assert code == 1 and block["reason"] == "seed_table_not_empty"
+    assert block["message"].startswith(f"seed finance.fx_rates: its candidate table {schema}.fx_rates holds rows")
+
+
+def test_check_seed_reads_the_tables_types_from_postgres(seed_table, tmp_path):
+    # Neither column is declared: varchar(3) and integer come from the table itself.
+    code, block = _check_seed(tmp_path, "code,rate,units\nEURO,1.0832,9999999999\n")
+
+    assert code == 1 and block["reason"] == "seed_value_refused"
+    assert block["message"] == (
+        "seed finance.fx_rates: 2 values do not fit their column's type; the first: "
+        "column code, line 2: 'EURO' is 4 characters long, longer than character varying(3) allows"
+    )
+    assert block["refused"] == 2

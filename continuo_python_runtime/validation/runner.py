@@ -39,6 +39,10 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   as the pod's login sees it: a release check asks it, with the login of the project
   that owns the tables, before it plans its candidate build. Needs no
   ``DBT_TARGET_SCHEMA`` and creates nothing.
+- ``check_seed``: a changed seed's candidate table (``DBT_TARGET_SCHEMA``.``TABLE_NAME``),
+  which the release check's seed build created with no rows: confirm it holds no row, and
+  check each value of the seed's CSV (the seed check file ``SEED_CHECK_PATH``, optional)
+  against its table type and its declared type. Creates and writes nothing.
 - ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
@@ -80,6 +84,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 from continuo_python_runtime.csv_readers import reader_for
 from continuo_python_runtime.csv_source import check_header, parse_csv_uri
 from continuo_python_runtime.validation import (
+    check_seed,
     dependents_check,
     drop_dependents,
     probe_views,
@@ -196,6 +201,11 @@ _OPS_WITHOUT_A_CANDIDATE_SCHEMA = {
     "drop_dependents": drop_dependents.run_drop_dependents,
     "tables_exist": tables_exist.run_tables_exist,
 }
+# The ops that read their own inputs in a candidate schema the runner has checked:
+# the seed check.
+_OPS_IN_A_CANDIDATE_SCHEMA = {
+    "check_seed": check_seed.run_check_seed,
+}
 
 
 def main() -> None:
@@ -209,7 +219,10 @@ def main() -> None:
     Schema ops (``ensure_schema``/``drop_schema``) act on the whole candidate
     schema — the executor schedules them as one-shot engine-image Jobs to own
     the candidate-schema lifecycle without connecting to the warehouse itself —
-    and take no table. The warehouse check (``warehouse_check``), the question
+    and take no table. The seed check (``check_seed``) reads its own inputs, a
+    changed seed's table in the candidate schema and the seed check file, writes
+    nothing, and exits with the code its own module's function returns. The
+    warehouse check (``warehouse_check``), the question
     which tables the warehouse holds (``tables_exist``) and the ops on a seed's
     dependents (``dependents_check``, ``probe_views``,
     ``drop_dependents``) read their own inputs, need no candidate schema and
@@ -221,7 +234,7 @@ def main() -> None:
         level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s"
     )
     op = os.environ.get("VALIDATION_OP", "build_from_sql")
-    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_OPS_WITHOUT_A_CANDIDATE_SCHEMA):
+    if op not in (*_NODE_OPS, *_SCHEMA_OPS, *_OPS_WITHOUT_A_CANDIDATE_SCHEMA, *_OPS_IN_A_CANDIDATE_SCHEMA):
         target_schema = os.environ.get("DBT_TARGET_SCHEMA", "")
         unique_id = _node_id() or (f"schema.{target_schema}" if target_schema else "")
         logger.error("unknown VALIDATION_OP %r", op)
@@ -244,6 +257,11 @@ def main() -> None:
         # the refused name appears once, quoted, in the message.
         print(result.result_block("error", msg, unique_id=_node_id()), flush=True)
         sys.exit(2)
+    if op in _OPS_IN_A_CANDIDATE_SCHEMA:
+        code = _OPS_IN_A_CANDIDATE_SCHEMA[op](os.environ)
+        if code:
+            sys.exit(code)
+        return
 
     # Gather op-specific inputs and identity BEFORE touching the adapter, surfacing
     # input errors as a structured block (preserves the prior contract + exit codes).

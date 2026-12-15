@@ -103,9 +103,14 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
         if (schema, table) not in self.tables:
             raise LookupError(f"table {schema}.{table} does not exist")
         return [
-            LiveColumn(c["name"], c.get("nullable", True))
+            LiveColumn(c["name"], c.get("nullable", True), c["type"])
             for c in self.tables[(schema, table)]["columns"]
         ]
+
+    def has_rows(self, schema, table):
+        if (schema, table) not in self.tables:
+            raise LookupError(f"table {schema}.{table} does not exist")
+        return bool(self.tables[(schema, table)]["rows"])
 
     def _rows(self, schema, table, rows):
         """*rows* projected onto the table's columns; ValueError on a NULL in a NOT NULL column."""

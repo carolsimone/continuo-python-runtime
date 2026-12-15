@@ -185,6 +185,17 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
             raise LookupError(f"table {schema}.{table} does not exist")
         return columns
 
+    def has_rows(self, schema: str, table: str) -> bool:
+        """Whether ``schema.table`` holds a row, reading at most one.
+
+        Raises:
+            LookupError: If the table does not exist.
+        """
+        qualified = QualifiedTable.of(schema, table)
+        if not self._gateway.table_exists(qualified):
+            raise LookupError(f"table {schema}.{table} does not exist")
+        return self._gateway.has_rows(qualified)
+
     def ensure_table(
         self,
         schema: str,

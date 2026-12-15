@@ -647,23 +647,37 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
             cur.close()
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
-        """Names and nullability of ``schema.table`` from ``information_schema.columns``.
+        """Names, nullability and types of ``schema.table`` from ``information_schema.columns``.
 
         Trino stores schema, table and column names lowercased, so the lookup
         lowercases *schema* and *table*; callers compare column names
-        case-insensitively.
+        case-insensitively. Each type is Trino's ``data_type``, with its
+        length, precision and scale (``varchar(3)``, ``decimal(10,2)``,
+        ``timestamp(6) with time zone``); Iceberg has no bounded ``varchar``.
 
         Raises:
             LookupError: If the table does not exist.
         """
         rows = self._execute(
-            f"SELECT column_name, is_nullable FROM {_quote(self._catalog)}.information_schema.columns "
+            f"SELECT column_name, is_nullable, data_type FROM {_quote(self._catalog)}.information_schema.columns "
             "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
             [schema.lower(), table.lower()],
         )
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist in catalog {self._catalog}")
-        return [LiveColumn(name=row[0], nullable=row[1] == "YES") for row in rows]
+        return [LiveColumn(name=row[0], nullable=row[1] == "YES", data_type=row[2]) for row in rows]
+
+    def has_rows(self, schema: str, table: str) -> bool:
+        """Whether ``schema.table`` holds a row, reading at most one.
+
+        Raises:
+            LookupError: If the table does not exist.
+        """
+        self.table_columns(schema, table)
+        rows = self._execute(
+            f"SELECT 1 FROM {_quote(self._catalog)}.{_quote(schema.lower())}.{_quote(table.lower())} LIMIT 1"
+        )
+        return bool(rows)
 
     @classmethod
     def validate_config(

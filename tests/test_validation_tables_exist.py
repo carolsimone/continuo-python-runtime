@@ -40,7 +40,10 @@ def _warehouse(tables, *, connect_error=None, lookup_error=None, required_env=()
                 raise lookup_error
             if f"{schema}.{table}" not in tables:
                 raise LookupError(f"table {schema}.{table} does not exist")
-            return [LiveColumn(name="id", nullable=True)]
+            return [LiveColumn(name="id", nullable=True, data_type="bigint")]
+
+        def has_rows(self, schema, table):
+            raise AssertionError("tables_exist never asks whether a table holds rows")
 
         def close(self):
             type(self).closed += 1

@@ -5,6 +5,38 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A validation op, `check_seed` (`VALIDATION_OP=check_seed`): a changed seed's
+  validation Job in continuo's release check. It reads the seed check file at
+  `SEED_CHECK_PATH` (`version` 1, the seed's `csv`, `delimiter` and declared
+  `column_types`), confirms that the seed's candidate table
+  (`DBT_TARGET_SCHEMA`.`TABLE_NAME`) holds no row, and checks every CSV value
+  against the type the warehouse gives its column, and a declared string
+  length that type lost (DuckDB, Iceberg): a string longer than its length, a
+  number with too many digits for its decimal or out of its integer's range,
+  and, in a declared column, a value not written in its type's standard form
+  (an integer as digits, a decimal or float as a number, a date, a timestamp or
+  a time in the YYYY-MM-DD and hh:mm[:ss[.f]] forms every engine reads, a
+  boolean). A seed check file is optional: without one
+  the op only confirms the table is empty. It writes nothing. Its block carries
+  `op` and `refused`; a table that holds rows is exit 1 with `reason`
+  `seed_table_not_empty`, a missing one `seed_table_missing`, a value that does
+  not fit `seed_value_refused`, the message counting the values and naming the
+  first by column, CSV line and value.
+
+### Changed
+
+- **Engine contract:** `LiveColumn` gains a required `data_type`, the column's
+  type as the engine names it, with its length, precision and scale, and
+  `TableIntrospection` gains the abstract `has_rows(schema, table)`, whether a
+  table holds a row (`LookupError` when it is missing). An adapter of its own
+  that is a `TableIntrospection` must fill `data_type` and add `has_rows`; the
+  conformance suite's `IntrospectionConformance` checks both.
+- The postgres, trino and duckdb adapters report each column's type
+  (`format_type` on Postgres, `information_schema.columns.data_type` on Trino,
+  `duckdb_columns().data_type` on DuckDB) and implement `has_rows`.
+
 ## [0.19.0] - 2026-12-14
 
 **TL;DR**

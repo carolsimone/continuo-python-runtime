@@ -152,7 +152,7 @@ class DdlRenderer:
     # Same pre-filter-then-confirm shape as TABLE_EXISTS_QUERY: the session keeps
     # only the rows whose schema and table pass ``same_identifier``.
     COLUMNS_QUERY = (
-        "SELECT schema_name, table_name, column_name, is_nullable FROM duckdb_columns() "
+        "SELECT schema_name, table_name, column_name, is_nullable, data_type FROM duckdb_columns() "
         "WHERE lower(database_name) = lower(?) AND lower(schema_name) = lower(?) "
         "AND lower(table_name) = lower(?) ORDER BY column_index"
     )
@@ -225,6 +225,9 @@ class DdlRenderer:
 
     def delete_all(self, table: QualifiedTable) -> str:
         return f"DELETE FROM {self.table_ref(table)}"
+
+    def has_rows(self, table: QualifiedTable) -> str:
+        return f"SELECT 1 FROM {self.table_ref(table)} LIMIT 1"
 
     def insert_select(self, table: QualifiedTable, column_names: Sequence[str], source: str) -> str:
         cols = ", ".join(quote_identifier(name) for name in column_names)

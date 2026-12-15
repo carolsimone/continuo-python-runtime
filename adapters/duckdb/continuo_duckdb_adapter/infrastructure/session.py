@@ -278,11 +278,15 @@ class DuckLakeSession(LakeGateway):
                 [self._renderer.catalog_name, table.schema.name, table.table.name],
             ).fetchall()
         return [
-            LiveColumn(name=name, nullable=bool(nullable))
-            for schema, table_name, name, nullable in rows
+            LiveColumn(name=name, nullable=bool(nullable), data_type=data_type)
+            for schema, table_name, name, nullable, data_type in rows
             if same_identifier(schema, table.schema.name)
             and same_identifier(table_name, table.table.name)
         ]
+
+    def has_rows(self, table: QualifiedTable) -> bool:
+        with self._guarded(conflicts=False):
+            return bool(self._run(self._renderer.has_rows(table)).fetchall())
 
     def drop_table_if_exists(self, table: QualifiedTable) -> None:
         self._run(self._renderer.drop_table_if_exists(table))

@@ -205,7 +205,7 @@ def test_a_value_error_from_the_engine_is_not_taken_for_a_repeated_key(tmp_path,
 
 
 def test_append_into_a_table_missing_a_declared_column_fails_naming_it(tmp_path, capsys):
-    adapter = FakeAppendAdapter(live_columns=[LiveColumn("rate_date", False), LiveColumn("base", False)])
+    adapter = FakeAppendAdapter(live_columns=[LiveColumn("rate_date", False, "date"), LiveColumn("base", False, "varchar")])
     assert run_node(_env(_repo(tmp_path, mode_type="append")), adapter=adapter) == 1
     assert _message(capsys.readouterr().out) == (
         "LoadError: table fx.fx_rates does not match the contract's output_columns: "
@@ -217,8 +217,8 @@ def test_append_into_a_table_missing_a_declared_column_fails_naming_it(tmp_path,
 
 def test_upsert_reports_every_shape_difference_at_once(tmp_path, capsys):
     adapter = FakeUpsertAdapter(live_columns=[
-        LiveColumn("rate_date", True), LiveColumn("base", False),
-        LiveColumn("rate", True), LiveColumn("old_rate", True),
+        LiveColumn("rate_date", True, "date"), LiveColumn("base", False, "varchar"),
+        LiveColumn("rate", True, "double"), LiveColumn("old_rate", True, "double"),
     ])
     assert run_node(_env(_repo(tmp_path, **UPSERT)), adapter=adapter) == 1
     message = _message(capsys.readouterr().out)
@@ -236,7 +236,7 @@ def test_the_shape_check_inspects_the_target_table_not_the_contract_relation(tmp
 
 def test_a_matching_shape_in_another_case_and_order_is_written(tmp_path, capsys):
     adapter = FakeAppendAdapter(live_columns=[
-        LiveColumn("RATE", True), LiveColumn("Base", False), LiveColumn("RATE_DATE", False),
+        LiveColumn("RATE", True, "double"), LiveColumn("Base", False, "varchar"), LiveColumn("RATE_DATE", False, "date"),
     ])
     assert run_node(_env(_repo(tmp_path, mode_type="append")), adapter=adapter) == 0
     assert adapter.appended is not None

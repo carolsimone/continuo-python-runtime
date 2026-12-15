@@ -842,24 +842,52 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         return table
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
-        """Names and nullability of ``schema.table`` from ``information_schema.columns``.
+        """Names, nullability and types of ``schema.table``, as this role sees them.
 
-        Names are matched exactly: this adapter creates every schema, table and
-        column with quoted identifiers, so the catalog holds them as written.
+        The columns come from ``information_schema.columns``, which lists only
+        what this role may see; each column's type is ``format_type`` of its
+        ``pg_attribute`` row, with its length, precision and scale
+        (``character varying(3)``, ``numeric(10,2)``). Names are matched
+        exactly: this adapter creates every schema, table and column with
+        quoted identifiers, so the catalog holds them as written.
 
         Raises:
             LookupError: If the table does not exist (or this role cannot see it).
         """
         with self._conn.cursor() as cur:
             cur.execute(
-                "SELECT column_name, is_nullable FROM information_schema.columns "
-                "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+                "SELECT c.column_name, c.is_nullable, format_type(a.atttypid, a.atttypmod) "
+                "FROM information_schema.columns c "
+                "JOIN pg_catalog.pg_attribute a "
+                "ON a.attrelid = format('%%I.%%I', c.table_schema, c.table_name)::regclass "
+                "AND a.attname = c.column_name "
+                "WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position",
                 (schema, table),
             )
             rows = cur.fetchall()
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist")
-        return [LiveColumn(name=name, nullable=is_nullable == "YES") for name, is_nullable in rows]
+        return [
+            LiveColumn(name=name, nullable=is_nullable == "YES", data_type=data_type)
+            for name, is_nullable, data_type in rows
+        ]
+
+    def has_rows(self, schema: str, table: str) -> bool:
+        """Whether ``schema.table`` holds a row, reading at most one.
+
+        Raises:
+            LookupError: If the table does not exist (or this role cannot see it).
+        """
+        query = pg_sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{})").format(
+            pg_sql.Identifier(schema), pg_sql.Identifier(table)
+        )
+        with self._conn.cursor() as cur:
+            try:
+                cur.execute(query)
+            except (pg_errors.UndefinedTable, pg_errors.InvalidSchemaName) as exc:
+                raise LookupError(f"table {schema}.{table} does not exist") from exc
+            (holds,) = cur.fetchone()
+        return bool(holds)
 
     def dependents(self, schema: str, table: str) -> Dependents:
         """Every object a ``DROP TABLE schema.table CASCADE`` destroys or changes, exactly.

@@ -525,14 +525,14 @@ def test_table_exists_is_false_when_the_catalog_returns_nothing():
 def test_columns_keeps_only_the_rows_of_the_same_table_by_duckdb_casing():
     connection = FakeConnection()
     connection.rows = [
-        ("Analytics", "Orders", "id", False),
-        ("Analytics", "Orders", "note", True),
-        ("analytics", "Other", "x", True),
+        ("Analytics", "Orders", "id", False, "BIGINT"),
+        ("Analytics", "Orders", "note", True, "VARCHAR"),
+        ("analytics", "Other", "x", True, "DATE"),
     ]
     session, _ = make_session(connection)
     assert session.columns(QualifiedTable.of("analytics", "orders")) == [
-        LiveColumn("id", False),
-        LiveColumn("note", True),
+        LiveColumn("id", False, "BIGINT"),
+        LiveColumn("note", True, "VARCHAR"),
     ]
     assert connection.statements == [DdlRenderer.COLUMNS_QUERY]
 

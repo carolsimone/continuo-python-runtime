@@ -1,0 +1,302 @@
+"""The rules a changed seed's CSV values must meet: each value fits its column's type.
+
+A release check builds a changed seed's candidate table with no rows, so no
+engine ever sees the seed's values there; the ``check_seed`` op
+(:mod:`~continuo_python_runtime.validation.check_seed`) reads them with these
+rules instead, before production loads them.
+
+Each value is checked against two types of its column, when it has them: the
+type the seed declares (its ``column_types`` in the compile's manifest) and the
+type of the column in the seed's candidate table, as the warehouse names it. A
+value must fit both. The declared type keeps a length that the table's type can
+lose: DuckDB ignores ``varchar(n)`` and Iceberg has no ``varchar(n)``. The
+table's type covers a column the seed does not declare, whose type dbt chose.
+
+Type names are read without regard to the engine: the common SQL spellings of
+Postgres, Trino, DuckDB, Snowflake, BigQuery and Redshift map to one rule each
+(:func:`rule_for`). A type no rule knows (``json``, ``uuid``, an array, ...) is
+not checked.
+
+The CSV is read as dbt reads a seed: UTF-8 with a leading BOM dropped, its
+first row the header, the seed's delimiter, and an empty cell or ``null`` a
+NULL, which every type takes.
+"""
+from __future__ import annotations
+
+import csv
+import datetime
+import decimal
+import io
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+# Longest stretch of a value a refusal quotes.
+_MAX_QUOTED = 100
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One value that does not fit its column's type."""
+
+    column: str
+    line: int
+    value: str
+    reason: str
+
+    def __str__(self) -> str:
+        shown = self.value if len(self.value) <= _MAX_QUOTED else self.value[:_MAX_QUOTED] + "..."
+        return f"column {self.column}, line {self.line}: {shown!r} {self.reason}"
+
+
+# A rule returns why a (non-NULL) value does not fit the type it was made for,
+# or None when it fits.
+Rule = Callable[[str], str | None]
+
+_STRING = re.compile(
+    r"(character varying|char varying|varchar|nvarchar|character|char|nchar|bpchar|string|text)"
+    r"(?:\s*\(\s*(\d+)\s*\))?"
+)
+_DECIMAL = re.compile(r"(decimal|numeric|number|dec|bignumeric|bigdecimal)(?:\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?")
+_FLOAT = re.compile(r"(real|float4|float32|float8|float64|float|double precision|double)(?:\s*\(\s*\d+\s*\))?")
+_SINGLE_FLOATS = {"real", "float4", "float32"}
+_BOOLEAN = {"boolean", "bool"}
+_DATE = {"date"}
+_TIMESTAMP = re.compile(
+    r"(timestamp|datetime|timestamptz|timestamp_ntz|timestamp_ltz|timestamp_tz|timestamp_s|timestamp_ms|timestamp_ns)"
+    r"(?:\s*\(\s*\d+\s*\))?(?: (?:with|without) (?:local )?time zone)?"
+)
+_TIME = re.compile(r"(time|timetz)(?:\s*\(\s*\d+\s*\))?(?: (?:with|without) time zone)?")
+
+# The whole numbers each integer type holds, by every spelling the supported and
+# expected engines report.
+_INTEGERS: dict[str, tuple[int, int]] = {}
+for _names, _bits in (
+    (("tinyint", "int1", "byteint"), 8),
+    (("smallint", "int2", "int16", "short"), 16),
+    (("integer", "int", "int4", "int32", "signed"), 32),
+    (("bigint", "int8", "int64", "long"), 64),
+    (("hugeint", "int128"), 128),
+):
+    for _name in _names:
+        _INTEGERS[_name] = (-(2 ** (_bits - 1)), 2 ** (_bits - 1) - 1)
+for _names, _bits in (
+    (("utinyint", "uint8"), 8),
+    (("usmallint", "uint16"), 16),
+    (("uinteger", "uint32"), 32),
+    (("ubigint", "uint64"), 64),
+    (("uhugeint", "uint128"), 128),
+):
+    for _name in _names:
+        _INTEGERS[_name] = (0, 2**_bits - 1)
+
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+# Float values that are not numerals, which engines take as text.
+_FLOAT_WORDS = {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}
+_BOOLEAN_WORDS = {"t", "true", "y", "yes", "on", "1", "f", "false", "n", "no", "off", "0"}
+_MAX_SINGLE = 3.4028234663852886e38
+# A context wide enough for any decimal a CSV holds, so rounding never loses digits.
+_WIDE = decimal.Context(prec=1000, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN)
+
+
+def _normalize(type_name: str) -> str:
+    """*type_name* in lower case, its blanks folded to one space, trimmed."""
+    return " ".join(type_name.lower().split())
+
+
+def rule_for(type_name: str, *, as_text: bool = True) -> Rule | None:
+    """The rule of *type_name*, or None when no rule knows the type or it bounds nothing.
+
+    *as_text* says how the value reaches the engine. True for a column the seed
+    declares: dbt passes the CSV's text, which the engine reads strictly, so a
+    value that is not a number, a boolean, a date, a timestamp or a time of the
+    type is refused. False for a column dbt typed itself from the CSV's values:
+    every value already reads as that type, the way dbt reads it (a number may
+    hold "," group separators), so only a bound (a length, a precision, a range)
+    can refuse it.
+    """
+    name = _normalize(type_name)
+    if m := _STRING.fullmatch(name):
+        return None if m.group(2) is None else _max_length(int(m.group(2)), name)
+    if name in _INTEGERS:
+        low, high = _INTEGERS[name]
+        return _integer(low, high, name, as_text)
+    if m := _DECIMAL.fullmatch(name):
+        precision = int(m.group(2)) if m.group(2) else None
+        return _decimal(precision, int(m.group(3) or 0), name, as_text)
+    if m := _FLOAT.fullmatch(name):
+        return _float(m.group(1) in _SINGLE_FLOATS, name, as_text)
+    if not as_text:
+        return None
+    if name in _BOOLEAN:
+        return _parsed(_is_boolean, "a boolean", name)
+    if name in _DATE:
+        return _parsed(_is_date, "a date", name)
+    if _TIMESTAMP.fullmatch(name):
+        return _parsed(_is_timestamp, "a timestamp", name)
+    if _TIME.fullmatch(name):
+        return _parsed(_is_time, "a time", name)
+    return None
+
+
+def _max_length(n: int, name: str) -> Rule:
+    def rule(value: str) -> str | None:
+        if len(value) > n:
+            return f"is {len(value)} characters long, longer than {name} allows"
+        return None
+
+    return rule
+
+
+def _number(value: str, as_text: bool) -> decimal.Decimal | None:
+    """*value* as a number, or None when it is not one; without *as_text*, "," separators are dropped first."""
+    text = value.strip() if as_text else value.strip().replace(",", "")
+    if not _NUMBER.fullmatch(text):
+        return None
+    return decimal.Decimal(text)
+
+
+def _integer(low: int, high: int, name: str, as_text: bool) -> Rule:
+    def rule(value: str) -> str | None:
+        number = _number(value, as_text)
+        if number is None:
+            return f"is not a number, as {name} needs" if as_text else None
+        if number != number.to_integral_value(context=_WIDE):
+            return f"is not a whole number, as {name} needs" if as_text else None
+        if not low <= number <= high:
+            return f"is out of the range of {name} ({low} to {high})"
+        return None
+
+    return rule
+
+
+def _decimal(precision: int | None, scale: int, name: str, as_text: bool) -> Rule:
+    def rule(value: str) -> str | None:
+        number = _number(value, as_text)
+        if number is None:
+            return f"is not a number, as {name} needs" if as_text else None
+        if precision is None:
+            return None
+        # The engine rounds to the scale first, half away from zero, then counts.
+        rounded = number.quantize(decimal.Decimal(1).scaleb(-scale), rounding=decimal.ROUND_HALF_UP, context=_WIDE)
+        digits = rounded.copy_abs().adjusted() + 1 if rounded.copy_abs() >= 1 else 0
+        if digits > precision - scale:
+            return f"has {digits} digits before the point, more than {name} holds ({precision - scale})"
+        return None
+
+    return rule
+
+
+def _float(single: bool, name: str, as_text: bool) -> Rule:
+    def rule(value: str) -> str | None:
+        if value.strip().lower() in _FLOAT_WORDS:
+            return None
+        number = _number(value, as_text)
+        if number is None:
+            return f"is not a number, as {name} needs" if as_text else None
+        limit = _MAX_SINGLE if single else float("inf")
+        try:
+            magnitude = abs(float(number))
+        except OverflowError:
+            magnitude = float("inf")
+        if magnitude > limit or (magnitude == float("inf") and number.is_finite()):
+            return f"is out of the range of {name}"
+        return None
+
+    return rule
+
+
+def _parsed(reads: Callable[[str], bool], what: str, name: str) -> Rule:
+    def rule(value: str) -> str | None:
+        return None if reads(value.strip()) else f"is not {what}, as {name} needs"
+
+    return rule
+
+
+def _is_boolean(value: str) -> bool:
+    return value.lower() in _BOOLEAN_WORDS
+
+
+def _with_slashes(value: str, fmt: str) -> bool:
+    """Whether *value* reads with the strptime format *fmt*, its date written with "/" or "."."""
+    for separator in ("/", "."):
+        try:
+            datetime.datetime.strptime(value, fmt.replace("-", separator))
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _is_date(value: str) -> bool:
+    for reads in (datetime.date.fromisoformat, datetime.datetime.fromisoformat):
+        try:
+            reads(value)
+            return True
+        except ValueError:
+            continue
+    return _with_slashes(value, "%Y-%m-%d")
+
+
+def _is_timestamp(value: str) -> bool:
+    try:
+        datetime.datetime.fromisoformat(value)
+        return True
+    except ValueError:
+        return _with_slashes(value, "%Y-%m-%d %H:%M:%S") or _with_slashes(value, "%Y-%m-%d")
+
+
+def _is_time(value: str) -> bool:
+    try:
+        datetime.time.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_null(value: str) -> bool:
+    """Whether dbt reads *value* as NULL: an empty cell or ``null``."""
+    return value in ("", "null")
+
+
+def refusals(
+    csv_text: str,
+    delimiter: str,
+    declared: Mapping[str, str],
+    table_types: Mapping[str, str],
+) -> list[Refusal]:
+    """Every value of the CSV that does not fit its declared type or its table type, in file order.
+
+    *declared* maps a CSV column to the type the seed declares for it;
+    *table_types* maps a column of the candidate table to the type the warehouse
+    names, matched to a CSV column by its exact name, else by its name in lower
+    case. A line is the CSV's line where the value's row starts, the header
+    being line 1.
+    """
+    reader = csv.reader(io.StringIO(csv_text.removeprefix("\ufeff"), newline=""), delimiter=delimiter)
+    header = next(reader, [])
+    by_lower = {name.lower(): type_name for name, type_name in table_types.items()}
+    rules: list[list[Rule]] = []
+    for column in header:
+        column_rules = []
+        table_type = table_types.get(column, by_lower.get(column.lower()))
+        declared_type = declared.get(column)
+        for type_name, as_text in ((declared_type, True), (table_type, declared_type is not None)):
+            rule = rule_for(type_name, as_text=as_text) if type_name else None
+            if rule is not None:
+                column_rules.append(rule)
+        rules.append(column_rules)
+
+    found: list[Refusal] = []
+    line = reader.line_num + 1
+    for row in reader:
+        for column, column_rules, value in zip(header, rules, row, strict=False):
+            if _is_null(value):
+                continue
+            for rule in column_rules:
+                reason = rule(value)
+                if reason is not None:
+                    found.append(Refusal(column, line, value, reason))
+                    break
+        line = reader.line_num + 1
+    return found

@@ -52,7 +52,6 @@ from continuo_engine_contract.port import (
     DEPENDENT_KINDS,
     DROP_SEMANTICS,
     Dependents,
-    LiveColumn,
 )
 
 # More rows than one insert statement carries in any shipped adapter (postgres
@@ -332,15 +331,45 @@ class IntrospectionConformance(ConformanceBase):
 
     def test_table_columns_reports_names_and_nullability(self, adapter, schema):
         table = self.new_table(adapter, schema, COLUMNS)
-        reported = sorted(adapter.table_columns(schema, table), key=lambda column: column.name)
-        expected = [LiveColumn("id", False), LiveColumn("name", False), LiveColumn("score", True)]
+        reported = sorted(
+            ((column.name, column.nullable) for column in adapter.table_columns(schema, table))
+        )
+        expected = [("id", False), ("name", False), ("score", True)]
         if reported != expected:
             raise AssertionError(f"table_columns reported {reported}, expected {expected}")
+
+    def test_table_columns_reports_each_columns_type_as_the_engine_names_it(self, adapter, schema):
+        table = self.new_table(adapter, schema, FX_COLUMNS)
+        types = {column.name: column.data_type for column in adapter.table_columns(schema, table)}
+        folded = {name: "".join(data_type.lower().split()) for name, data_type in types.items()}
+        if not folded.get("rate", "").endswith("(12,6)"):
+            raise AssertionError(f"the type of a DECIMAL(12,6) column is {types.get('rate')!r}: "
+                                 "it must name its precision and scale, as (12,6)")
+        if "date" not in folded.get("rate_date", ""):
+            raise AssertionError(f"the type of a DATE column is {types.get('rate_date')!r}")
+        if not any(word in folded.get("base", "") for word in ("char", "string", "text")):
+            raise AssertionError(f"the type of a VARCHAR(3) column is {types.get('base')!r}")
 
     def test_table_columns_of_a_missing_table_raises_lookup_error(self, adapter, schema):
         self.new_table(adapter, schema, COLUMNS)  # the schema exists; only the table is missing
         with pytest.raises(LookupError):
             adapter.table_columns(schema, f"conf_missing_{uuid.uuid4().hex[:8]}")
+
+    def test_has_rows_of_an_empty_table_is_false(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        if adapter.has_rows(schema, table) is not False:
+            raise AssertionError("has_rows of an empty table must be False")
+
+    def test_has_rows_of_a_table_that_holds_a_row_is_true(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", None)]))
+        if adapter.has_rows(schema, table) is not True:
+            raise AssertionError("has_rows of a table that holds a row must be True")
+
+    def test_has_rows_of_a_missing_table_raises_lookup_error(self, adapter, schema):
+        self.new_table(adapter, schema, COLUMNS)  # the schema exists; only the table is missing
+        with pytest.raises(LookupError):
+            adapter.has_rows(schema, f"conf_missing_{uuid.uuid4().hex[:8]}")
 
 
 class AppendConformance(ConformanceBase):

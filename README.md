@@ -53,7 +53,7 @@ This repository owns the entire python-node surface: the engine contract, the th
 engine adapters, the validation runner, and the node harness. There is no
 separate validation-side port, adapter class, entry-point group or image: one
 `WarehouseAdapter` per engine serves both the data plane (`fetch` /
-`ensure_table` / `load`, plus the opt-in `table_columns` / `append` / `upsert`
+`ensure_table` / `load`, plus the opt-in `table_columns` / `has_rows` / `append` / `upsert`
 capabilities) and validation (`ensure_schema` / `drop_schema` /
 `build_empty_from_sql` / `build_empty_from_columns` / `build_empty_from_prod` /
 `check_binds`), and one image per engine runs both roles.
@@ -95,7 +95,7 @@ sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
 `image_contract_mismatch`), and the op's own keys that the `warehouse_check`, `tables_exist`,
-`dependents_check`, `probe_views` and `drop_dependents` ops write after `reason`; a
+`check_seed`, `dependents_check`, `probe_views` and `drop_dependents` ops write after `reason`; a
 block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
 it; never change it from this side alone. A change here that
@@ -661,6 +661,66 @@ order given.
 
 An exit of 1 or 2 lists no table, since a part of the answer would read as an
 answer.
+
+### `check_seed`
+
+`VALIDATION_OP=check_seed` is a changed seed's validation Job in continuo's
+release check, which runs with the login of the seed's project. The check's seed
+build has created the seed's candidate table, `DBT_TARGET_SCHEMA`.`TABLE_NAME`,
+with production's types and no rows, so no engine ever sees the seed's values.
+The op creates, changes and writes nothing:
+
+1. It reads the seed check file at `SEED_CHECK_PATH`, which the release's compile
+   wrote and the worker staged: a JSON object of `version` (`1`), `csv` (the
+   seed's CSV text), `delimiter` (one character) and `column_types` (the seed's
+   declared types, by CSV column, from its `column_types` in the manifest).
+2. It confirms that the table holds no row (`has_rows`). Every project's login may
+   read every candidate schema, so a row there could be read by a project that
+   may not read the seed in production; a table that holds one fails the op,
+   naming the seed, whatever put it there (a project's own `load_csv_rows`
+   macro, a post-hook of the seed or its seed command).
+3. It reads the table's column types (`table_columns`) and checks every CSV value
+   against its declared type and its table type, both of which it must fit.
+
+The CSV is read as dbt reads a seed: UTF-8 with a leading byte order mark
+dropped, the first row the header, the seed's delimiter, and an empty cell or
+`null` a NULL, which every type takes. A table column is matched to a CSV column
+by its exact name, else by its name in lower case. The rules are the same for
+every engine: they read the type names engine-neutrally (Postgres's
+`character varying(3)`, Trino's `varchar(3)`, DuckDB's `VARCHAR(3)`, and the
+names Snowflake, BigQuery and Redshift use), so an adapter reports its engine's
+own names and adds no rule.
+
+| Type | A value is refused when |
+|---|---|
+| a string with a length (`varchar(n)`, `char(n)`, `string(n)`) | it is longer than `n` characters |
+| an integer (`smallint`, `integer`, `bigint`, `tinyint`, `hugeint` and the unsigned ones) | it is not a number or not a whole number, or it is out of the type's range |
+| `decimal(p,s)` and its spellings | it is not a number, or rounded to `s` places it has more than `p - s` digits before the point |
+| a floating point type (`real`, `double precision`, `float64`, ...) | it is not a number or out of the type's range |
+| `boolean` | it is none of `t`, `true`, `y`, `yes`, `on`, `1`, `f`, `false`, `n`, `no`, `off`, `0`, in any case |
+| `date` | it is not an ISO 8601 date (a time after it is allowed), nor one with `/` or `.` between its parts |
+| a timestamp (`timestamp`, `timestamp with time zone`, `datetime`, `timestamp_ntz`, ...) | it is not an ISO 8601 date and time, nor one with `/` or `.` between the date's parts |
+| `time` | it is not an ISO 8601 time |
+
+A column the seed does not declare has the type dbt chose from its values, and
+dbt reads those values itself (a number may hold `,` group separators), so only
+a bound refuses one: a length, a precision, a range. A type no rule knows
+(`json`, `uuid`, an array, a string without a length) is not checked.
+
+The block has `op` (`check_seed`) and `refused`, how many values do not fit.
+
+| Situation | `reason` | exit | `message` |
+|---|---|---|---|
+| the table is empty and every value fits | none | 0 | empty |
+| the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
+| the table does not exist | `seed_table_missing` | 1 | `seed <NODE_ID>: its candidate table <schema>.<table> does not exist, so its seed build did not create it` |
+| the table holds a row | `seed_table_not_empty` | 1 | `seed <NODE_ID>: its candidate table <schema>.<table> holds rows, and a release check keeps every candidate table empty; ...` |
+| a lookup failed for another reason | `lookup_failed` | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
+| a value does not fit | `seed_value_refused` | 1 | `seed <NODE_ID>: <n> values do not fit their column's type: column <c>, line <l>: '<value>' <why>; ...`, the first five named, the rest counted (`; and <m> more`) |
+| a missing or malformed input or seed check file, no adapter, an adapter that is not a `TableIntrospection`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
+
+A line is the CSV's line where the value's row starts, the header being line 1.
+`DBT_TARGET_SCHEMA` must name a candidate schema, as for every validation op.
 
 ## Dependents check, view probe and dependents drop
 

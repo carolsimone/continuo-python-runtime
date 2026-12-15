@@ -109,9 +109,24 @@ def test_load_rolls_back_when_the_insert_fails(warehouse, gateway):
 
 
 def test_table_columns_returns_the_gateways_columns(warehouse, gateway):
-    gateway.live_columns = [LiveColumn("id", False), LiveColumn("ts", True)]
-    assert warehouse.table_columns("s", "t") == [LiveColumn("id", False), LiveColumn("ts", True)]
+    gateway.live_columns = [LiveColumn("id", False, "BIGINT"), LiveColumn("ts", True, "TIMESTAMP")]
+    assert warehouse.table_columns("s", "t") == [
+        LiveColumn("id", False, "BIGINT"), LiveColumn("ts", True, "TIMESTAMP"),
+    ]
     assert gateway.calls == [("columns", T)]
+
+
+def test_has_rows_asks_the_gateway_of_a_table_that_exists(warehouse, gateway):
+    gateway.existing.add(("s", "t"))
+    gateway.holding_rows.add(("s", "t"))
+    assert warehouse.has_rows("s", "t") is True
+    assert gateway.calls == [("table_exists", T), ("has_rows", T)]
+
+
+def test_has_rows_of_a_missing_table_raises_lookup_error(warehouse, gateway):
+    with pytest.raises(LookupError):
+        warehouse.has_rows("s", "t")
+    assert gateway.names() == ["table_exists"]
 
 
 def test_table_columns_of_a_missing_table_raises_lookup_error(warehouse, gateway):

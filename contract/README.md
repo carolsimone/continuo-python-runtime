@@ -49,10 +49,15 @@ default: `"cascade"` when dropping a table destroys the objects that read it,
 `"late_binding"` when they survive and fail on their next read. Continuo's rules
 for a seed's full refresh follow it.
 Four capability interfaces are opt-in on top of the port. An adapter that
-also inherits `AppendCapable` (`table_columns`, `append`) or `UpsertCapable`
-(`table_columns`, `_upsert`; the port's own `upsert` checks key uniqueness
+also inherits `AppendCapable` (`table_columns`, `has_rows`, `append`) or `UpsertCapable`
+(`table_columns`, `has_rows`, `_upsert`; the port's own `upsert` checks key uniqueness
 first) can run `append` / `upsert` nodes; an adapter that inherits neither
-still runs every `replace` node. `ensure_table` takes an optional
+still runs every `replace` node. Their base, `TableIntrospection`, reads an existing
+table: `table_columns` gives each column's name, nullability and `data_type`
+(the type as the engine names it in its own catalog, with its length, precision
+and scale, never translated), and `has_rows` whether it holds a row, reading at
+most one; both raise `LookupError` for a missing table. continuo's seed check
+(`check_seed`) reads a changed seed's candidate table through both. `ensure_table` takes an optional
 keyword-only `primary_key`, passed only for upsert nodes. An adapter that
 inherits `DependentsIntrospection` (`dependents`) lists every object a drop of
 a table would destroy or leave reading a missing table, at its depth, and gives

@@ -45,7 +45,15 @@ class LakeGateway(ABC):
 
     @abstractmethod
     def columns(self, table: QualifiedTable) -> "list[LiveColumn]":
-        """Name and nullability of every column of *table*, in table order; [] when absent."""
+        """Name, nullability and type of every column of *table*, in table order; [] when absent.
+
+        The type is DuckDB's ``data_type`` (``DECIMAL(12,6)``, ``VARCHAR``,
+        ``TIMESTAMP WITH TIME ZONE``); DuckDB keeps no ``varchar`` length.
+        """
+
+    @abstractmethod
+    def has_rows(self, table: QualifiedTable) -> bool:
+        """Whether the existing *table* holds a row, reading at most one."""
 
     @abstractmethod
     def drop_table_if_exists(self, table: QualifiedTable) -> None: ...

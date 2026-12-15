@@ -212,9 +212,9 @@ def test_ensure_table_accepts_an_optional_keyword_only_primary_key():
 
 def test_capabilities_declare_exactly_their_own_abstract_methods():
     """No capability ships a method that exists but raises 'unsupported'."""
-    assert TableIntrospection.__abstractmethods__ == frozenset({"table_columns"})
-    assert AppendCapable.__abstractmethods__ == frozenset({"table_columns", "append"})
-    assert UpsertCapable.__abstractmethods__ == frozenset({"table_columns", "_upsert"})
+    assert TableIntrospection.__abstractmethods__ == frozenset({"table_columns", "has_rows"})
+    assert AppendCapable.__abstractmethods__ == frozenset({"table_columns", "has_rows", "append"})
+    assert UpsertCapable.__abstractmethods__ == frozenset({"table_columns", "has_rows", "_upsert"})
 
 
 def test_a_partially_implemented_append_capability_cannot_be_instantiated():
@@ -241,6 +241,9 @@ class _RecordingUpsert(UpsertCapable):
 
     def table_columns(self, schema, table):
         return []
+
+    def has_rows(self, schema, table):
+        return False
 
     def _upsert(self, schema, table, data, primary_key):
         self.writes.append((schema, table, data, tuple(primary_key)))
@@ -306,9 +309,9 @@ def test_capabilities_are_opt_in():
 
 
 def test_live_column_is_a_frozen_value():
-    assert LiveColumn("id", False) == LiveColumn(name="id", nullable=False)
+    assert LiveColumn("id", False, "bigint") == LiveColumn(name="id", nullable=False, data_type="bigint")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        LiveColumn("id", False).name = "x"  # type: ignore[misc]
+        LiveColumn("id", False, "bigint").name = "x"  # type: ignore[misc]
 
 
 # --- Real installed-adapter discovery via throwaway venvs --------------------

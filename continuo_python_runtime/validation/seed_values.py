@@ -9,9 +9,10 @@ Each value is checked against the type of its column in the seed's candidate
 table, as the warehouse names it: the engine's own type decides the value's
 kind and its bounds, so a type name that means another size on another engine
 (``integer`` is BigQuery's ``INT64``) is never read with the wrong one. The type
-the seed declares (its ``column_types`` in the compile's manifest) adds the one
-bound the table's type can lose, a string's length: DuckDB ignores
-``varchar(n)`` and Iceberg has no ``varchar(n)``. A column the table does not
+the seed declares (its ``column_types`` in the compile's manifest) adds the
+bounds the table's type name can lose: a string's length (DuckDB ignores
+``varchar(n)`` and Iceberg has no ``varchar(n)``), and a 4-byte float's range
+(DuckDB names its 4-byte float ``FLOAT``, Snowflake its 8-byte one). A column the table does not
 report is checked against its declared type alone. A column the seed does not
 declare has the type dbt chose from its values.
 
@@ -25,7 +26,8 @@ first row the header, the seed's delimiter, and a cell that is empty, blank or
 ``null`` in any case a NULL, which every type takes. A value of a declared
 column reaches the engine as text, so it must be written in the standard form
 of its type, which every engine reads: an integer as digits, a decimal or a
-float as a number, a date, a timestamp or a time in ISO 8601. A looser form one
+float as a number, a date as YYYY-MM-DD, with a time and a zone after it for
+a timestamp, a time as hh:mm[:ss[.f]]. A looser form one
 engine alone takes (Postgres's month-first date, a string whose extra length is
 trailing blanks) is refused.
 """
@@ -98,8 +100,18 @@ for _names, _bits in (
     for _name in _names:
         _INTEGERS[_name] = (0, 2**_bits - 1)
 
-# ASCII only: no engine reads another script's digits or a no-break space.
-_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_NUMBER_PATTERN = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+# A declared column's text: ASCII only, since no engine reads another script's
+# digits or a no-break space.
+_NUMBER = re.compile(_NUMBER_PATTERN, re.ASCII)
+# An undeclared column's value as dbt reads it, with Python's Decimal: any
+# script's digits.
+_DBT_NUMBER = re.compile(_NUMBER_PATTERN)
+# The date and time forms every engine reads: YYYY-MM-DD, then optionally a
+# time (hh:mm, seconds and a fraction optional) and a zone (Z or +hh[[:]mm]).
+_TIME_PATTERN = r"\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?"
+_DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]" + _TIME_PATTERN + ")?", re.ASCII)
+_TIME_TEXT = re.compile(_TIME_PATTERN, re.ASCII)
 _INTEGER_TEXT = re.compile(r"\s*[+-]?\d+\s*", re.ASCII)
 # The blanks an engine skips around a value: ASCII ones only.
 _ASCII_BLANKS = " \t\n\r\f\v"
@@ -171,20 +183,29 @@ def _max_length(n: int, name: str) -> Rule:
 
 
 def _number(value: str, declared: bool) -> decimal.Decimal | None:
-    """*value* as a number, or None when it is not one; without *declared*, "," separators are dropped first.
+    """*value* as a number, or None when it is not one.
 
-    A number whose exponent no decimal holds is an infinity of its sign.
+    A declared column's value is read as the engine reads its text: ASCII digits
+    with ASCII blanks around them. An undeclared column's value is read as dbt
+    read it: Python's blanks stripped, "," separators dropped, any script's
+    digits. A number whose exponent no decimal holds is zero when it is zero or
+    tiny, else an infinity of its sign.
     """
-    text = value.strip(_ASCII_BLANKS)
-    if not declared:
-        text = text.replace(",", "")
-    if not _NUMBER.fullmatch(text):
-        return None
+    if declared:
+        text = value.strip(_ASCII_BLANKS)
+        if not _NUMBER.fullmatch(text):
+            return None
+    else:
+        text = value.strip().replace(",", "")
+        if not _DBT_NUMBER.fullmatch(text):
+            return None
     try:
         return decimal.Decimal(text)
     except decimal.InvalidOperation:
-        # An exponent too large for any decimal: no type holds it.
-        return decimal.Decimal("-Infinity" if text.startswith("-") else "Infinity")
+        mantissa, _, exponent = text.lower().partition("e")
+        if all(c in "+-.0" for c in mantissa) or exponent.startswith("-"):
+            return decimal.Decimal(0)
+        return decimal.Decimal("-Infinity" if mantissa.startswith("-") else "Infinity")
 
 
 def _integer(low: int, high: int, name: str, declared: bool) -> Rule:
@@ -253,18 +274,14 @@ def _is_boolean(value: str) -> bool:
 
 
 def _is_date(value: str) -> bool:
-    """Whether *value* is an ISO 8601 date, a time after it allowed."""
-    for reads in (datetime.date.fromisoformat, datetime.datetime.fromisoformat):
-        try:
-            reads(value)
-            return True
-        except ValueError:
-            continue
-    return False
+    """Whether *value* is a date as YYYY-MM-DD, a time after it allowed."""
+    return _is_timestamp(value)
 
 
 def _is_timestamp(value: str) -> bool:
-    """Whether *value* is an ISO 8601 date and time, or date."""
+    """Whether *value* is a date as YYYY-MM-DD, optionally with a time and a zone, that exists."""
+    if not _DATE_TIME.fullmatch(value):
+        return False
     try:
         datetime.datetime.fromisoformat(value)
         return True
@@ -273,6 +290,8 @@ def _is_timestamp(value: str) -> bool:
 
 
 def _is_time(value: str) -> bool:
+    if not _TIME_TEXT.fullmatch(value):
+        return False
     try:
         datetime.time.fromisoformat(value)
         return True
@@ -297,9 +316,10 @@ def refusals(
     *table_types* maps a column of the candidate table to the type the warehouse
     names, matched to a CSV column by its exact name, else by its name in lower
     case. The table's type decides a value's kind and bounds, and a bound of
-    the declared type that the table's type name lost applies too (a string's
-    length; single precision, where an engine names its 4-byte float FLOAT); a
-    column the table does not report is checked against its declared type. A line is the CSV's line
+    the declared type that the table's type name can lose applies too (a
+    string's length; a declared 4-byte float's range, whatever float the table
+    reports); a column the table does not report is checked against its
+    declared type. A line is the CSV's line
     where the value's row starts, the header being line 1.
     """
     reader = csv.reader(io.StringIO(csv_text.removeprefix("\ufeff"), newline=""), delimiter=delimiter)

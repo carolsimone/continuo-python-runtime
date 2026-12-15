@@ -17,7 +17,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   number with too many digits for its decimal or out of its integer's range,
   and, in a declared column, a value not written in its type's standard form
   (an integer as digits, a decimal or float as a number, a date, a timestamp or
-  a time in ISO 8601, a boolean). A seed check file is optional: without one
+  a time in the YYYY-MM-DD and hh:mm[:ss[.f]] forms every engine reads, a
+  boolean). A seed check file is optional: without one
   the op only confirms the table is empty. It writes nothing. Its block carries
   `op` and `refused`; a table that holds rows is exit 1 with `reason`
   `seed_table_not_empty`, a missing one `seed_table_missing`, a value that does

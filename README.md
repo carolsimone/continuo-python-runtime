@@ -687,8 +687,9 @@ The op creates, changes and writes nothing:
    against them: the engine's own type of a column decides the value's kind and
    bounds, so a name that means another size on another engine (`integer` is
    BigQuery's `INT64`) is never read with the wrong one, and the declared type
-   adds the one bound the engine's type can lose, a string's length (DuckDB
-   ignores `varchar(n)`, Iceberg has none). A column the table does not report
+   adds the bounds the engine's type name can lose: a string's length (DuckDB
+   ignores `varchar(n)`, Iceberg has none) and a declared `real`'s 4-byte range
+   (DuckDB names its 4-byte float `FLOAT`, Snowflake its 8-byte one). A column the table does not report
    is checked against its declared type.
 
 The CSV is read as dbt reads a seed: UTF-8 with a leading byte order mark
@@ -705,11 +706,11 @@ own names and adds no rule.
 | a string with a length (`varchar(n)`, `char(n)`, `string(n)`) | it is longer than `n` characters |
 | an integer (`smallint`, `integer`, `bigint`, `tinyint`, `hugeint` and the unsigned ones) | it is not written as ASCII digits (with a sign and blanks around it), or it is out of the type's range |
 | `decimal(p,s)` and its spellings | it is not a number, or rounded to `s` places it has more than `p - s` digits before the point |
-| a floating point type (`real`, `double precision`, `float64`, ...) | it is not a number or out of the type's range; a declared `real` keeps its 4-byte range where the engine names its column `FLOAT` (DuckDB) |
+| a floating point type (`real`, `double precision`, `float64`, ...) | it is not a number or out of the type's range; a declared `real` keeps its 4-byte range whatever float the engine reports |
 | `boolean` | it is none of `t`, `true`, `y`, `yes`, `on`, `1`, `f`, `false`, `n`, `no`, `off`, `0`, in any case |
-| `date` | it is not an ISO 8601 date (a time after it is allowed) |
-| a timestamp (`timestamp`, `timestamp with time zone`, `datetime`, `timestamp_ntz`, ...) | it is not an ISO 8601 date and time, or date |
-| `time` | it is not an ISO 8601 time |
+| `date` | it is not written `YYYY-MM-DD` (a time after it is allowed), or names no real day |
+| a timestamp (`timestamp`, `timestamp with time zone`, `datetime`, `timestamp_ntz`, ...) | it is not written `YYYY-MM-DD`, optionally followed by a space or `T`, a time `hh:mm`, `hh:mm:ss` or `hh:mm:ss.f`, and a zone `Z` or `+hh`, `+hhmm`, `+hh:mm` |
+| `time` | it is not written `hh:mm`, `hh:mm:ss` or `hh:mm:ss.f`, with an optional zone |
 
 A value of a declared column reaches the engine as text, so the rules take the
 standard form of its type, which every engine reads; a looser form one engine

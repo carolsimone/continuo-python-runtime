@@ -234,3 +234,31 @@ def test_a_declared_single_precision_float_keeps_its_bound_where_the_engine_name
         "column v, line 3: '1e39' is out of the range of real"
     ]
 
+
+def test_an_undeclared_column_keeps_dbts_reading_of_its_values_for_its_bound():
+    # dbt read these values itself and typed the column integer; only the range refuses one.
+    value = "\u00a030000000000"
+    assert _one_column([value], table_type="integer") == [
+        f"column v, line 2: {value!r} is out of the range of integer (-2147483648 to 2147483647)"
+    ]
+
+
+@pytest.mark.parametrize("value", ["1e-9999999999999999999", "0e9999999999999999999", "-0e9999999999999999999"])
+def test_a_tiny_or_zero_number_with_a_huge_exponent_fits(value):
+    assert _one_column([value], declared="decimal(10,2)", table_type="decimal(10,2)") == []
+    assert _one_column([value], declared="double precision", table_type="double precision") == []
+
+
+@pytest.mark.parametrize("value", ["20240131", "2024-W05-3", "2024-031"])
+def test_a_date_is_written_year_month_day_with_dashes(value):
+    assert len(_one_column([value], declared="date", table_type="date")) == 1
+    assert len(_one_column([value], declared="timestamp", table_type="timestamp")) == 1
+
+
+def test_a_timestamp_takes_the_common_iso_forms_every_engine_reads():
+    ok = ["2024-01-31 10:00", "2024-01-31T10:00:00", "2024-01-31 10:00:00.5", "2024-01-31 10:00:00+02",
+          "2024-01-31 10:00:00+0200", "2024-01-31 10:00:00Z", "2024-01-31"]
+    assert _one_column([*ok, "2024-01-31T10"], declared="timestamp", table_type="timestamp") == [
+        "column v, line 9: '2024-01-31T10' is not a timestamp, as timestamp needs"
+    ]
+

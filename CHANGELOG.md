@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-15
+
+**TL;DR**
+
+- A new validation op, `check_seed`, checks a changed seed in continuo's
+  release check: its candidate table holds no row, and each CSV value fits its
+  column's type, on every engine.
+- The engine contract changes for an adapter of your own: `LiveColumn` has a
+  required `data_type`, and `TableIntrospection` has `has_rows`.
+
+Versions: runtime 0.20.0 (pins continuo-contracts 0.5.0), engine contract 0.14.0, postgres adapter 0.6.0, trino adapter 0.8.0, duckdb adapter 0.6.0.
+
 ### Added
 
 - A validation op, `check_seed` (`VALIDATION_OP=check_seed`): a changed seed's

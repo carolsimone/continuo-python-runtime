@@ -5,6 +5,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-21
+
+**TL;DR**
+
+- The duckdb adapter and its engine image run on DuckDB 2.0.1 (was 1.5.6).
+  Existing DuckLake catalogs open unchanged, and each DuckDB version opens a
+  catalog the other has written.
+- The engine images build on `python:3.14.11-slim`; development needs uv
+  0.14.0 or later.
+- Security: `pyyaml` 6.0.5 (CVE-2026-142207, and exponential merge-key
+  expansion fixed in 6.0.4), and `certifi` 2026.11.20 in `uv.lock`
+  (CVE-2026-144304).
+- Projects need no change.
+
+Versions: runtime 0.21.0 (pins continuo-contracts 0.5.0), engine contract 0.14.1, postgres adapter 0.6.1, trino adapter 0.8.1, duckdb adapter 0.7.0.
+
 ### Changed
 
 - Dependency pins move together across the workspace: `boto3` 1.45.3 (was

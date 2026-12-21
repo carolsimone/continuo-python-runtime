@@ -721,8 +721,8 @@ executor runs it as a Kubernetes Job:
   must exist: the harness never creates it, and a folder it cannot write is a
   logged warning, not a failed node. The `OTEL_*` variables of the node's own
   code do not change these spans, with one exception: OpenTelemetry cannot be
-  imported when `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` is not a non-negative integer,
-  and the run then logs a warning and writes no telemetry.
+  imported when `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` holds a value other than a
+  non-negative integer, and the run then logs a warning and writes no telemetry.
 - **Packages**: `continuo-runtime packages` prints every distribution
   installed in the image as one JSON object, `{normalised name: version}`,
   sorted by name, and nothing else on stdout. `pack --image` runs it to fill

@@ -627,6 +627,7 @@ class _TimedCursor:
         return getattr(self._cursor, name)
 
     def execute(self, query: Any, *params: Any) -> None:
+        # *params* is psycopg2's one optional argument, forwarded only when given.
         kind = "SELECT" if self._declared_read else _own_kind(query)
         table = None if kind in _TRANSACTION_KINDS else self.table
         with timed_query(kind, system="postgresql", table=table) as answer:

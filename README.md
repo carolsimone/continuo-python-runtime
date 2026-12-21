@@ -558,8 +558,8 @@ run that is killed leaves every query it finished:
   reach the script's exporter.
 - Telemetry never fails a node. When a run cannot write it, the run logs a
   warning and goes on without it. That happens when the folder is missing or
-  read-only, when `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` is not a non-negative
-  integer (OpenTelemetry then refuses to be imported), and when the image
+  read-only, when `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` holds a value other than a
+  non-negative integer (OpenTelemetry then cannot be imported), and when the image
   replaced the `opentelemetry-sdk` version the runtime pins with one the runtime
   cannot work with.
 

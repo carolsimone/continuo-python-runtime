@@ -153,7 +153,7 @@ def _translate(exc: duckdb.Error, secrets: Sequence[str], *, conflicts: bool = F
     """*exc* with every spelling of *secrets* masked, keeping its type.
 
     With *conflicts* a ``TransactionException`` becomes a ``LakeConflictError``,
-    which means "retry" to the caller that writes. Otherwise the type is kept, or
+    on which ``ensure_schema`` and ``ensure_table`` try again. Otherwise the type is kept, or
     falls back to ``duckdb.Error`` when the constructor does not take a single
     message.
     """

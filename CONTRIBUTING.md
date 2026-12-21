@@ -99,6 +99,10 @@ scripts/security-scan.sh
   reserved exclusively for them.
 - **Exact-pinned dependencies.** `continuo-engine-contract` and other in-repo packages
   are pinned exactly, not with a range — see the comment in `pyproject.toml` for why.
+- **Lower-case dependency names.** Write every dependency by its lower-case name
+  (`pyyaml`, not `PyYAML`). Dependabot finds a pin by the package's lower-case name
+  and matches it case-sensitively, so it cannot update a pin written otherwise.
+  `tests/test_dependency_pin_names.py` checks every package's `pyproject.toml`.
 
 ## Releasing
 

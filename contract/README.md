@@ -48,12 +48,13 @@ with timed_query(query_kind(statement), system="postgresql", table="analytics.or
 - `system` is the engine's name in OpenTelemetry's database conventions
   (`db.system.name`).
 - `table` is `schema.table`, left out when the query has none or the adapter
-  does not know it.
+  does not know it. It is only ever a table's name, never a piece of a query.
 - `rows` is how many rows the query returned or wrote, left unset when the
   engine does not say.
-- A report never holds SQL text: a kind outside `QUERY_KINDS` is reported as
-  `OTHER`, and an exception as `failed`, without its message. For a read a node
-  declares, pass `"SELECT"`; `query_kind` is for the adapter's own statements.
+- A kind outside `QUERY_KINDS` is reported as `OTHER`, and an exception as
+  `failed`, without its message, so neither can hold SQL text. For a read query
+  a node declares, pass `"SELECT"`; `query_kind` is for the adapter's own
+  statements.
 
 Timing is optional. An adapter that reports nothing runs every node, and its
 nodes have no query times. One that does runs `QueryTimingConformance`. Without

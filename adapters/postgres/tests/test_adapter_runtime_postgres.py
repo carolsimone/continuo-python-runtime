@@ -47,6 +47,8 @@ class _FakeCursor:
     happens to take.
     """
 
+    rowcount = -1  # as after a statement that returns and writes no rows
+
     def __init__(self) -> None:
         self.statements: list[Any] = []
 
@@ -73,7 +75,6 @@ class _FakeConnection:
     def __init__(self) -> None:
         self.cursors: list[_FakeCursor] = []
         self.autocommit = False
-        self.cursor_factory = None  # as on a new psycopg2 connection
         self.committed = 0
         self.rolled_back = 0
 

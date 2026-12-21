@@ -328,7 +328,7 @@ class DuckLakeSession(LakeGateway):
         ]
 
     def has_rows(self, table: QualifiedTable) -> bool:
-        return bool(self._run(self._renderer.has_rows(table), table=table, conflicts=False))
+        return bool(self._run(self._renderer.has_rows(table), table=table))
 
     def drop_table_if_exists(self, table: QualifiedTable) -> None:
         self._run(self._renderer.drop_table_if_exists(table), table=table)

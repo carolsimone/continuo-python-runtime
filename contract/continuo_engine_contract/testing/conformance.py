@@ -338,10 +338,11 @@ class CheckBindsConformance(ConformanceBase):
 class QueryTimingConformance(ConformanceBase):
     """For an adapter that reports its queries (:func:`continuo_engine_contract.queries.timed_query`).
 
-    Every query the adapter sends is reported once, when its last row is back or
-    it failed: a declared read as one ``SELECT`` with its row count and no
-    table, a write with its table (``schema.table``) and the rows it wrote. No
-    report holds SQL text.
+    An adapter reports every query it sends, once, when its last row is back or
+    it failed. These cases check it on a declared read, which is one ``SELECT``
+    with its row count and no table, and on ``load``, which reports its table
+    (``schema.table``) and the rows it wrote; and that no report of either
+    holds SQL text.
     """
 
     def heard(self, operation: Any) -> list[TimedQuery]:

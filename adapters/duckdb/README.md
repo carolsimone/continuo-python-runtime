@@ -160,9 +160,9 @@ is replaced by the single `DELETE` + `INSERT` transaction.
 
 ## Query times
 
-The session reports each statement with the engine contract's `timed_query`. A
-DuckDB read runs while its rows are fetched, so the time ends after the fetch.
-DuckDB gives a row count for a write; the rows of a read are counted.
+The session reports each statement with the engine contract's `timed_query`.
+DuckDB runs a `SELECT` while its rows are fetched, so the time ends after the
+fetch. DuckDB gives a row count for a write; the rows of a `SELECT` are counted.
 Connecting is several statements (the extensions, the S3 secret, the `ATTACH`
 of the lake), and each one is reported.
 

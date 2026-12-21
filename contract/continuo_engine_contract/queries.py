@@ -7,9 +7,10 @@ the rows. Whoever runs the adapter hears each one, once it ended, through
 no listener nothing is measured, and an adapter that reports nothing still runs
 every node; its nodes only have no query times.
 
-A report never holds SQL text. The kind is one of :data:`QUERY_KINDS` or
+A report must never hold SQL text. The kind is one of :data:`QUERY_KINDS` or
 ``OTHER``, whatever the adapter passes, and an error is reported as ``failed``
-without its message.
+without its message. The table is the adapter's to get right: only a table's
+name, never a piece of a query.
 
 The listener is one per process, not one per thread, because a node's script
 may read from threads of its own.
@@ -125,7 +126,7 @@ def _report(query: TimedQuery) -> None:
 
 @contextlib.contextmanager
 def listening_to_queries(listener: QueryListener) -> Iterator[None]:
-    """Call *listener* with each query that ends while the body runs, on the thread that sent it."""
+    """Call *listener* with each query sent and ended while the body runs, on the thread that sent it."""
     global _listener
     previous = _listener
     _listener = listener

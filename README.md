@@ -549,18 +549,18 @@ run that is killed leaves every query it finished:
 
 - **No SQL text** is in any span, and no error message either: a failed query
   has the status `ERROR` and nothing more.
-- A script's read has no table name, because one read query may join many
-  tables. On Trino, a statement on the private stage of a write carries the name
-  of the table it writes.
+- A read query has no table name in its span, because it may join many tables.
+  On Trino, a statement on the private stage of a write carries the name of the
+  table being written.
 - The file is the runtime's own. A script that uses OpenTelemetry keeps the
   global tracer and the `OTEL_*` settings for itself: none of them (not
   `OTEL_SDK_DISABLED`, not a sampler) changes these spans, and these spans never
   reach the script's exporter.
-- Telemetry never fails a node. A folder that is missing or cannot be written is
-  logged as a warning, and the node runs without telemetry.
-- The runtime pins `opentelemetry-sdk` exactly. An image that installs another
-  version for its scripts replaces the pinned one; if the runtime cannot work
-  with it, the run logs the same warning and writes no telemetry.
+- Telemetry never fails a node. When a run cannot write it, the run logs a
+  warning and goes on without it: the folder is missing or read-only, an `OTEL_*`
+  limit is not a number, which OpenTelemetry refuses when it is imported, or the
+  image replaced the `opentelemetry-sdk` version the runtime pins with one the
+  runtime cannot work with.
 
 ## Engine selection
 

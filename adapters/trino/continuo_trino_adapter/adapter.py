@@ -614,9 +614,9 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         # Strip any trailing terminator so the SELECT nests cleanly inside AS ( ... ).
         inner = compiled_sql.strip().rstrip(";").strip()
         ref = self._table_ref(schema, table)
-        name = f"{schema}.{table}"
-        self._execute(f"DROP TABLE IF EXISTS {ref}", table=name)
-        self._execute(f"CREATE TABLE {ref} AS ({inner}) WITH NO DATA", table=name)
+        table_name = f"{schema}.{table}"
+        self._execute(f"DROP TABLE IF EXISTS {ref}", table=table_name)
+        self._execute(f"CREATE TABLE {ref} AS ({inner}) WITH NO DATA", table=table_name)
 
     def build_empty_from_prod(self, candidate_schema: str, prod_schema: str, table: str) -> None:
         """Create ``candidate_schema.table`` empty, shaped like ``prod_schema.table``."""
@@ -625,12 +625,12 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
             candidate_schema, table, prod_schema, table,
         )
         ref = self._table_ref(candidate_schema, table)
-        name = f"{candidate_schema}.{table}"
-        self._execute(f"DROP TABLE IF EXISTS {ref}", table=name)
+        table_name = f"{candidate_schema}.{table}"
+        self._execute(f"DROP TABLE IF EXISTS {ref}", table=table_name)
         self._execute(
             f"CREATE TABLE {ref} AS "
             f"SELECT * FROM {self._table_ref(prod_schema, table)} WITH NO DATA",
-            table=name,
+            table=table_name,
         )
 
     def build_empty_from_columns(
@@ -659,9 +659,9 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         col_defs = _column_ddl(columns)
         properties = _table_properties(config)
         ref = self._table_ref(schema, table)
-        name = f"{schema}.{table}"
-        self._execute(f"DROP TABLE IF EXISTS {ref}", table=name)
-        self._execute(f"CREATE TABLE {ref} ({col_defs}){properties}", table=name)
+        table_name = f"{schema}.{table}"
+        self._execute(f"DROP TABLE IF EXISTS {ref}", table=table_name)
+        self._execute(f"CREATE TABLE {ref} ({col_defs}){properties}", table=table_name)
 
     def check_binds(self, sql: str) -> None:
         """Verify *sql* binds against current schema state; EXPLAIN scans no data.
@@ -827,23 +827,23 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         )
         return stage_ref
 
-    def _drop_stage(self, stage_ref: str, name: str) -> None:
-        """Drop the stage of the table *name* best-effort: a failure is logged, never raised.
+    def _drop_stage(self, stage_ref: str, table_name: str) -> None:
+        """Drop the stage of the table *table_name* best-effort: a failure is logged, never raised.
 
         Callers drop the stage after their write; a write that already
         committed must not report failure because its cleanup did not.
         """
         try:
-            self._execute(f"DROP TABLE {stage_ref}", table=name)
+            self._execute(f"DROP TABLE {stage_ref}", table=table_name)
         except Exception:
             logger.warning(
                 "best-effort cleanup of staging table %s failed", stage_ref, exc_info=True
             )
 
     def _insert_batches(
-        self, stage_ref: str, name: str, columns: list[str], data: "pa.Table"
+        self, stage_ref: str, table_name: str, columns: list[str], data: "pa.Table"
     ) -> None:
-        """Insert *data*'s rows into the stage of the table *name*, ``_INSERT_BATCH_SIZE`` at a time."""
+        """Insert *data*'s rows into the stage of the table *table_name*, ``_INSERT_BATCH_SIZE`` at a time."""
         rows = data.to_pylist()
         col_list = ", ".join(_quote(c) for c in columns)
         for start in range(0, len(rows), _INSERT_BATCH_SIZE):
@@ -853,7 +853,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
             )
             params = [row[c] for row in batch for c in columns]
             self._execute(
-                f"INSERT INTO {stage_ref} ({col_list}) VALUES {placeholders}", params, table=name
+                f"INSERT INTO {stage_ref} ({col_list}) VALUES {placeholders}", params, table=table_name
             )
 
     def load(self, schema: str, table: str, data: "pa.Table") -> None:
@@ -868,7 +868,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         """
         columns = data.schema.names
         target_ref = self._table_ref(schema, table)
-        name = f"{schema}.{table}"
+        table_name = f"{schema}.{table}"
         token = uuid.uuid4().hex
         old_ref = self._table_ref(schema, f"__continuo_old_{token}")
         stage_ref: str | None = None
@@ -876,19 +876,19 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
             stage_ref = self._create_stage(schema, table, token)
             if data.num_rows:
                 logger.info("loading %d row(s) into staging table %s", data.num_rows, stage_ref)
-                self._insert_batches(stage_ref, name, columns, data)
+                self._insert_batches(stage_ref, table_name, columns, data)
 
             logger.info("swapping %s into place for %s", stage_ref, target_ref)
-            self._execute(f"ALTER TABLE {target_ref} RENAME TO {old_ref}", table=name)
+            self._execute(f"ALTER TABLE {target_ref} RENAME TO {old_ref}", table=table_name)
             try:
-                self._execute(f"ALTER TABLE {stage_ref} RENAME TO {target_ref}", table=name)
+                self._execute(f"ALTER TABLE {stage_ref} RENAME TO {target_ref}", table=table_name)
             except Exception:
                 logger.exception(
                     "swap-in of %s failed after renaming %s away; attempting recovery",
                     stage_ref, target_ref,
                 )
                 try:
-                    self._execute(f"ALTER TABLE {old_ref} RENAME TO {target_ref}", table=name)
+                    self._execute(f"ALTER TABLE {old_ref} RENAME TO {target_ref}", table=table_name)
                 except Exception:
                     logger.exception(
                         "recovery rename of %s back to %s failed; manual recovery required",
@@ -897,10 +897,10 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
                 raise
             else:
                 stage_ref = None  # it is the target now
-                self._execute(f"DROP TABLE {old_ref}", table=name)
+                self._execute(f"DROP TABLE {old_ref}", table=table_name)
         finally:
             if stage_ref is not None:
-                self._drop_stage(stage_ref, name)
+                self._drop_stage(stage_ref, table_name)
 
     def _write_via_stage(
         self, schema: str, table: str, data: "pa.Table", final_statement: Callable[[str], str]
@@ -914,14 +914,14 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         commit. The stage is dropped afterwards, best-effort, so a committed
         write never reports failure because of its cleanup.
         """
-        name = f"{schema}.{table}"
+        table_name = f"{schema}.{table}"
         stage_ref = self._create_stage(schema, table, uuid.uuid4().hex)
         try:
             logger.info("loading %d row(s) into staging table %s", data.num_rows, stage_ref)
-            self._insert_batches(stage_ref, name, data.schema.names, data)
-            self._execute(final_statement(stage_ref), table=name)
+            self._insert_batches(stage_ref, table_name, data.schema.names, data)
+            self._execute(final_statement(stage_ref), table=table_name)
         finally:
-            self._drop_stage(stage_ref, name)
+            self._drop_stage(stage_ref, table_name)
 
     def append(self, schema: str, table: str, data: "pa.Table") -> None:
         """Insert every row of *data* into ``schema.table`` as one Iceberg commit.

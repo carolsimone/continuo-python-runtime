@@ -85,17 +85,18 @@ folded into it, so two index entries on the same columns that differ only in
 a duplicate. Give one of them an explicit `name:` when that is genuinely
 intended.
 
-## Query times
-
-Every statement the adapter sends goes through one cursor class, which reports
-it with the engine contract's `timed_query`: its kind, its table and the row
-count Postgres gives. A large insert goes out in pages and each page is one
-query. A connection that was given its own `cursor_factory` keeps it, and
-reports nothing.
-
 Verification tier: unit tests are mock-free pure-logic tests (type-grammar
 validation, Arrow table construction from rows); DDL/transactional behavior
 (schema/table creation, load truncate+insert+rollback, validation DDL) is
 verified against a live postgres:16 engine in
 `tests/test_integration_runtime_postgres.py` and
 `tests/test_integration_postgres_validation.py`.
+
+## Query times
+
+The adapter reports each statement with the engine contract's `timed_query`,
+from sent to last row back, with the row count psycopg2 gives. A large insert
+goes out in pages of 1,000 rows, and each page is one query. The timing wraps
+the cursor the connection hands out, so a connection with a cursor class of its
+own, such as the one OpenTelemetry's psycopg2 instrumentation installs, keeps it
+and is timed all the same.

@@ -26,9 +26,9 @@ several statements atomically (``build_empty_from_columns``, ``check_binds``,
 failure leaves no partial change and no aborted transaction behind for the
 next call on the same connection.
 
-Every query is reported through the contract's ``timed_query``, by the
-connection's cursor class (``_TimedCursor``), so a new statement is timed
-without asking for it.
+Every query is reported through the contract's ``timed_query``, by the cursor
+every method takes from ``_cursor``, so a new statement is timed without asking
+for it.
 """
 import contextlib
 import hashlib
@@ -400,9 +400,9 @@ def _insert_rows(
         pg_sql.Identifier(table),
         pg_sql.SQL(", ").join(pg_sql.Identifier(c) for c in columns),
     )
-    statement = prefix.as_string(cur).replace("%", "%%") + " VALUES %s"
+    statement = prefix.as_string(cur.connection).replace("%", "%%") + " VALUES %s"
     if suffix is not None:
-        statement += " " + suffix.as_string(cur).replace("%", "%%")
+        statement += " " + suffix.as_string(cur.connection).replace("%", "%%")
     execute_values(cur, statement, values, page_size=_INSERT_PAGE_SIZE)
 
 
@@ -585,34 +585,55 @@ def _dependent_kind(catalog: str, subkind: str) -> str:
 _TRANSACTION_KINDS = frozenset({"BEGIN", "COMMIT", "ROLLBACK"})
 
 
-class _TimedCursor(psycopg2.extensions.cursor):
-    """A cursor that reports each query it sends (``continuo_engine_contract.queries``).
+def _own_kind(query: Any) -> str:
+    """The kind of one of the adapter's own statements.
+
+    A composed statement starts with literal SQL, and a page of
+    ``execute_values`` is bytes that hold every row, so neither is rendered or
+    decoded whole.
+    """
+    while isinstance(query, pg_sql.Composed):
+        query = query.seq[0]
+    if isinstance(query, pg_sql.SQL):
+        query = query.string
+    if isinstance(query, bytes):
+        query = query[:32].decode("ascii", "replace")
+    return str(query_kind(query))
+
+
+class _TimedCursor:
+    """A cursor of the connection, with each query it sends reported (``continuo_engine_contract.queries``).
+
+    It wraps the cursor instead of giving the connection a cursor class,
+    because the connection may have one already: OpenTelemetry's psycopg2
+    instrumentation installs its own when a team turns it on.
 
     ``execute`` returns once the client holds every row of the answer, so it
     spans the query from sent to last row back. ``execute_values`` sends each
     of its pages through here too: a page is one query. ``rowcount`` is the
-    count in postgres's command tag, -1 for a statement that has none.
+    number of rows the query returned or wrote, -1 for a statement that does
+    neither.
     """
 
-    # The ``schema.table`` this cursor's statements are about.
-    table: str | None = None
-    # Whether it runs a declared read, whose text can begin with a comment, a
-    # WITH or a parenthesis, and is always one SELECT.
-    declared_read: bool = False
+    def __init__(self, cursor: Any, table: str | None, declared_read: bool) -> None:
+        self._cursor = cursor
+        # The ``schema.table`` the statements are about.
+        self.table = table
+        # Whether they are a declared read, whose text can begin with a
+        # comment, a WITH or a parenthesis, and is always one SELECT.
+        self._declared_read = declared_read
 
-    def execute(self, query: Any, vars: Any = None) -> None:  # noqa: A002 - psycopg2's own name
-        if isinstance(query, pg_sql.Composable):
-            query = query.as_string(self)
-        if self.declared_read:
-            kind = "SELECT"
-        else:
-            # execute_values passes bytes, a whole page of rows: the start is enough.
-            kind = query_kind(query[:32].decode("ascii", "replace") if isinstance(query, bytes) else query)
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def execute(self, query: Any, params: Any = None) -> None:
+        kind = "SELECT" if self._declared_read else _own_kind(query)
         table = None if kind in _TRANSACTION_KINDS else self.table
         with timed_query(kind, system="postgresql", table=table) as answer:
-            super().execute(query, vars)
-            if self.rowcount >= 0:
-                answer.rows = self.rowcount
+            self._cursor.execute(query, params)
+            rows = self._cursor.rowcount
+            if rows >= 0:
+                answer.rows = rows
 
 
 class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection):
@@ -623,16 +644,12 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
     def __init__(self, conn: "psycopg2.extensions.connection") -> None:
         self._conn = conn
         self._conn.autocommit = True
-        if self._conn.cursor_factory is None:  # a connection's own cursor class is the caller's choice
-            self._conn.cursor_factory = _TimedCursor
 
     @contextlib.contextmanager
     def _cursor(self, table: str | None = None, *, declared_read: bool = False) -> Iterator[Any]:
         """A cursor whose queries are reported as being about *table* (``schema.table``)."""
         with self._conn.cursor() as cur:
-            cur.table = table
-            cur.declared_read = declared_read
-            yield cur
+            yield _TimedCursor(cur, table, declared_read)
 
     @classmethod
     def required_env(cls) -> list[str]:

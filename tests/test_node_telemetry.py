@@ -133,7 +133,6 @@ def test_without_the_variable_no_file_is_written(harness_repo, tmp_path, monkeyp
     {"OTEL_TRACES_SAMPLER": "traceidratio", "OTEL_TRACES_SAMPLER_ARG": "0"},
     {"OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT": "0"},
     {"OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT": "2"},
-    {"OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT": "not a number"},
     {"OTEL_TRACES_EXPORTER": "none"},
 ], ids=lambda s: " ".join(f"{k}={v}" for k, v in s.items()))
 def test_a_teams_opentelemetry_settings_leave_the_spans_unchanged(
@@ -159,7 +158,10 @@ def test_the_resource_names_the_runtime_and_not_the_teams_service(harness_repo, 
 
 
 def _run_in_a_process(env, after=""):
-    """Run the node in a process of its own: OpenTelemetry's globals can be set once per process."""
+    """Run the node in a process of its own, and return what it logged.
+
+    OpenTelemetry's globals can be set once per process.
+    """
     program = textwrap.dedent(f"""
         import os, sys
         import pyarrow as pa
@@ -174,6 +176,25 @@ def _run_in_a_process(env, after=""):
         cwd=ROOT, capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
+    return proc.stderr
+
+
+def test_the_spans_are_unchanged_when_the_settings_exist_before_the_process_starts(harness_repo, folder):
+    """As in a Job: OpenTelemetry reads some of its settings while it is imported."""
+    _run_in_a_process({
+        "OTEL_SDK_DISABLED": "true", "OTEL_TRACES_SAMPLER": "always_off", "OTEL_TRACES_EXPORTER": "none",
+        "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT": "0", "OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT": "2",
+        "OTEL_PROPAGATORS": "none", "OTEL_SERVICE_NAME": "the-teams-service",
+        **_env(harness_repo, folder),
+    })
+    assert _summary(folder) == EXPECTED
+
+
+def test_a_setting_opentelemetry_refuses_is_logged_and_the_node_still_runs(harness_repo, folder):
+    logged = _run_in_a_process(
+        {"OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT": "not a number", **_env(harness_repo, folder)}
+    )
+    assert "no node telemetry" in logged and "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT" in logged
 
 
 def test_a_nodes_own_global_tracer_exports_its_spans_and_neither_side_sees_the_others(

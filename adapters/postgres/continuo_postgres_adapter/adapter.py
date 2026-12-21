@@ -26,9 +26,9 @@ several statements atomically (``build_empty_from_columns``, ``check_binds``,
 failure leaves no partial change and no aborted transaction behind for the
 next call on the same connection.
 
-Every query is reported through the contract's ``timed_query``, by the cursor
-every method takes from ``_cursor``, so a new statement is timed without asking
-for it.
+Every query is reported through the contract's ``timed_query``, by the
+``execute`` of the cursor every method takes from ``_cursor``, so a new
+statement sent that way is timed without asking for it.
 """
 import contextlib
 import hashlib
@@ -626,11 +626,11 @@ class _TimedCursor:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._cursor, name)
 
-    def execute(self, query: Any, params: Any = None) -> None:
+    def execute(self, query: Any, *params: Any) -> None:
         kind = "SELECT" if self._declared_read else _own_kind(query)
         table = None if kind in _TRANSACTION_KINDS else self.table
         with timed_query(kind, system="postgresql", table=table) as answer:
-            self._cursor.execute(query, params)
+            self._cursor.execute(query, *params)
             rows = self._cursor.rowcount
             if rows >= 0:
                 answer.rows = rows

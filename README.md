@@ -553,14 +553,15 @@ run that is killed leaves every query it finished:
   On Trino, a statement on the private stage of a write carries the name of the
   table being written.
 - The file is the runtime's own. A script that uses OpenTelemetry keeps the
-  global tracer and the `OTEL_*` settings for itself: none of them (not
+  global tracer and the `OTEL_*` settings for itself: no valid setting (not
   `OTEL_SDK_DISABLED`, not a sampler) changes these spans, and these spans never
   reach the script's exporter.
 - Telemetry never fails a node. When a run cannot write it, the run logs a
-  warning and goes on without it: the folder is missing or read-only, an `OTEL_*`
-  limit is not a number, which OpenTelemetry refuses when it is imported, or the
-  image replaced the `opentelemetry-sdk` version the runtime pins with one the
-  runtime cannot work with.
+  warning and goes on without it. That happens when the folder is missing or
+  read-only, when `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` is not a non-negative
+  integer (OpenTelemetry then refuses to be imported), and when the image
+  replaced the `opentelemetry-sdk` version the runtime pins with one the runtime
+  cannot work with.
 
 ## Engine selection
 

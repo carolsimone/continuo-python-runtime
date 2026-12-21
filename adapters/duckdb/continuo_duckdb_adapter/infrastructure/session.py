@@ -152,8 +152,8 @@ def _load_extension(con: "duckdb.DuckDBPyConnection", name: str) -> None:
 def _translate(exc: duckdb.Error, secrets: Sequence[str], *, conflicts: bool = False) -> Exception:
     """*exc* with every spelling of *secrets* masked, keeping its type.
 
-    With *conflicts* a ``TransactionException`` becomes a ``LakeConflictError``
-    (only the DDL/DML paths mean "retry" by it). Otherwise the type is kept, or
+    With *conflicts* a ``TransactionException`` becomes a ``LakeConflictError``,
+    which means "retry" to the caller that writes. Otherwise the type is kept, or
     falls back to ``duckdb.Error`` when the constructor does not take a single
     message.
     """

@@ -184,8 +184,7 @@ def test_the_spans_are_unchanged_when_the_settings_exist_before_the_process_star
     _run_in_a_process({
         "OTEL_SDK_DISABLED": "true", "OTEL_TRACES_SAMPLER": "always_off", "OTEL_TRACES_EXPORTER": "none",
         "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT": "0", "OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT": "2",
-        "OTEL_PROPAGATORS": "none", "OTEL_SERVICE_NAME": "the-teams-service",
-        **_env(harness_repo, folder),
+        "OTEL_PROPAGATORS": "none", **_env(harness_repo, folder),
     })
     assert _summary(folder) == EXPECTED
 

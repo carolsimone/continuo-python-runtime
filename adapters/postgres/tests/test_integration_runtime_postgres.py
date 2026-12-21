@@ -341,11 +341,11 @@ def test_ensure_schema_generic_failure_rolls_back_and_releases_advisory_lock():
 class _TeamCursor(psycopg2.extensions.cursor):
     """A cursor class of the team's, as OpenTelemetry's psycopg2 instrumentation installs one."""
 
-    seen: list[str] = []
+    seen: list[tuple] = []
 
-    def execute(self, query, vars=None):  # noqa: A002 - matches psycopg2's signature
-        self.seen.append(query if isinstance(query, str) else type(query).__name__)
-        return super().execute(query, vars)
+    def execute(self, *args):
+        self.seen.append(args)
+        return super().execute(*args)
 
 
 @pytest.mark.integration
@@ -361,7 +361,8 @@ def test_a_connection_with_its_own_cursor_class_still_reports_its_queries(cursor
         adapter.close()
     assert [(q.kind, q.rows) for q in heard] == [("SELECT", 3)]
     if cursor_class is _TeamCursor:
-        assert _TeamCursor.seen == ["SELECT generate_series(1, 3) AS n"]
+        # Exactly what the adapter passed: no parameters is not the parameter None.
+        assert _TeamCursor.seen == [("SELECT generate_series(1, 3) AS n",)]
 
 
 # --- python-csv node end-to-end: real minio -> run_node -> real postgres ---

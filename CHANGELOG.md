@@ -5,6 +5,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The engine images build on `python:3.14.11-slim` (was `3.14.8`), and
+  `.python-version` and the `template/` Dockerfile follow. uv installs the
+  interpreter `.python-version` names, and only uv 0.14.0 or later can
+  download 3.14.11, so development needs uv 0.14.0 or later.
+
 ### Fixed
 
 - `certifi` moves to 2026.11.20 in `uv.lock` (was 2026.7.22). Versions before

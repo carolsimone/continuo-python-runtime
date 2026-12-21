@@ -14,7 +14,7 @@ dependencies = [
     # directly, so the pair must stay the tested one.
     "continuo-engine-contract==0.14.0",
     "psycopg2-binary==2.9.13",
-    "pyarrow==26.0.0",
+    "pyarrow==26.0.1",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -27,11 +27,11 @@ postgres = "continuo_postgres_adapter.adapter:PostgresAdapter"
 
 [dependency-groups]
 dev = [
-    "ruff==0.17.1",
-    "mypy==2.4.0",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
 ]
 test = [
-    "pytest==9.1.1",
+    "pytest==9.2.0",
     "pytest-cov==7.1.0",
 ]
 

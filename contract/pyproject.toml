@@ -7,7 +7,7 @@ readme = "README.md"
 requires-python = ">= 3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-dependencies = ["sqlglot==30.40.0"]
+dependencies = ["sqlglot==30.41.0"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3.14",
@@ -17,7 +17,7 @@ classifiers = [
 # The conformance suite (continuo_engine_contract.testing.conformance) for adapter test
 # suites, this repo's and bring-your-own: pytest, plus pyarrow to build the rows.
 # Pinned exactly, like every in-repo dependency.
-testing = ["pytest==9.1.1", "pyarrow==26.0.0"]
+testing = ["pytest==9.2.0", "pyarrow==26.0.1"]
 
 [build-system]
 requires = ["hatchling"]

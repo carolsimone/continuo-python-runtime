@@ -39,6 +39,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (CVE-2026-144304, GHSA-6q48-6c7w-9gw2). The change reaches the development
   and CI environments only: the engine images do not read `uv.lock`, and pip
   picks their `certifi` when an image is built.
+- The runtime pins `pyyaml` 6.0.5 (was 6.0.3), and the dev tool `types-pyyaml`
+  moves to 6.0.12.20261220. PyYAML 6.0.4 stops merge keys from expanding
+  exponentially, and 6.0.5 limits base-60 integer parsing (CVE-2026-142207).
+  Both pins are now written in lower case: Dependabot matches a pin by the
+  package's lower-case name, case-sensitively, so it could never update
+  `PyYAML` or `types-PyYAML`, and its weekly uv job reported "Content did not
+  change!" for both. `tests/test_dependency_pin_names.py` keeps every pin
+  lower case.
 
 ## [0.20.0] - 2026-12-15
 

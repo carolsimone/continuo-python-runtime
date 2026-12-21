@@ -12,6 +12,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   30.35.0) in the runtime and the engine contract, and `trino` 0.341.0 (was
   0.340.0) in the trino adapter. `trino` 0.341.0 no longer depends on
   `orjson`, so `uv.lock` drops it.
+- The engine images build on `python:3.14.11-slim` (was `3.14.8`), and
+  `.python-version` and the `template/` Dockerfile follow. uv installs the
+  interpreter `.python-version` names, and only uv 0.14.0 or later can
+  download 3.14.11, so development needs uv 0.14.0 or later.
 
 ### Fixed
 

@@ -38,7 +38,9 @@ repository; please do not add headers to new files.
 
 ## Development setup
 
-Prerequisites: Python 3.14+, [uv](https://docs.astral.sh/uv/), and Docker (only needed
+Prerequisites: Python 3.14+, [uv](https://docs.astral.sh/uv/) 0.14.0 or later (it
+installs the interpreter `.python-version` pins, and older releases cannot download
+it), and Docker (only needed
 for the Postgres/Trino/DuckLake integration tests and the csv-reader/validation-runner
 integration tests, which start a real minio backend via `docker run`).
 

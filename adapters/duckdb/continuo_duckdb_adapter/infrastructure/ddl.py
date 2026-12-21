@@ -4,7 +4,9 @@ Every identifier goes through ``quote_identifier`` and every string value throug
 ``sql_literal``; types, transforms, directions and null orders come from
 validated domain values, never raw input. Own DDL is fully catalog-qualified
 (``"lake"."schema"."table"``) so a schema named like an attached database cannot
-be mis-resolved.
+be mis-resolved. ``DROP SCHEMA`` can only name its schema in two parts
+(``"lake"."schema"``), which DuckDB 2.0 calls ambiguous while a schema named like
+the catalog alias exists; the session runs it from its home catalog instead.
 """
 from __future__ import annotations
 

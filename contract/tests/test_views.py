@@ -213,7 +213,7 @@ def test_an_unparsable_view_logs_one_warning_naming_it(caplog):
 
 # DuckDB looks an unqualified name up in the view's own schema, then in the
 # catalog's ``main`` schema, and reads a two-part ``x.name`` as schema ``x``,
-# then as catalog ``x``'s ``main`` schema (checked on DuckDB 1.5.6).
+# then as catalog ``x``'s ``main`` schema (checked on DuckDB 1.5.6 and 2.0.1).
 FALLBACK_VIEWS = [
     ViewDefinition("s2", "unqualified", "CREATE VIEW s2.unqualified AS SELECT src FROM u;"),
     ViewDefinition("main", "catalog_dot_name", "CREATE VIEW catalog_dot_name AS SELECT src FROM lake.u;"),

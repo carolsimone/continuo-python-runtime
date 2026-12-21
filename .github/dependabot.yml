@@ -55,11 +55,11 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     # The python base image takes patch updates only (3.14.x), not the next
-    # minor Python (3.15). On 3.15, pip has to build duckdb 1.5.6 and lz4 (a
-    # trino dependency) from source, because neither publishes cp315 wheels,
-    # and the slim image has no C++ compiler, so the duckdb and trino images
-    # fail to build (#103). Remove this rule once both publish cp315 wheels;
-    # duckdb's are only in 2.x, a major upgrade of the adapter.
+    # minor Python (3.15). On 3.15, pip has to build lz4 (a trino dependency)
+    # from source, because it publishes no cp315 wheel, and the slim image has
+    # no C++ compiler, so the trino image fails to build (#103). Remove this
+    # rule once lz4 publishes cp315 wheels. (duckdb 2.x ships abi3 wheels that
+    # install on 3.15; duckdb 1.5.6 had none.)
     ignore:
       - dependency-name: python
         update-types: ["version-update:semver-minor"]

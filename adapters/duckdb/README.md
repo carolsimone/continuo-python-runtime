@@ -86,6 +86,25 @@ on any address among them, surfaces immediately.
 - A read is one single query: top-level `PIVOT` / `UNPIVOT` statements are
   rejected by the single-read gate. Wrap them: `SELECT * FROM (PIVOT ...)`.
 
+## DuckDB version and the catalog alias
+
+The adapter pins DuckDB 2.0.1. Each connection opens DuckDB in memory, attaches
+the DuckLake as the catalog `lake` and makes it the default, so a read names a
+table as `schema.table`. Every statement the adapter writes itself names the
+catalog (`"lake"."schema"."table"`), so a schema may be called `lake` too. A
+read that writes `lake.name` in two parts is then ambiguous to DuckDB and
+fails; `lake.lake.name` or `schema.name` reads it.
+
+`drop_schema` is the one exception: `DROP SCHEMA` takes only two parts,
+`"lake"."schema"`, and DuckDB 2.0 refuses that as ambiguous while a schema
+named `lake` exists. The session runs the drop with the connection's in-memory
+catalog (`memory`, which holds no schema of the lake) as the default, then makes
+`lake` the default again, also when the drop fails.
+
+Moving from DuckDB 1.5.6 changes no stored data: both versions write the DuckLake
+catalog format `1.0`. A catalog written on 1.5.6 opens and takes writes on 2.0.1,
+and 1.5.6 still opens it after 2.0.1 has written to it.
+
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even
@@ -99,7 +118,7 @@ them to the contract's view walk (`continuo_engine_contract.views.dependent_view
 which parses each as DuckDB SQL. A view that names the table is listed at depth
 1, a view on that view at depth 2, and so on, each view once at its smallest
 depth, with kind `view` and no owner. Names compare in lower case and resolve
-the way DuckDB binds a view (checked on DuckDB 1.5.6):
+the way DuckDB binds a view (checked on DuckDB 1.5.6 and 2.0.1):
 
 | Reference in the view | Read as |
 |---|---|

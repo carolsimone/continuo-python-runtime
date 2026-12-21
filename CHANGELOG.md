@@ -19,6 +19,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `.python-version` and the `template/` Dockerfile follow. uv installs the
   interpreter `.python-version` names, and only uv 0.14.0 or later can
   download 3.14.11, so development needs uv 0.14.0 or later.
+- The duckdb adapter pins DuckDB 2.0.1 (was 1.5.6), and the duckdb engine
+  image bakes the 2.0.1 builds of the adapter's extensions. Existing
+  DuckLake catalogs need no migration: both versions write catalog format
+  `1.0`, and each opens a catalog the other has written. Two adapter changes
+  come with it:
+  - `drop_schema` runs its `DROP SCHEMA "lake"."schema"` with the connection's
+    in-memory catalog as the default, then makes `lake` the default again, also
+    when the drop fails. DuckDB 2.0 refuses the two-part name as ambiguous
+    while a schema named `lake` exists, so every schema drop failed once one
+    did.
+  - A read reaches Arrow through a DuckDB relation instead of an `execute()`
+    result, which DuckDB 2.0 copies once more and warns about on every fetch.
 
 ### Fixed
 

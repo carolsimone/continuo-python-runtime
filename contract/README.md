@@ -1,7 +1,7 @@
 # continuo-engine-contract
 
 The contract shared by the Continuo python runtime — the node harness and the
-validation runner alike — and every engine adapter library. Eight modules:
+validation runner alike — and every engine adapter library. Nine modules:
 
 | Module | What it holds |
 |---|---|
@@ -11,8 +11,9 @@ validation runner alike — and every engine adapter library. Eight modules:
 | `continuo_engine_contract.sql` | `ensure_single_read`, the parse-backed gate `check_binds` runs before it lets a declared read near an engine |
 | `continuo_engine_contract.views` | `dependent_views` and `ViewDefinition`: the walk a `late_binding` adapter lists a table's dependents with, from its catalog's view SQL (views through views, each once at its smallest depth) |
 | `continuo_engine_contract.config` | `ensure_known_keys`, the fail-closed gate `build_empty_from_columns` runs before it lets a node's physical-layout `config` block reach DDL |
+| `continuo_engine_contract.queries` | `timed_query`, the context manager an adapter wraps each query in, and `listening_to_queries`, through which the runtime hears each one as a `TimedQuery` (system, kind, table, times, rows, failed) |
 | `continuo_engine_contract.result` | The sentinel-framed result-block wire format the runner emits and the k8s-controller parses |
-| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
+| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
 
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
@@ -26,6 +27,37 @@ engine. Adapters call it with their
 own dialect (`"postgres"`, `"trino"`, …) and it raises `ValueError` on
 anything that is not exactly one query — no sqlglot exception escapes, so
 callers never import sqlglot to handle a rejected read.
+
+## Timing queries
+
+The runtime writes one span per warehouse query when continuo collects node
+telemetry. Only the adapter knows when a query was sent and when its last row
+came back, so the adapter reports it:
+
+```python
+from continuo_engine_contract.queries import query_kind, timed_query
+
+with timed_query(query_kind(statement), system="postgresql", table="analytics.orders") as answer:
+    cursor.execute(statement)
+    rows = cursor.fetchall()
+    answer.rows = len(rows)
+```
+
+- The body sends one query and fetches all of its rows: the time ends when the
+  body does.
+- `system` is the engine's name in OpenTelemetry's database conventions
+  (`db.system.name`).
+- `table` is `schema.table`, left out when the query has none or the adapter
+  does not know it.
+- `rows` is how many rows the query returned or wrote, left unset when the
+  engine does not say.
+- A report never holds SQL text: a kind outside `QUERY_KINDS` is reported as
+  `OTHER`, and an exception as `failed`, without its message. For a read a node
+  declares, pass `"SELECT"`; `query_kind` is for the adapter's own statements.
+
+Timing is optional. An adapter that reports nothing runs every node, and its
+nodes have no query times. One that does runs `QueryTimingConformance`. Without
+a listener `timed_query` measures nothing.
 
 ## A contract, not a service
 

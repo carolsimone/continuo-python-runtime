@@ -20,6 +20,7 @@ from continuo_engine_contract.testing.conformance import (
     ConformanceBase,
     DependentsConformance,
     IntrospectionConformance,
+    QueryTimingConformance,
     StartupConformance,
     UpsertConformance,
     table_of,
@@ -74,6 +75,10 @@ class TestPostgresStartup(StartupConformance):
 
 
 class TestPostgresCheckBinds(CheckBindsConformance):
+    pass
+
+
+class TestPostgresQueryTiming(QueryTimingConformance):
     pass
 
 

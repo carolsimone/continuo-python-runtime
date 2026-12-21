@@ -56,6 +56,10 @@ _ENGINE_ENV = {
 }
 
 
+# What the engine is called in a span (`db.system.name`).
+SYSTEM = "postgresql"
+
+
 def _entrypoint(command: str, env: dict[str, str]) -> subprocess.CompletedProcess:
     """Run ``continuo-runtime <command>`` with *env* plus PATH and HOME only."""
     clean = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **_ENGINE_ENV, **env}
@@ -71,6 +75,47 @@ def _block(proc: subprocess.CompletedProcess) -> dict:
     assert len(lines) == 3, f"stdout is not exactly one block: {proc.stdout!r}\nstderr: {proc.stderr}"
     assert lines[0] == result.SENTINEL_BEGIN and lines[2] == result.SENTINEL_END
     return json.loads(lines[1])
+
+
+def _telemetry(folder: Path) -> list[tuple[str, int | None]]:
+    """The name and the rows of each span in *folder*'s one file, in the order written."""
+    (file,) = folder.iterdir()
+    found = []
+    for line in file.read_text(encoding="utf-8").splitlines():
+        (resource,) = json.loads(line)["resourceSpans"]
+        (scope,) = resource["scopeSpans"]
+        (span,) = scope["spans"]
+        assert int(span["startTimeUnixNano"]) <= int(span["endTimeUnixNano"]) and span["status"] == {}
+        values = {a["key"]: next(iter(a["value"].values())) for a in span.get("attributes", [])}
+        rows = values.pop("db.response.returned_rows", None)
+        found.append((span["name"], None if rows is None else int(rows)))
+        if span["name"] != "node code starts":
+            kind, _, table = span["name"].partition(" ")
+            assert values == {
+                "db.system.name": SYSTEM, "db.operation.name": kind,
+                **({"db.collection.name": table} if table else {}),
+            }
+    return found
+
+
+def _node_repo(root: Path, write_contract, schema: str) -> dict[str, str]:
+    """A node that reads ``schema.src`` and writes ``schema.t``; returns the run's environment."""
+    (root / "scripts").mkdir()
+    (root / "scripts" / "t.py").write_text("def run(ctx):\n    return ctx.read('ids')\n")
+    write_contract(
+        root / "contracts",
+        schema=schema, table="t", owner="m", schedule="daily",
+        criticality="SECONDARY", script="scripts/t.py",
+        reads={"ids": f"select id from {schema}.src"},
+        output_columns=[{"name": "id", "type": "INTEGER", "nullable": False}],
+    )
+    folder = root / "node-telemetry"
+    folder.mkdir()
+    return {
+        "NODE_ID": f"python-node.svc.{schema}.t", "TABLE_NAME": "t", "TARGET_SCHEMA": schema,
+        "CONTRACT_DIR": str(root / "contracts"), "APP_ROOT": str(root),
+        "CONTINUO_NODE_TELEMETRY_FOLDER": str(folder),
+    }
 
 
 def _released_content_hash(repo: Path) -> str:
@@ -216,3 +261,21 @@ def test_the_harness_refuses_an_image_that_differs_from_the_release_and_writes_n
         with conn.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')
         conn.close()
+
+
+def test_a_run_writes_one_span_per_query_into_continuos_folder(tmp_path: Path, estate, write_contract):
+    s, _ = estate
+    with contextlib.closing(_connect()) as conn, conn.cursor() as cur:
+        cur.execute(f'CREATE TABLE "{s}".src AS SELECT generate_series(1, 3) AS id')
+    env = _node_repo(tmp_path, write_contract, s)
+    proc = _entrypoint("run", env)
+    assert _block(proc)["message"] == "rows=3", proc.stderr
+    t = f"{s}.t"
+    assert _telemetry(tmp_path / "node-telemetry") == [
+        ("node code starts", None),
+        ("SELECT", 3),
+        ("SELECT pg_catalog.pg_namespace", 1),
+        ("BEGIN", None), (f"CREATE {t}", None), ("COMMIT", None),
+        ("BEGIN", None), (f"TRUNCATE {t}", None), (f"INSERT {t}", 3), ("COMMIT", None),
+    ]
+    assert "select id" not in next((tmp_path / "node-telemetry").iterdir()).read_text().lower()

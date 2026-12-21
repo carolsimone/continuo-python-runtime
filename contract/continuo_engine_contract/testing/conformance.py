@@ -1,12 +1,14 @@
 """Conformance tests for the engine contract.
 
 :class:`StartupConformance` and :class:`CheckBindsConformance`, which every
-adapter runs, plus one test class per
+adapter runs, :class:`QueryTimingConformance`, for an adapter that times its
+queries, plus one test class per
 capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
 :class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
-``StartupConformance``, ``CheckBindsConformance`` and the classes for exactly the
-capabilities it declares,
+``StartupConformance``, ``CheckBindsConformance``, ``QueryTimingConformance`` when
+it reports its queries through :func:`continuo_engine_contract.queries.timed_query`,
+and the classes for exactly the capabilities it declares,
 and runs them against its real engine; a bring-your-own adapter can do the same::
 
     from continuo_engine_contract.testing.conformance import AppendConformance
@@ -14,8 +16,8 @@ and runs them against its real engine; a bring-your-own adapter can do the same:
     class TestMyEngineAppend(AppendConformance):
         pass
 
-The subclass's module (or a conftest.py above it) provides two fixtures for the
-capability classes:
+The subclass's module (or a conftest.py above it) provides two fixtures for every
+class but ``StartupConformance``:
 
 ``adapter``
     A connected adapter instance that declares the capability under test.
@@ -38,6 +40,7 @@ import contextlib
 import datetime
 import socket
 import threading
+import time
 import uuid
 from collections.abc import Iterable, Sequence
 from decimal import Decimal
@@ -52,6 +55,12 @@ from continuo_engine_contract.port import (
     DEPENDENT_KINDS,
     DROP_SEMANTICS,
     Dependents,
+)
+from continuo_engine_contract.queries import (
+    OTHER,
+    QUERY_KINDS,
+    TimedQuery,
+    listening_to_queries,
 )
 
 # More rows than one insert statement carries in any shipped adapter (postgres
@@ -324,6 +333,84 @@ class CheckBindsConformance(ConformanceBase):
         ref = self._table_ref(adapter, schema)
         with pytest.raises(ValueError):
             adapter.check_binds(f"SELECT {quote('id')} FROM {ref}; DELETE FROM {ref}")
+
+
+class QueryTimingConformance(ConformanceBase):
+    """For an adapter that reports its queries (:func:`continuo_engine_contract.queries.timed_query`).
+
+    Every query the adapter sends is reported once, when its last row is back or
+    it failed: a declared read as one ``SELECT`` with its row count and no
+    table, a write with its table (``schema.table``) and the rows it wrote. No
+    report holds SQL text.
+    """
+
+    def heard(self, operation: Any) -> list[TimedQuery]:
+        """The queries reported while ``operation()`` runs, in the order they ended."""
+        queries: list[TimedQuery] = []
+        with listening_to_queries(queries.append):
+            operation()
+        for query in queries:
+            if query.kind not in QUERY_KINDS | {OTHER} or not query.system:
+                raise AssertionError(f"{query} names no kind of the closed list, or no engine")
+        return queries
+
+    def _loaded_table(self, adapter: Any, schema: str) -> str:
+        table = self.new_table(adapter, schema, COLUMNS)
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10), (2, "b", 20), (3, "c", None)]))
+        return table
+
+    def test_a_read_is_one_select_timed_from_sent_to_last_row_back(self, adapter, schema):
+        table = self._loaded_table(adapter, schema)
+        read = f"SELECT {quote('id')} FROM {quote(schema)}.{quote(table)}"
+        before, started = time.time_ns(), time.perf_counter_ns()
+        queries = self.heard(lambda: adapter.fetch(read))
+        elapsed = time.perf_counter_ns() - started
+        told = [(q.kind, q.table, q.rows, q.failed) for q in queries]
+        if told != [("SELECT", None, 3, False)]:
+            raise AssertionError(f"a read of 3 rows was reported as {told}")
+        (query,) = queries
+        if query.sent_at < before or not 0 < query.answered_at - query.sent_at <= elapsed:
+            raise AssertionError(f"{query} does not lie inside the {elapsed} ns the read took")
+
+    def test_a_write_names_its_table_and_the_rows_it_wrote(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        rows = table_of(ARROW, [(1, "a", 10), (2, "b", 20), (3, "c", None)])
+        queries = self.heard(lambda: adapter.load(schema, table, rows))
+        written = [q for q in queries if q.table == f"{schema}.{table}" and q.rows == 3]
+        if not written or any(q.failed for q in queries):
+            raise AssertionError(f"no query on {schema}.{table} reports the 3 rows written: {queries}")
+
+    def test_a_read_that_fails_is_reported_as_failed(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        missing = f"SELECT {quote('id')} FROM {quote(schema)}.{quote(table + '_missing')}"
+
+        def failing_read() -> None:
+            with pytest.raises(Exception):
+                adapter.fetch(missing)
+
+        told = [(q.kind, q.rows, q.failed) for q in self.heard(failing_read)]
+        if told != [("SELECT", None, True)]:
+            raise AssertionError(f"a read that failed was reported as {told}")
+
+    def test_no_report_holds_sql_text(self, adapter, schema):
+        table = self._loaded_table(adapter, schema)
+        source = f"{quote(schema)}.{quote(table)}"
+        read = f"SELECT 'conf-secret' AS c, {quote('id')} FROM {source} WHERE {quote('name')} <> 'conf-secret'"
+        failing = f"SELECT {quote('conf-secret')} FROM {source}"
+        row = table_of(ARROW, [(4, "conf-secret", 40)])
+
+        def operations() -> None:
+            adapter.fetch(read)
+            with pytest.raises(Exception):
+                adapter.fetch(failing)
+            adapter.load(schema, table, row)
+
+        queries = self.heard(operations)
+        leaked = [q for q in queries if "conf-secret" in repr(q)]
+        if not queries:
+            raise AssertionError("two reads and a write reported no query")
+        if leaked:
+            raise AssertionError(f"these reports hold a piece of the SQL they time: {leaked}")
 
 
 class IntrospectionConformance(ConformanceBase):

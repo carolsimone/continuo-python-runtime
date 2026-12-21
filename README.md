@@ -445,7 +445,9 @@ def run(ctx):
   example a polars DataFrame. Returning anything else raises `ScriptError`.
 - The dataframe library is your choice. No dataframe library is baked into
   the base image — the package's own runtime dependencies are `pyarrow`,
-  `PyYAML`, `continuo-engine-contract` and `continuo-contracts`. Add whatever you script
+  `PyYAML`, `boto3`, `sqlglot`, `continuo-engine-contract`, `continuo-contracts` and, for
+  [node telemetry](#node-telemetry), `opentelemetry-sdk` with its OTLP JSON file
+  exporter. Add whatever you script
   against (pandas, polars, …) as a `RUN pip install` line in your own
   `Dockerfile`, on top of the base image. The base image runs as non-root
   (uid 65532), which pip cannot install under, so switch to root for the
@@ -528,6 +530,38 @@ the result block out of the log before storing it.
 | `ConformError` | Structural mismatch (extra/missing/duplicate columns), a strict-cast failure, a not-null violation, a VARCHAR/CHAR overflow, or an `upsert` run whose rows repeat a primary key. | The script's output shape, or the contract's columns. |
 | `LoadError` | Adapter construction failed, the installed engine does not support the node's `modeType`, the live table's shape differs from the contract's columns (append/upsert), or the DDL/INSERT failed at the warehouse during the write. | Warehouse connectivity/permissions, the engine image, or the target table. |
 
+## Node telemetry
+
+When continuo collects node telemetry it names a folder in
+`CONTINUO_NODE_TELEMETRY_FOLDER`, and `continuo-runtime run` writes into the
+file `python-runtime-spans.jsonl` there what the run did and when. Without the
+variable, or with an empty one, the run writes nothing and never imports
+OpenTelemetry. A `validation-op` writes no telemetry.
+
+The file holds [OTLP JSON](https://opentelemetry.io/docs/specs/otel/protocol/file-exporter/)
+lines, one OpenTelemetry span per line, each written the moment it ends, so a
+run that is killed leaves every query it finished:
+
+| Span | When | Attributes |
+| --- | --- | --- |
+| `<kind> <table>`, or `<kind>` when the table is unknown | One per query the engine adapter sends, from the moment it is sent until its last row is back. It covers the whole run: connecting, the script's reads, the DDL and the write. | `db.system.name` (`postgresql`, `trino` or `duckdb`), `db.operation.name` (the kind: `SELECT`, `INSERT`, `CREATE`, …), `db.collection.name` (`schema.table`, when the runtime knows it), `db.response.returned_rows` (rows returned or written, when the engine reports them) |
+| `node code starts` | No length: the moment the node's code starts. For a script that is the call of `run(ctx)`, after the script was imported; for a `python-csv` node, the read of its CSV file. | none |
+
+- **No SQL text** is in any span, and no error message either: a failed query
+  has the status `ERROR` and nothing more.
+- A script's read has no table name, because one read query may join many
+  tables. On Trino, a statement on the private stage of a write carries the name
+  of the table it writes.
+- The file is the runtime's own. A script that uses OpenTelemetry keeps the
+  global tracer and the `OTEL_*` settings for itself: none of them (not
+  `OTEL_SDK_DISABLED`, not a sampler) changes these spans, and these spans never
+  reach the script's exporter.
+- Telemetry never fails a node. A folder that is missing or cannot be written is
+  logged as a warning, and the node runs without telemetry.
+- The runtime pins `opentelemetry-sdk` exactly. An image that installs another
+  version for its scripts replaces the pinned one; if the runtime cannot work
+  with it, the run logs the same warning and writes no telemetry.
+
 ## Engine selection
 
 A domain repo picks its warehouse engine by which base image it builds
@@ -559,7 +593,8 @@ environment (`NODE_ID`, `TABLE_NAME`, `TARGET_SCHEMA`) that
 `continuo-runtime run` reads to pick the node. `CONTRACT_DIR`, the folder of
 the image's `*.odcs.yaml` contracts (`/app/contracts` by default), and
 `APP_ROOT`, the repository root a node's `script` path is resolved against,
-are optional.
+are optional, and so is `CONTINUO_NODE_TELEMETRY_FOLDER` (see
+[Node telemetry](#node-telemetry)).
 
 ### Build your own container
 

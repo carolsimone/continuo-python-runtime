@@ -707,6 +707,20 @@ executor runs it as a Kubernetes Job:
   optional extra key, `reason`, after `unique_id`, only on a failure with a
   machine-readable code (`image_contract_mismatch`); the markers,
   `schema_version` and the five standard keys stay frozen.
+- **Node telemetry**: when continuo sets `CONTINUO_NODE_TELEMETRY_FOLDER`, the
+  harness writes `python-runtime-spans.jsonl` in that folder: OTLP JSON lines,
+  one span per line, flushed as each span ends. There is one `CLIENT` span per
+  warehouse query, from sent to last row back, with `db.system.name`,
+  `db.operation.name`, `db.collection.name` when the table is known and
+  `db.response.returned_rows` when the engine reports a count; a failed query
+  has the status `ERROR` with no message. One span of no length, named
+  `node code starts`, marks the call of `run(ctx)`, after the script was
+  imported, or the start of the CSV read of a `python-csv` node. Every span is
+  a root with its own trace id, under the resource
+  `service.name=continuo-python-runtime`. No span holds SQL text. The folder
+  must exist: the harness never creates it, and a folder it cannot write is a
+  logged warning, not a failed node. The `OTEL_*` variables of the node's own
+  code do not change these spans.
 - **Packages**: `continuo-runtime packages` prints every distribution
   installed in the image as one JSON object, `{normalised name: version}`,
   sorted by name, and nothing else on stdout. `pack --image` runs it to fill
@@ -731,6 +745,7 @@ verbatim; the python dispatch path injects the names below instead:
 | `CONTENT_HASH` | optional | The `content_hash` the release promoted for the node, set by continuo; absent or empty means no check. When set, the harness recomputes the node's hash from the files in the image (the helpers `continuo-runtime hash` uses) before it builds the adapter, and a different value, a value that is not byte-for-byte the recomputed string (no `sha256:` prefix, upper-case hex, surrounding whitespace) or a file the release hashed that the image lacks fails the node with `ImageContractMismatch`: one result block with `"reason":"image_contract_mismatch"` and exit 1. The message names the node, `CONTENT_HASH`, the image's `content_hash`, its three parts, the sorted unit paths and the runtime version, and says to rebuild the image from the released commit. Unset or empty logs a WARNING and runs. |
 | `CONTRACT_DIR` | optional | The folder of the node contracts baked into the image, one `*.odcs.yaml` file per node. Defaults to `/app/contracts`. |
 | `APP_ROOT` | optional | Repository root the node's `script` path is resolved against. Defaults to `CONTRACT_DIR`'s parent directory. |
+| `CONTINUO_NODE_TELEMETRY_FOLDER` | optional | An existing folder the harness writes node telemetry into (the **Node telemetry** bullet above). Absent or empty: no telemetry. |
 | engine-native vars | **required**, per adapter | Whatever the installed `WarehouseAdapter.required_env()` declares (e.g. `POSTGRES_HOST`/`POSTGRES_DB`/`POSTGRES_USER`, optionally `POSTGRES_PORT`/`POSTGRES_PASSWORD`) — missing any of these is a `LoadError`. |
 
 The executor's python dispatch injects `NODE_ID`/`TABLE_NAME`/`TARGET_SCHEMA`

@@ -17,10 +17,14 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 from continuo_engine_contract.port import LiveColumn  # type: ignore[import-untyped]
+from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
+    query_kind,
+    timed_query,
+)
 from continuo_engine_contract.views import ViewDefinition  # type: ignore[import-untyped]
 
 from continuo_duckdb_adapter.application.ports import LakeConflictError, LakeGateway
@@ -56,6 +60,8 @@ CATALOG_ALIAS = "lake"
 # What DuckDB names the in-memory database `duckdb.connect()` opens: the
 # connection's own catalog, which holds no schema of the lake.
 HOME_CATALOG = "memory"
+# The engine's name in OpenTelemetry's database conventions (`db.system.name`).
+_SYSTEM = "duckdb"
 
 # An ATTACH is retried on a fresh connection, up to _ATTACH_ATTEMPTS in all, for
 # two failures only; every other failure is raised at once.
@@ -109,13 +115,38 @@ def _is_catalog_unreachable(exc: duckdb.Error) -> bool:
     )
 
 
+def _send(
+    con: "duckdb.DuckDBPyConnection",
+    sql: str,
+    parameters: list | None = None,
+    *,
+    table: QualifiedTable | None = None,
+) -> list[tuple[Any, ...]]:
+    """Run one statement of the adapter's own, report it as one timed query, and return its rows.
+
+    DuckDB runs a SELECT while its rows are fetched, so the time ends after the
+    fetch. DuckDB counts the rows of a write; the rows a SELECT returned are
+    counted here, and any other statement has no count.
+    """
+    kind = query_kind(sql)
+    name = f"{table.schema.name}.{table.table.name}" if table else None
+    with timed_query(kind, system=_SYSTEM, table=name) as answer:
+        result = con.execute(sql) if parameters is None else con.execute(sql, parameters)
+        rows = result.fetchall()
+        if con.rowcount >= 0:
+            answer.rows = con.rowcount
+        elif kind == "SELECT":
+            answer.rows = len(rows)
+    return rows
+
+
 def _load_extension(con: "duckdb.DuckDBPyConnection", name: str) -> None:
     try:
-        con.execute(load_extension(name))
+        _send(con, load_extension(name))
     except duckdb.Error:
         logger.info("installing duckdb extension %s", name)
-        con.execute(install_extension(name))
-        con.execute(load_extension(name))
+        _send(con, install_extension(name))
+        _send(con, load_extension(name))
 
 
 def _translate(exc: duckdb.Error, secrets: Sequence[str], *, conflicts: bool = False) -> Exception:
@@ -198,17 +229,17 @@ class DuckLakeSession(LakeGateway):
         con = duckdb.connect()
         try:
             if settings.extension_directory:
-                con.execute(set_extension_directory(settings.extension_directory))
+                _send(con, set_extension_directory(settings.extension_directory))
             if settings.temp_directory:
                 # In-memory DuckDB spills here; its default is under the
                 # (root-owned) working directory, which a non-root uid cannot use.
-                con.execute(set_temp_directory(settings.temp_directory))
+                _send(con, set_temp_directory(settings.temp_directory))
             for extension in extensions_to_load(settings):
                 _load_extension(con, extension)
             if settings.uses_s3:
-                con.execute(s3_secret_statement(settings))
-            con.execute(attach_statement(settings, CATALOG_ALIAS, passfile.path if passfile else None))
-            con.execute(use_catalog(CATALOG_ALIAS))
+                _send(con, s3_secret_statement(settings))
+            _send(con, attach_statement(settings, CATALOG_ALIAS, passfile.path if passfile else None))
+            _send(con, use_catalog(CATALOG_ALIAS))
         except BaseException:
             con.close()
             raise
@@ -223,18 +254,20 @@ class DuckLakeSession(LakeGateway):
         except duckdb.Error as exc:
             raise _translate(exc, self._secrets, conflicts=conflicts) from None
 
-    def _raw(self, sql: str, parameters: list | None = None) -> "duckdb.DuckDBPyConnection":
-        if parameters is None:
-            return self._con.execute(sql)
-        return self._con.execute(sql, parameters)
-
-    def _run(self, sql: str, parameters: list | None = None) -> "duckdb.DuckDBPyConnection":
-        with self._guarded():
-            return self._raw(sql, parameters)
+    def _run(
+        self,
+        sql: str,
+        parameters: list | None = None,
+        *,
+        table: QualifiedTable | None = None,
+        conflicts: bool = True,
+    ) -> list[tuple[Any, ...]]:
+        with self._guarded(conflicts=conflicts):
+            return _send(self._con, sql, parameters, table=table)
 
     def _rollback(self) -> None:
         try:
-            self._con.execute(ROLLBACK)
+            _send(self._con, ROLLBACK)
         except duckdb.Error as exc:
             # Never mask the failure that got us here.
             logger.warning("rollback failed: %s", _redact(exc, self._secrets))
@@ -273,22 +306,20 @@ class DuckLakeSession(LakeGateway):
             self._run(use_catalog(self._renderer.catalog_name))
 
     def table_exists(self, table: QualifiedTable) -> bool:
-        with self._guarded():
-            rows = self._run(
-                DdlRenderer.TABLE_EXISTS_QUERY,
-                [self._renderer.catalog_name, table.schema.name, table.table.name],
-            ).fetchall()
+        rows = self._run(
+            DdlRenderer.TABLE_EXISTS_QUERY,
+            [self._renderer.catalog_name, table.schema.name, table.table.name],
+        )
         return any(
             same_identifier(schema, table.schema.name) and same_identifier(name, table.table.name)
             for schema, name in rows
         )
 
     def columns(self, table: QualifiedTable) -> list[LiveColumn]:
-        with self._guarded():
-            rows = self._run(
-                DdlRenderer.COLUMNS_QUERY,
-                [self._renderer.catalog_name, table.schema.name, table.table.name],
-            ).fetchall()
+        rows = self._run(
+            DdlRenderer.COLUMNS_QUERY,
+            [self._renderer.catalog_name, table.schema.name, table.table.name],
+        )
         return [
             LiveColumn(name=name, nullable=bool(nullable), data_type=data_type)
             for schema, table_name, name, nullable, data_type in rows
@@ -297,11 +328,10 @@ class DuckLakeSession(LakeGateway):
         ]
 
     def has_rows(self, table: QualifiedTable) -> bool:
-        with self._guarded(conflicts=False):
-            return bool(self._run(self._renderer.has_rows(table)).fetchall())
+        return bool(self._run(self._renderer.has_rows(table), table=table, conflicts=False))
 
     def drop_table_if_exists(self, table: QualifiedTable) -> None:
-        self._run(self._renderer.drop_table_if_exists(table))
+        self._run(self._renderer.drop_table_if_exists(table), table=table)
 
     def create_table(
         self,
@@ -310,21 +340,23 @@ class DuckLakeSession(LakeGateway):
         *,
         if_not_exists: bool = False,
     ) -> None:
-        self._run(self._renderer.create_table(table, columns, if_not_exists=if_not_exists))
+        self._run(
+            self._renderer.create_table(table, columns, if_not_exists=if_not_exists), table=table
+        )
 
     def create_empty_table_as(self, table: QualifiedTable, select_sql: str) -> None:
-        self._run(self._renderer.create_empty_table_as(table, select_sql))
+        self._run(self._renderer.create_empty_table_as(table, select_sql), table=table)
 
     def create_empty_like(self, target: QualifiedTable, source: QualifiedTable) -> None:
-        self._run(self._renderer.create_empty_like(target, source))
+        self._run(self._renderer.create_empty_like(target, source), table=target)
 
     def apply_layout(self, table: QualifiedTable, layout: TableLayout) -> None:
         if layout.partition_keys:
             logger.info("partitioning %s.%s", table.schema.name, table.table.name)
-            self._run(self._renderer.set_partitioned_by(table, layout.partition_keys))
+            self._run(self._renderer.set_partitioned_by(table, layout.partition_keys), table=table)
         if layout.sort_keys:
             logger.info("sorting %s.%s", table.schema.name, table.table.name)
-            self._run(self._renderer.set_sorted_by(table, layout.sort_keys))
+            self._run(self._renderer.set_sorted_by(table, layout.sort_keys), table=table)
 
     def explain_read(self, sql: str) -> None:
         # EXPLAIN binds without scanning; the transaction is read-only (a backstop,
@@ -339,18 +371,20 @@ class DuckLakeSession(LakeGateway):
         # A read: a TransactionException keeps its type instead of meaning "retry".
         # Through a relation, not execute(): DuckDB 2.0 copies the rows once more
         # to give a DB-API result as Arrow, and warns on every such fetch.
-        with self._guarded(conflicts=False):
-            return self._con.sql(sql).to_arrow_table()
+        with self._guarded(conflicts=False), timed_query("SELECT", system=_SYSTEM) as answer:
+            data = self._con.sql(sql).to_arrow_table()
+            answer.rows = data.num_rows
+        return data
 
     def delete_all(self, table: QualifiedTable) -> None:
-        self._run(self._renderer.delete_all(table))
+        self._run(self._renderer.delete_all(table), table=table)
 
     def insert_arrow(self, table: QualifiedTable, data: "pa.Table") -> None:
         view = f"__continuo_load_{uuid.uuid4().hex}"
         with self._guarded():
             self._con.register(view, data)
         try:
-            self._run(self._renderer.insert_select(table, data.schema.names, view))
+            self._run(self._renderer.insert_select(table, data.schema.names, view), table=table)
         finally:
             with contextlib.suppress(duckdb.Error):
                 self._con.unregister(view)
@@ -360,18 +394,19 @@ class DuckLakeSession(LakeGateway):
         with self._guarded():
             self._con.register(view, data)
         try:
-            self._run(self._renderer.merge_from(table, data.schema.names, key, view))
+            self._run(self._renderer.merge_from(table, data.schema.names, key, view), table=table)
         finally:
             with contextlib.suppress(duckdb.Error):
                 self._con.unregister(view)
 
     def views(self) -> list[ViewDefinition]:
-        with self._guarded(conflicts=False):
-            rows = self._raw(DdlRenderer.VIEWS_QUERY, [self._renderer.catalog_name]).fetchall()
+        rows = self._run(
+            DdlRenderer.VIEWS_QUERY, [self._renderer.catalog_name], conflicts=False
+        )
         return [ViewDefinition(schema, name, sql or "") for schema, name, sql in rows]
 
     def drop_view(self, view: QualifiedTable) -> None:
-        self._run(self._renderer.drop_view(view))
+        self._run(self._renderer.drop_view(view), table=view)
 
     def close(self) -> None:
         try:

@@ -5,6 +5,25 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Node telemetry. When continuo sets `CONTINUO_NODE_TELEMETRY_FOLDER`,
+  `continuo-runtime run` writes `python-runtime-spans.jsonl` in that folder:
+  one OpenTelemetry span per warehouse query, as OTLP JSON lines, from sent to
+  last row back, with the query's kind, its table when the runtime knows it and
+  its rows when the engine reports them, and a `node code starts` span at the
+  moment the node's code starts. No span holds SQL text. A node's own
+  OpenTelemetry code keeps the global tracer and the `OTEL_*` settings, and
+  neither side sees the other's spans. Without the variable nothing is written.
+  The runtime now depends on `opentelemetry-sdk` 1.46.2 and
+  `opentelemetry-exporter-otlp-json-file` 0.67b2.
+- `continuo_engine_contract.queries`: an engine adapter reports each query it
+  sends with `timed_query`, and `listening_to_queries` hears them. All three
+  adapters report every statement. An adapter that reports none still runs
+  every node, without query times.
+- `QueryTimingConformance` in the shared conformance suite, for adapters that
+  report their queries.
+
 ## [0.21.0] - 2026-12-21
 
 **TL;DR**

@@ -38,6 +38,13 @@ dependencies = [
     # other dependency here, so CI, the harness and the engine contract's SQL
     # guard parse a read with one grammar.
     "sqlglot==30.41.0",
+    # Node telemetry: one span per warehouse query, written as OTLP JSON lines
+    # (continuo_python_runtime/query_spans.py). The JSON file exporter sends no
+    # request and needs no protobuf, so it cannot clash with a team's own
+    # OpenTelemetry exporters. The two releases go together: 0.67b2 is the
+    # exporter of SDK 1.46.2.
+    "opentelemetry-sdk==1.46.2",
+    "opentelemetry-exporter-otlp-json-file==0.67b2",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

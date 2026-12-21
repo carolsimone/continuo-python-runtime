@@ -2,7 +2,7 @@
 
 The runtime that runs continuo's Python nodes, with the engine contract and the engine adapters that connect it to each warehouse. It also carries out continuo's jobs against the warehouse during a release check and around a seed's full refresh.
 
-This glossary holds only the runtime's own words. Every word continuo defines is used exactly as continuo's glossaries define it, and is not repeated here: node, upstream, downstream, project, data contract, owner, schedule, criticality, release, candidate release, release check and its legs, live release, promotion, rejection, run, task, attempt, seed, full refresh, seed reload, dependents check and seed check (continuo's root [`GLOSSARY.md`](https://github.com/carolsimone/continuo/blob/main/GLOSSARY.md)), candidate schema (`release-controller/GLOSSARY.md`) and dependents drop (`execution-controller/GLOSSARY.md`).
+This glossary holds only the runtime's own words. Every word continuo defines is used exactly as continuo's glossaries define it, and is not repeated here: node, upstream, downstream, project, data contract, owner, schedule, criticality, release, candidate release, release check and its legs, live release, promotion, rejection, run, task, attempt, seed, full refresh, seed reload, dependents check, seed check, runtime start and node telemetry (continuo's root [`GLOSSARY.md`](https://github.com/carolsimone/continuo/blob/main/GLOSSARY.md)), candidate schema (`release-controller/GLOSSARY.md`) and dependents drop (`execution-controller/GLOSSARY.md`).
 
 ## Language
 

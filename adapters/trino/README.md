@@ -134,6 +134,14 @@ and column names are double-quoted by hand, with every embedded double quote
 doubled. This preserves legal delimited identifiers such as `sales-prod`,
 `order id`, and `has"quote` without allowing names to escape their quotes.
 
+## Query times
+
+The adapter reports each statement with the engine contract's `timed_query`,
+from sent to last row fetched. Trino gives a row count for a write; the rows of
+a read are counted as they arrive. A statement on the stage table of a write, or
+on the old table a `load` swaps out, is reported under the name of the table
+being written, because the private name is new on every write.
+
 Verification tier: unit tests are mock-free pure-logic tests (type-grammar
 validation, type-name mapping, identifier quoting, location derivation, Arrow
 table construction from rows); DDL/swap behavior (schema/table creation,

@@ -88,6 +88,7 @@ class _Connection:
     """What PostgresAdapter.__init__ touches of a psycopg2 connection."""
 
     autocommit = False
+    cursor_factory = None
 
     def close(self):
         pass

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 import yaml
 from continuo_engine_contract.port import AppendCapable, LiveColumn, UpsertCapable
+from continuo_engine_contract.queries import timed_query
 
 from continuo_python_runtime.contract.loader import load_contract_dir
 from continuo_python_runtime.contract.model import Node
@@ -247,7 +248,11 @@ def node_fixture():
 
 
 class FakeWarehouseAdapter:
-    """In-memory stand-in for a WarehouseAdapter, for harness tests."""
+    """In-memory stand-in for a WarehouseAdapter, for harness tests.
+
+    It reports its queries as an engine's adapter does: one SELECT per fetch,
+    one CREATE for ``ensure_table`` and one INSERT for ``load``.
+    """
 
     def __init__(self, tables=None):
         self.tables = tables or {}  # sql -> pa.Table
@@ -265,6 +270,8 @@ class FakeWarehouseAdapter:
         return cls()
 
     def fetch(self, sql):
+        with timed_query("SELECT", system="fake") as answer:
+            answer.rows = self.tables[sql].num_rows
         return self.tables[sql]
 
     def ensure_table(self, schema, table, columns, *, config):
@@ -272,11 +279,14 @@ class FakeWarehouseAdapter:
         # port: docs/boundary-contract.md §13.4 makes keyword-passing
         # normative, and a signature that also accepts it positionally would
         # let the harness regress to a positional call unnoticed.
-        self.ensured = (schema, table, columns)
-        self.ensured_config = config
+        with timed_query("CREATE", system="fake", table=f"{schema}.{table}"):
+            self.ensured = (schema, table, columns)
+            self.ensured_config = config
 
     def load(self, schema, table, data):
-        self.loaded = (schema, table, data)
+        with timed_query("INSERT", system="fake", table=f"{schema}.{table}") as answer:
+            self.loaded = (schema, table, data)
+            answer.rows = data.num_rows
 
     def close(self):
         self.closed = True

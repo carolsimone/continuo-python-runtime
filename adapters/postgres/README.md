@@ -85,6 +85,14 @@ folded into it, so two index entries on the same columns that differ only in
 a duplicate. Give one of them an explicit `name:` when that is genuinely
 intended.
 
+## Query times
+
+Every statement the adapter sends goes through one cursor class, which reports
+it with the engine contract's `timed_query`: its kind, its table and the row
+count Postgres gives. A large insert goes out in pages and each page is one
+query. A connection that was given its own `cursor_factory` keeps it, and
+reports nothing.
+
 Verification tier: unit tests are mock-free pure-logic tests (type-grammar
 validation, Arrow table construction from rows); DDL/transactional behavior
 (schema/table creation, load truncate+insert+rollback, validation DDL) is

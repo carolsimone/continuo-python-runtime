@@ -38,7 +38,9 @@ with `continuo-engine-contract[testing]`.
   `DependentsRemovalConformance` for `DependentsRemoval`. Append and
   upsert adapters must also run the introspection class, and a removal
   adapter the dependents class. An adapter need not
-  declare capabilities its engine cannot support.
+  declare capabilities its engine cannot support. An adapter that reports its
+  queries through `timed_query`, as all three here do, also passes
+  `QueryTimingConformance`.
 - Each adapter's integration suite MUST subclass the applicable classes,
   supply connected `adapter` and temporary `schema` fixtures (and, for
   `StartupConformance`, `warehouse_address` and `adapter_from_env`), and run

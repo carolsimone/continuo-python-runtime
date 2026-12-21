@@ -73,6 +73,7 @@ class _FakeConnection:
     def __init__(self) -> None:
         self.cursors: list[_FakeCursor] = []
         self.autocommit = False
+        self.cursor_factory = None  # as on a new psycopg2 connection
         self.committed = 0
         self.rolled_back = 0
 

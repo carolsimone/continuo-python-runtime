@@ -7,6 +7,7 @@ on the rewritten tree, otherwise the rehearsal would test a different shape
 than a real release.
 """
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -66,10 +67,27 @@ def test_image_requirements_follow_the_package_versions(tree):
     assert f"continuo-postgres-adapter=={pg}" in pins
 
 
+_EXACT_PIN = re.compile(r'"([A-Za-z0-9_.\[\]-]+)==([^"]+)"')
+
+
+def _third_party_pins(tree: Path) -> dict[str, list[tuple[str, str]]]:
+    """Every exact `"name==version"` pin outside the continuo packages, per
+    pyproject. Read from the tree rather than written here, so a dependency
+    bump never has to edit this test."""
+    return {
+        rel: [pin for pin in _EXACT_PIN.findall((tree / rel).read_text()) if not pin[0].startswith("continuo-")]
+        for rel in _TREE
+        if rel.endswith("pyproject.toml")
+    }
+
+
 def test_third_party_pins_are_untouched(tree):
+    before = _third_party_pins(tree)
+    # The root pins boto3 exactly; if the pattern stopped matching, the
+    # comparison below would pass on two empty lists and prove nothing.
+    assert "boto3" in dict(before["pyproject.toml"])
     rehearsal.apply(tree, ".dev1201")
-    text = (tree / "pyproject.toml").read_text()
-    assert '"boto3==' in text and "boto3==1.43.114" in text
+    assert _third_party_pins(tree) == before
 
 
 def test_the_rewritten_tree_still_passes_the_consistency_guards(tree):

@@ -65,11 +65,14 @@ scripts/security-scan.sh secrets  # one scanner
 | Committed secrets | `gitleaks` | Yes |
 | Dependency CVEs | `trivy filesystem` | No — advisory |
 | Dependency freshness | Dependabot, weekly grouped PRs | n/a |
+| Known-vulnerable dependencies | Dependabot alerts and security updates | n/a |
 
 The dependency scan reports HIGH and CRITICAL findings without failing the
 build. Base-image and transitive CVEs are frequently unfixable upstream, so
 gating on them would block every merge behind an ignore-list edit rather than
-producing a fix. Dependabot is what actually resolves them.
+producing a fix. Dependabot is what actually resolves them: an alert names a
+dependency with a published advisory, and a security update opens a pull
+request that moves it to a fixed version.
 
 ## Credentials in local development
 

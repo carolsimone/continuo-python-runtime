@@ -5,6 +5,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Dependency pins move together across the workspace: `boto3` 1.45.0 (was
+  1.43.114) in the runtime and the duckdb adapter, `sqlglot` 30.40.0 (was
+  30.35.0) in the runtime and the engine contract, and `trino` 0.341.0 (was
+  0.340.0) in the trino adapter. `trino` 0.341.0 no longer depends on
+  `orjson`, so `uv.lock` drops it.
+
 ### Fixed
 
 - `certifi` moves to 2026.11.20 in `uv.lock` (was 2026.7.22). Versions before

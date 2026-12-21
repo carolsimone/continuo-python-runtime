@@ -29,7 +29,7 @@ dependencies = [
     # compute the same hashes.
     "continuo-contracts==0.5.0",
     # Pinned in lockstep with continuo-engine-contract's OWN sqlglot pin
-    # (currently ==30.35.0) -- bump this whenever that pin moves; two different
+    # (currently ==30.40.0) -- bump this whenever that pin moves; two different
     # exact pins cannot resolve together. The runtime also uses sqlglot
     # directly: it parses each read query itself to name the tables the read
     # leaves without a schema (contract/read_tables.py), catches sqlglot's

@@ -5,6 +5,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `certifi` moves to 2026.11.20 in `uv.lock` (was 2026.7.22). Versions before
+  2026.10.18 bundle emSign root CAs whose intermediate CA keys are compromised
+  (CVE-2026-144304, GHSA-6q48-6c7w-9gw2). The change reaches the development
+  and CI environments only: the engine images do not read `uv.lock`, and pip
+  picks their `certifi` when an image is built.
+
 ## [0.20.0] - 2026-12-15
 
 **TL;DR**

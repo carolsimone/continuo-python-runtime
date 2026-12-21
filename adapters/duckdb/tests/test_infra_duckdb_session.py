@@ -44,6 +44,10 @@ class FakeConnection:
                 raise error
         return self
 
+    def sql(self, sql):
+        # A relation: recorded and failed like execute(), then read as Arrow.
+        return self.execute(sql)
+
     def register(self, name, data):
         self.statements.append(f"register {name}")
         for prefix, error in self.errors.items():
@@ -116,6 +120,23 @@ def test_insert_arrow_and_begin_are_redacted_too():
     connection.errors["BEGIN"] = leaky(duckdb.IOException, PASSWORD)
     with pytest.raises(duckdb.IOException) as caught, session.transaction():
         pass
+    assert PASSWORD not in str(caught.value)
+
+
+def test_drop_schema_runs_from_the_home_catalog_and_returns_to_the_lake():
+    session, connection = make_session()
+    session.drop_schema_cascade(Identifier("s"))
+    assert connection.statements == [
+        'USE "memory"', 'DROP SCHEMA IF EXISTS "lake"."s" CASCADE', 'USE "lake"',
+    ]
+
+
+def test_a_failed_drop_schema_still_returns_to_the_lake_and_is_redacted():
+    session, connection = make_session()
+    connection.errors["DROP SCHEMA"] = leaky(duckdb.CatalogException, PASSWORD)
+    with pytest.raises(duckdb.CatalogException) as caught:
+        session.drop_schema_cascade(Identifier("s"))
+    assert connection.statements[-1] == 'USE "lake"'
     assert PASSWORD not in str(caught.value)
 
 

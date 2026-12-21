@@ -53,6 +53,9 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger("continuo_duckdb_adapter")
 
 CATALOG_ALIAS = "lake"
+# What DuckDB names the in-memory database `duckdb.connect()` opens: the
+# connection's own catalog, which holds no schema of the lake.
+HOME_CATALOG = "memory"
 
 # An ATTACH is retried on a fresh connection, up to _ATTACH_ATTEMPTS in all, for
 # two failures only; every other failure is raised at once.
@@ -258,7 +261,16 @@ class DuckLakeSession(LakeGateway):
         self._run(self._renderer.create_schema_if_not_exists(schema))
 
     def drop_schema_cascade(self, schema: Identifier) -> None:
-        self._run(self._renderer.drop_schema_cascade(schema))
+        # DROP SCHEMA names its schema in two parts, "lake"."s", and DuckDB 2.0
+        # reads that as either catalog lake's schema s or schema lake's entry s
+        # of the default catalog: once a schema named like the catalog alias
+        # exists, it refuses the statement as ambiguous. From the home catalog,
+        # which has no such schema, "lake" can only mean the catalog.
+        self._run(use_catalog(HOME_CATALOG))
+        try:
+            self._run(self._renderer.drop_schema_cascade(schema))
+        finally:
+            self._run(use_catalog(self._renderer.catalog_name))
 
     def table_exists(self, table: QualifiedTable) -> bool:
         with self._guarded():
@@ -325,8 +337,10 @@ class DuckLakeSession(LakeGateway):
 
     def fetch_arrow(self, sql: str) -> "pa.Table":
         # A read: a TransactionException keeps its type instead of meaning "retry".
+        # Through a relation, not execute(): DuckDB 2.0 copies the rows once more
+        # to give a DB-API result as Arrow, and warns on every such fetch.
         with self._guarded(conflicts=False):
-            return self._raw(sql).to_arrow_table()
+            return self._con.sql(sql).to_arrow_table()
 
     def delete_all(self, table: QualifiedTable) -> None:
         self._run(self._renderer.delete_all(table))

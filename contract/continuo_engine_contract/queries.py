@@ -13,15 +13,14 @@ without its message. The table is the adapter's to get right: only a table's
 name, never a piece of a query.
 
 A listener hears the queries of every thread, not only its own, because a
-node's script may read from threads of its own. A query belongs to the one
-listener it was sent under: the last to start of those still listening.
+node's script may read from threads of its own. Each query is heard by one
+listener: the last to start of those listening when it was sent.
 """
 from __future__ import annotations
 
 import contextlib
 import logging
 import re
-import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -72,16 +71,16 @@ QueryListener = Callable[[TimedQuery], None]
 
 
 @dataclass(frozen=True, eq=False)
-class _Listening:
+class _Registration:
     """One running body of :func:`listening_to_queries`, equal only to itself."""
 
     listener: QueryListener
 
 
-# Those listening now, the last to start last. Replaced whole, under the lock,
-# so a query reads it without one.
-_listening: tuple[_Listening, ...] = ()
-_changing_listeners = threading.Lock()
+# The bodies running now, the last to start last. Each step on it is one list
+# operation, atomic under the GIL, so it needs no lock: a process forked while
+# another thread held one would inherit it locked for good.
+_registrations: list[_Registration] = []
 
 
 def query_kind(statement: str) -> str:
@@ -105,11 +104,11 @@ def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator
     listener that raises is logged and never reaches the caller.
     """
     answer = QueryAnswer()
-    listening = _listening
-    if not listening:
+    newest = _registrations[-1:]
+    if not newest:
         yield answer
         return
-    sent_under = listening[-1]
+    (sent_under,) = newest
     sent_at = time.time_ns()
     started = time.perf_counter_ns()
     failed = True
@@ -129,8 +128,8 @@ def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator
         ))
 
 
-def _report(sent_under: _Listening, query: TimedQuery) -> None:
-    if sent_under not in _listening:  # it stopped listening while the query ran
+def _report(sent_under: _Registration, query: TimedQuery) -> None:
+    if sent_under not in _registrations:  # it stopped listening while the query ran
         return
     try:
         sent_under.listener(query)
@@ -142,18 +141,14 @@ def _report(sent_under: _Listening, query: TimedQuery) -> None:
 def listening_to_queries(listener: QueryListener) -> Iterator[None]:
     """Call *listener* with each query sent and ended while the body runs, on the thread that sent it.
 
-    Bodies may overlap, nested or on two threads, and end in any order. A query
-    is heard by one listener, the last to start of those listening when it was
-    sent, and by none when that one stopped before the query ended. A query
-    that ends on another thread at the moment the body does may be heard just
-    after it.
+    Bodies may overlap, nested or on two threads, and end in any order. Of those
+    running when a query is sent, the last to start hears it, or none does when
+    that one ended before the query. A query that ends on another thread at the
+    moment the body does may be heard just after it.
     """
-    global _listening
-    this = _Listening(listener)
-    with _changing_listeners:
-        _listening = (*_listening, this)
+    registration = _Registration(listener)
+    _registrations.append(registration)
     try:
         yield
     finally:
-        with _changing_listeners:
-            _listening = tuple(other for other in _listening if other is not this)
+        _registrations.remove(registration)

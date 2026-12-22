@@ -133,6 +133,20 @@ def test_listeners_that_stop_in_the_order_they_started_neither_silence_nor_reviv
     assert (first, [q.kind for q in second]) == ([], ["INSERT"])
 
 
+def test_one_function_that_listens_twice_is_two_listeners():
+    heard: list[TimedQuery] = []
+    first_listens = listening_to_queries(heard.append)
+    second_listens = listening_to_queries(heard.append)
+    first_listens.__enter__()
+    query = timed_query("SELECT", system="trino")
+    query.__enter__()
+    second_listens.__enter__()
+    first_listens.__exit__(None, None, None)
+    query.__exit__(None, None, None)
+    assert heard == []
+    second_listens.__exit__(None, None, None)
+
+
 def test_a_listener_hears_the_queries_of_every_thread():
     """A node's script may read from threads of its own."""
     heard: list[TimedQuery] = []

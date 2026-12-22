@@ -60,6 +60,11 @@ Timing is optional. An adapter that reports nothing runs every node, and its
 nodes have no query times. One that does runs `QueryTimingConformance`. Without
 a listener `timed_query` measures nothing.
 
+Several `listening_to_queries` bodies may run at once, nested or on threads of
+their own, and end in any order. Each query is heard by one listener: the last
+to start of those listening when it was sent. When that one stops before the
+query ends, no listener hears it.
+
 ## A contract, not a service
 
 This package runs nothing of its own — it isn't a service and it isn't the Job

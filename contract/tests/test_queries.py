@@ -82,6 +82,57 @@ def test_a_listener_hears_nothing_once_it_stopped_listening():
     assert heard == []
 
 
+def test_a_query_sent_under_one_listener_is_never_heard_by_the_next():
+    """A thread's query may outlive the run that sent it; the next run's telemetry must not hold it."""
+    first: list[TimedQuery] = []
+    second: list[TimedQuery] = []
+    with listening_to_queries(first.append):
+        query = timed_query("SELECT", system="trino")
+        query.__enter__()
+    with listening_to_queries(second.append):
+        query.__exit__(None, None, None)
+    assert (first, second) == ([], [])
+
+
+def test_a_query_is_heard_by_the_listener_it_was_sent_under_when_another_joined_since():
+    outer: list[TimedQuery] = []
+    inner: list[TimedQuery] = []
+    with listening_to_queries(outer.append):
+        query = timed_query("SELECT", system="trino")
+        query.__enter__()
+        with listening_to_queries(inner.append):
+            query.__exit__(None, None, None)
+    assert ([q.kind for q in outer], inner) == (["SELECT"], [])
+
+
+def test_the_outer_listener_hears_again_once_the_inner_one_stopped():
+    outer: list[TimedQuery] = []
+    inner: list[TimedQuery] = []
+    with listening_to_queries(outer.append):
+        with listening_to_queries(inner.append), timed_query("INSERT", system="trino"):
+            pass
+        with timed_query("SELECT", system="trino"):
+            pass
+    assert ([q.kind for q in outer], [q.kind for q in inner]) == (["SELECT"], ["INSERT"])
+
+
+def test_listeners_that_stop_in_the_order_they_started_neither_silence_nor_revive_each_other():
+    """Two threads may each listen for a while, and the first to start may be the first to stop."""
+    first: list[TimedQuery] = []
+    second: list[TimedQuery] = []
+    first_listens = listening_to_queries(first.append)
+    second_listens = listening_to_queries(second.append)
+    first_listens.__enter__()
+    second_listens.__enter__()
+    first_listens.__exit__(None, None, None)
+    with timed_query("INSERT", system="trino"):
+        pass
+    second_listens.__exit__(None, None, None)
+    with timed_query("SELECT", system="trino"):
+        pass
+    assert (first, [q.kind for q in second]) == ([], ["INSERT"])
+
+
 def test_a_listener_hears_the_queries_of_every_thread():
     """A node's script may read from threads of its own."""
     heard: list[TimedQuery] = []

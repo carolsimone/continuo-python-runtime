@@ -12,14 +12,16 @@ A report must never hold SQL text. The kind is one of :data:`QUERY_KINDS` or
 without its message. The table is the adapter's to get right: only a table's
 name, never a piece of a query.
 
-The listener is one per process, not one per thread, because a node's script
-may read from threads of its own.
+A listener hears the queries of every thread, not only its own, because a
+node's script may read from threads of its own. A query belongs to the one
+listener it was sent under: the last to start of those still listening.
 """
 from __future__ import annotations
 
 import contextlib
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -68,7 +70,18 @@ class QueryAnswer:
 
 QueryListener = Callable[[TimedQuery], None]
 
-_listener: QueryListener | None = None
+
+@dataclass(frozen=True, eq=False)
+class _Listening:
+    """One running body of :func:`listening_to_queries`, equal only to itself."""
+
+    listener: QueryListener
+
+
+# Those listening now, the last to start last. Replaced whole, under the lock,
+# so a query reads it without one.
+_listening: tuple[_Listening, ...] = ()
+_changing_listeners = threading.Lock()
 
 
 def query_kind(statement: str) -> str:
@@ -92,9 +105,11 @@ def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator
     listener that raises is logged and never reaches the caller.
     """
     answer = QueryAnswer()
-    if _listener is None:
+    listening = _listening
+    if not listening:
         yield answer
         return
+    sent_under = listening[-1]
     sent_at = time.time_ns()
     started = time.perf_counter_ns()
     failed = True
@@ -103,7 +118,7 @@ def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator
         failed = False
     finally:
         answered_at = sent_at + time.perf_counter_ns() - started
-        _report(TimedQuery(
+        _report(sent_under, TimedQuery(
             system=system,
             kind=kind if kind in QUERY_KINDS else OTHER,
             table=table,
@@ -114,23 +129,31 @@ def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator
         ))
 
 
-def _report(query: TimedQuery) -> None:
-    listener = _listener
-    if listener is None:  # it stopped listening while the query ran
+def _report(sent_under: _Listening, query: TimedQuery) -> None:
+    if sent_under not in _listening:  # it stopped listening while the query ran
         return
     try:
-        listener(query)
+        sent_under.listener(query)
     except Exception:
         logger.warning("could not record a %s query", query.kind, exc_info=True)
 
 
 @contextlib.contextmanager
 def listening_to_queries(listener: QueryListener) -> Iterator[None]:
-    """Call *listener* with each query sent and ended while the body runs, on the thread that sent it."""
-    global _listener
-    previous = _listener
-    _listener = listener
+    """Call *listener* with each query sent and ended while the body runs, on the thread that sent it.
+
+    Bodies may overlap, nested or on two threads, and end in any order. A query
+    is heard by one listener, the last to start of those listening when it was
+    sent, and by none when that one stopped before the query ended. A query
+    that ends on another thread at the moment the body does may be heard just
+    after it.
+    """
+    global _listening
+    this = _Listening(listener)
+    with _changing_listeners:
+        _listening = (*_listening, this)
     try:
         yield
     finally:
-        _listener = previous
+        with _changing_listeners:
+            _listening = tuple(other for other in _listening if other is not this)

@@ -5,6 +5,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-22
+
+**TL;DR**
+
+- Node telemetry: when continuo names a folder in
+  `CONTINUO_NODE_TELEMETRY_FOLDER`, a node's run writes one OpenTelemetry span
+  per warehouse query there, and marks where the node's code starts. No span
+  holds SQL text. Without the variable nothing is written.
+- All three adapters report their queries, and an adapter author can do the
+  same with `timed_query`.
+- Projects need no change. One that installs an `opentelemetry-sdk` of its own
+  replaces the version the runtime pins: its nodes still run, possibly without
+  telemetry.
+
+Versions: runtime 0.22.0 (pins continuo-contracts 0.5.0), engine contract 0.15.0, postgres adapter 0.7.0, trino adapter 0.9.0, duckdb adapter 0.8.0.
+
 ### Added
 
 - Node telemetry. When continuo sets `CONTINUO_NODE_TELEMETRY_FOLDER`,

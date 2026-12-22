@@ -14,7 +14,8 @@ name, never a piece of a query.
 
 A listener hears the queries of every thread, not only its own, because a
 node's script may read from threads of its own. Each query is heard by one
-listener: the last to start of those listening when it was sent.
+listener at most: the last to start of those listening when it was sent, if it
+still listens when the query ends.
 """
 from __future__ import annotations
 

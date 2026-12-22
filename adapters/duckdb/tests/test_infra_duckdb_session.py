@@ -5,6 +5,7 @@ import os
 import stat
 
 import duckdb
+import pyarrow as pa
 import pytest
 from continuo_engine_contract.port import LiveColumn
 
@@ -36,6 +37,7 @@ class FakeConnection:
         self.errors: dict[str, Exception] = {}
         self.rows: list[tuple] = []
         self.closed = False
+        self.rowcount = -1  # as after a statement DuckDB gives no count for
 
     def execute(self, sql, parameters=None):
         self.statements.append(sql)
@@ -64,7 +66,7 @@ class FakeConnection:
         return self.rows
 
     def to_arrow_table(self):
-        return "arrow"
+        return pa.table({"a": [1]})
 
     def close(self):
         self.closed = True
@@ -109,8 +111,6 @@ def test_every_operation_redacts_every_spelling(spelling):
 
 
 def test_insert_arrow_and_begin_are_redacted_too():
-    import pyarrow as pa
-
     session, connection = make_session()
     connection.errors["INSERT"] = leaky(duckdb.IOException, PASSWORD)
     with pytest.raises(duckdb.IOException) as caught:
@@ -574,8 +574,6 @@ def test_columns_errors_are_redacted():
 
 
 def test_merge_arrow_registers_merges_and_unregisters():
-    import pyarrow as pa
-
     session, connection = make_session()
     session.merge_arrow(T, pa.table({"id": [1], "v": ["a"]}), ["id"])
     register, merge, unregister = connection.statements
@@ -586,8 +584,6 @@ def test_merge_arrow_registers_merges_and_unregisters():
 
 
 def test_merge_arrow_errors_are_redacted_and_the_view_is_still_unregistered():
-    import pyarrow as pa
-
     session, connection = make_session()
     connection.errors["MERGE"] = leaky(duckdb.IOException, PASSWORD)
     with pytest.raises(duckdb.IOException) as caught:

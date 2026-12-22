@@ -140,3 +140,13 @@ table construction from rows); DDL/swap behavior (schema/table creation,
 load-owned swap relations, property and NOT NULL preservation, failure cleanup)
 is verified against a live Trino 483 + Iceberg REST stack in
 `tests/test_integration_runtime_trino.py`.
+
+## Query times
+
+The adapter reports each statement with the engine contract's `timed_query`,
+from sent to last row fetched. Trino gives a row count for a write; the rows a
+query returned are counted. The first statement with parameters also covers the
+request the client sends to learn whether the server has `EXECUTE IMMEDIATE`. A
+statement on the stage table of a write, or
+on the old table a `load` swaps out, is reported under the name of the table
+being written, because the private name is new on every write.

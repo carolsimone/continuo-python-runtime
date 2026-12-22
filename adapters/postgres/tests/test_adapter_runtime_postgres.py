@@ -47,6 +47,8 @@ class _FakeCursor:
     happens to take.
     """
 
+    rowcount = -1  # as after a statement that returns and writes no rows
+
     def __init__(self) -> None:
         self.statements: list[Any] = []
 

@@ -13,6 +13,7 @@ import psycopg2
 import pyarrow as pa
 import pytest
 
+from continuo_engine_contract.queries import listening_to_queries
 from continuo_python_runtime.harness import run_node
 from continuo_postgres_adapter.adapter import PostgresAdapter
 
@@ -335,6 +336,33 @@ def test_ensure_schema_generic_failure_rolls_back_and_releases_advisory_lock():
     second.commit()
     second.close()
     assert acquired is True
+
+
+class _TeamCursor(psycopg2.extensions.cursor):
+    """A cursor class of the team's, as OpenTelemetry's psycopg2 instrumentation installs one."""
+
+    seen: list[tuple] = []
+
+    def execute(self, *args):
+        self.seen.append(args)
+        return super().execute(*args)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("cursor_class", [psycopg2.extensions.cursor, _TeamCursor])
+def test_a_connection_with_its_own_cursor_class_still_reports_its_queries(cursor_class, monkeypatch):
+    monkeypatch.setattr(_TeamCursor, "seen", [])
+    adapter = PostgresAdapter(psycopg2.connect(cursor_factory=cursor_class, **PG))
+    heard = []
+    try:
+        with listening_to_queries(heard.append):
+            assert adapter.fetch("SELECT generate_series(1, 3) AS n").num_rows == 3
+    finally:
+        adapter.close()
+    assert [(q.kind, q.rows) for q in heard] == [("SELECT", 3)]
+    if cursor_class is _TeamCursor:
+        # Exactly what the adapter passed: no parameters is not the parameter None.
+        assert _TeamCursor.seen == [("SELECT generate_series(1, 3) AS n",)]
 
 
 # --- python-csv node end-to-end: real minio -> run_node -> real postgres ---

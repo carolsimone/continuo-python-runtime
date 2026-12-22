@@ -5,7 +5,10 @@ shows a bring-your-own adapter how to use it, and checks with two broken
 adapters that the suite really catches a non-atomic append and an upsert that
 loses rows.
 """
+import pyarrow as pa
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from continuo_engine_contract.port import (
     AppendCapable,
@@ -16,6 +19,7 @@ from continuo_engine_contract.port import (
     UpsertCapable,
     WarehouseAdapter,
 )
+from continuo_engine_contract.queries import timed_query
 from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
     AppendConformance,
@@ -23,6 +27,7 @@ from continuo_engine_contract.testing.conformance import (
     DependentsConformance,
     DependentsRemovalConformance,
     IntrospectionConformance,
+    QueryTimingConformance,
     UpsertConformance,
     canonical,
 )
@@ -200,6 +205,62 @@ class TestMemoryDependents(_ReadsMemory, DependentsConformance):
 
 class TestMemoryDependentsRemoval(_ReadsMemory, DependentsRemovalConformance):
     pass
+
+
+class _TimedWarehouse(_MemoryWarehouse):
+    """Answers the suite's plain reads and reports every query it stands for."""
+
+    def _read(self, sql):
+        ref = sqlglot.parse_one(sql).find(exp.Table)
+        rows = self.tables[(ref.db, ref.name)]["rows"]
+        names = [column.name for column in sqlglot.parse_one(sql).selects if isinstance(column, exp.Column)]
+        return pa.table({name: [row[name] for row in rows] for name in names})
+
+    def fetch(self, sql):
+        with timed_query("SELECT", system="memory") as answer:
+            data = self._read(sql)
+            answer.rows = data.num_rows
+        return data
+
+    def load(self, schema, table, data):
+        with timed_query("INSERT", system="memory", table=f"{schema}.{table}") as answer:
+            super().load(schema, table, data)
+            answer.rows = data.num_rows
+
+
+class TestMemoryQueryTiming(QueryTimingConformance):
+    @pytest.fixture
+    def adapter(self):
+        return _TimedWarehouse()
+
+
+class _LazyTimingWarehouse(_TimedWarehouse):
+    """Stops the clock before the rows are back, so it reports no row count."""
+
+    def fetch(self, sql):
+        with timed_query("SELECT", system="memory"):
+            pass
+        return self._read(sql)
+
+
+class _TableLeakingWarehouse(_TimedWarehouse):
+    """Reports the read itself as the table."""
+
+    def fetch(self, sql):
+        with timed_query("SELECT", system="memory", table=sql) as answer:
+            data = self._read(sql)
+            answer.rows = data.num_rows
+        return data
+
+
+@pytest.mark.parametrize("broken,case,message", [
+    (_LazyTimingWarehouse, "test_a_read_is_one_select_timed_from_sent_to_last_row_back", "reported as"),
+    (_LazyTimingWarehouse, "test_a_read_that_fails_is_reported_as_failed", "reported as"),
+    (_TableLeakingWarehouse, "test_no_report_holds_sql_text", "hold a piece of the SQL"),
+])
+def test_the_suite_catches_a_query_reported_wrongly(broken, case, message):
+    with pytest.raises(AssertionError, match=message):
+        getattr(QueryTimingConformance(), case)(broken(), "conf")
 
 
 class _PrefixMatchingWarehouse(_MemoryWarehouse):

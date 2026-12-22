@@ -91,3 +91,12 @@ validation, Arrow table construction from rows); DDL/transactional behavior
 verified against a live postgres:16 engine in
 `tests/test_integration_runtime_postgres.py` and
 `tests/test_integration_postgres_validation.py`.
+
+## Query times
+
+The adapter reports each statement with the engine contract's `timed_query`,
+from sent to last row back, with the row count psycopg2 gives. A large insert
+goes out in pages of 1,000 rows, and each page is one query. The timing wraps
+the cursor the connection hands out, so a connection with a cursor class of its
+own, such as the one OpenTelemetry's psycopg2 instrumentation installs, keeps it
+and is timed all the same.

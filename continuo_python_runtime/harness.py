@@ -47,6 +47,7 @@ from continuo_python_runtime.errors import (
     LoadError,
     ScriptError,
 )
+from continuo_python_runtime.node_telemetry import node_telemetry
 from continuo_python_runtime.shape import shape_diff
 
 logger = logging.getLogger("continuo_python_runtime.harness")
@@ -223,23 +224,38 @@ def _validate_config_early(adapter: Any, node: Node) -> None:
 
 
 def _produce_from_script(
-    node: Node, adapter: Any, app_root: Path, reader: CsvSourceReader | None
+    node: Node,
+    adapter: Any,
+    app_root: Path,
+    reader: CsvSourceReader | None,
+    code_starts: Callable[[], None],
 ) -> Any:
-    """Import the node's script and return its ``run(ctx)`` result as Arrow."""
+    """Import the node's script and return its ``run(ctx)`` result as Arrow.
+
+    The import is part of the runtime's start: the node's code starts at ``run``.
+    """
     with contextlib.redirect_stdout(sys.stderr):
         module = load_script(node, app_root)
     ctx = RunContext(node, adapter)
+    code_starts()
     return to_arrow(_execute_script(module, ctx))
 
 
 def _produce_from_csv(
-    node: Node, adapter: Any, app_root: Path, reader: CsvSourceReader | None
+    node: Node,
+    adapter: Any,
+    app_root: Path,
+    reader: CsvSourceReader | None,
+    code_starts: Callable[[], None],
 ) -> Any:
-    """Load the node's declared csv source."""
+    """Load the node's declared csv source, which is the whole work of its kind."""
+    code_starts()
     return produce_csv(node, reader=reader)
 
 
-_PRODUCERS: dict[str, Callable[[Node, Any, Path, CsvSourceReader | None], Any]] = {
+_PRODUCERS: dict[
+    str, Callable[[Node, Any, Path, CsvSourceReader | None, Callable[[], None]], Any]
+] = {
     "python-node": _produce_from_script,
     "python-api": _produce_from_script,
     "python-csv": _produce_from_csv,
@@ -328,9 +344,24 @@ def run_node(
     ``reader`` is threaded into the python-csv producer instead of letting
     it pick a reader via ``reader_for``; the script producer ignores it.
 
+    With ``CONTINUO_NODE_TELEMETRY_FOLDER`` in ``env``, the run writes node
+    telemetry there, from connecting to the warehouse until the connection is
+    closed (:mod:`continuo_python_runtime.node_telemetry`).
+
     Returns 0 on success, 1 on any :class:`HarnessError`, which includes a
     contracts folder that holds a YAML file that is not a ``*.odcs.yaml`` contract.
     """
+    with node_telemetry(env) as code_starts:
+        return _run_node(env, adapter, reader, code_starts)
+
+
+def _run_node(
+    env: Mapping[str, str],
+    adapter: Any,
+    reader: CsvSourceReader | None,
+    code_starts: Callable[[], None],
+) -> int:
+    """:func:`run_node`'s work; ``code_starts`` marks the moment the node's code starts."""
     node_id = env.get("NODE_ID") or ""
     active_adapter: Any = None
     try:
@@ -370,7 +401,7 @@ def run_node(
         _validate_config_early(active_adapter, node)
         writer = _writer_for(active_adapter, node)
 
-        table = _PRODUCERS[node.kind](node, active_adapter, app_root, reader)
+        table = _PRODUCERS[node.kind](node, active_adapter, app_root, reader, code_starts)
 
         conformed = conform(table, node.output_columns, node.extra_columns)
 

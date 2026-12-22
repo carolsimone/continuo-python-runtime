@@ -158,6 +158,14 @@ Not applicable here: postgres `indexes`; trino `format` and `format_version`
 counterpart and is replaced by the bounded conflict retry; the trino table swap
 is replaced by the single `DELETE` + `INSERT` transaction.
 
+## Query times
+
+The session reports each statement with the engine contract's `timed_query`.
+DuckDB runs a `SELECT` while its rows are fetched, so the time ends after the
+fetch. DuckDB gives a row count for a write; the rows of a `SELECT` are counted.
+Connecting is several statements (the extensions, the S3 secret, the `ATTACH`
+of the lake), and each one is reported.
+
 ## Layout of the code
 
 `domain/` (pure rules) <- `application/` (use cases, `LakeGateway` port) <-

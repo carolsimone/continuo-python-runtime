@@ -15,6 +15,11 @@ from continuo_trino_adapter.adapter import TrinoAdapter
 
 
 class _Cursor:
+    # As on a trino cursor whose query returned rows, or gave no count.
+    description = None
+    update_type = None
+    rowcount = -1
+
     def __init__(self, rows, log):
         self._rows = rows
         self._log = log

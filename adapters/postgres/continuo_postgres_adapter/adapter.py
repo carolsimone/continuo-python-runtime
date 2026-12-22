@@ -25,6 +25,10 @@ several statements atomically (``build_empty_from_columns``, ``check_binds``,
 ``BEGIN``/``COMMIT``, with a ``ROLLBACK`` on the error path so a mid-sequence
 failure leaves no partial change and no aborted transaction behind for the
 next call on the same connection.
+
+Every query is reported through the contract's ``timed_query``, by the
+``execute`` of the cursor every method takes from ``_cursor``, so a new
+statement sent that way is timed without asking for it.
 """
 import contextlib
 import hashlib
@@ -48,6 +52,10 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
+)
+from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
+    query_kind,
+    timed_query,
 )
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
@@ -392,9 +400,9 @@ def _insert_rows(
         pg_sql.Identifier(table),
         pg_sql.SQL(", ").join(pg_sql.Identifier(c) for c in columns),
     )
-    statement = prefix.as_string(cur).replace("%", "%%") + " VALUES %s"
+    statement = prefix.as_string(cur.connection).replace("%", "%%") + " VALUES %s"
     if suffix is not None:
-        statement += " " + suffix.as_string(cur).replace("%", "%%")
+        statement += " " + suffix.as_string(cur.connection).replace("%", "%%")
     execute_values(cur, statement, values, page_size=_INSERT_PAGE_SIZE)
 
 
@@ -573,6 +581,62 @@ def _dependent_kind(catalog: str, subkind: str) -> str:
     return {"pg_constraint": "constraint", "pg_policy": "policy", "pg_rewrite": "rule"}.get(catalog, "other")
 
 
+# Statements about the transaction, never about a table.
+_TRANSACTION_KINDS = frozenset({"BEGIN", "COMMIT", "ROLLBACK"})
+
+
+def _own_kind(query: Any) -> str:
+    """The kind of one of the adapter's own statements.
+
+    A composed statement starts with literal SQL, and a page of
+    ``execute_values`` is bytes that hold every row, so neither is rendered or
+    decoded whole.
+    """
+    while isinstance(query, pg_sql.Composed):
+        query = query.seq[0]
+    if isinstance(query, pg_sql.SQL):
+        query = query.string
+    if isinstance(query, bytes):
+        query = query[:32].decode("ascii", "replace")
+    return str(query_kind(query))
+
+
+class _TimedCursor:
+    """A cursor of the connection, with each query it sends reported (``continuo_engine_contract.queries``).
+
+    It wraps the cursor instead of giving the connection a cursor class,
+    because the connection may have one already: OpenTelemetry's psycopg2
+    instrumentation installs its own when a team turns it on.
+
+    ``execute`` returns once the client holds every row of the answer, so it
+    spans the query from sent to last row back. ``execute_values`` sends each
+    of its pages through here too: a page is one query. ``rowcount`` is the
+    number of rows the query returned or wrote, -1 for a statement that does
+    neither.
+    """
+
+    def __init__(self, cursor: Any, table: str | None, declared_read: bool) -> None:
+        self._cursor = cursor
+        # The ``schema.table`` the statements are about.
+        self.table = table
+        # Whether they are a declared read, whose text can begin with a
+        # comment, a WITH or a parenthesis, and is always one SELECT.
+        self._declared_read = declared_read
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def execute(self, query: Any, *params: Any) -> None:
+        # *params* is psycopg2's one optional argument, forwarded only when given.
+        kind = "SELECT" if self._declared_read else _own_kind(query)
+        table = None if kind in _TRANSACTION_KINDS else self.table
+        with timed_query(kind, system="postgresql", table=table) as answer:
+            self._cursor.execute(query, *params)
+            rows = self._cursor.rowcount
+            if rows >= 0:
+                answer.rows = rows
+
+
 class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection):
     """WarehouseAdapter speaking postgres over a psycopg2 connection."""
 
@@ -581,6 +645,12 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
     def __init__(self, conn: "psycopg2.extensions.connection") -> None:
         self._conn = conn
         self._conn.autocommit = True
+
+    @contextlib.contextmanager
+    def _cursor(self, table: str | None = None, *, declared_read: bool = False) -> Iterator[Any]:
+        """A cursor whose queries are reported as being about *table* (``schema.table``)."""
+        with self._conn.cursor() as cur:
+            yield _TimedCursor(cur, table, declared_read)
 
     @classmethod
     def required_env(cls) -> list[str]:
@@ -647,13 +717,14 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         not a future caller ever constructs this adapter over a
         non-autocommit connection.
         """
-        with self._conn.cursor() as cur:
+        with self._cursor("pg_catalog.pg_namespace") as cur:
             cur.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %s", (schema,))
             present = cur.fetchone() is not None
             self._conn.commit()
             if present:
                 logger.info("schema %s exists", schema)
                 return
+            cur.table = None  # the lock and the CREATE SCHEMA are about no table
             cur.execute("SELECT pg_advisory_lock(hashtext(%s))", (schema,))
             self._conn.commit()
             try:
@@ -678,7 +749,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
 
     def drop_schema(self, schema: str) -> None:
         """Idempotently drop *schema* and everything in it; no-op if absent."""
-        with self._conn.cursor() as cur:
+        with self._cursor() as cur:
             stmt = pg_sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
                 pg_sql.Identifier(schema)
             )
@@ -691,7 +762,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         """Create ``schema.table`` empty, shaped by the compiled SELECT."""
         # Strip any trailing terminator so the SELECT nests cleanly inside AS ( ... ).
         inner = compiled_sql.strip().rstrip(";").strip()
-        with self._conn.cursor() as cur:
+        with self._cursor(f"{schema}.{table}") as cur:
             cur.execute(
                 pg_sql.SQL("DROP TABLE IF EXISTS {}.{}").format(
                     pg_sql.Identifier(schema), pg_sql.Identifier(table)
@@ -707,7 +778,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
 
     def build_empty_from_prod(self, candidate_schema: str, prod_schema: str, table: str) -> None:
         """Create ``candidate_schema.table`` empty, shaped like ``prod_schema.table``."""
-        with self._conn.cursor() as cur:
+        with self._cursor(f"{candidate_schema}.{table}") as cur:
             cur.execute(
                 pg_sql.SQL("DROP TABLE IF EXISTS {}.{}").format(
                     pg_sql.Identifier(candidate_schema), pg_sql.Identifier(table)
@@ -742,7 +813,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
             validate_column_type(col["type"])
         col_ddl = _column_ddl(columns)
         indexes = _validated_indexes(config, table, [col["name"] for col in columns])
-        with self._conn.cursor() as cur:
+        with self._cursor(f"{schema}.{table}") as cur:
             # Postgres DDL is transactional, so the drop, the create and every
             # index either all land or none do. Without this, an index postgres
             # refuses — a missing operator class for the column's type, say,
@@ -799,7 +870,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         # shape by parsing first.
         ensure_single_read(sql, dialect="postgres")
         inner = sql.strip().rstrip(";").strip()
-        with self._conn.cursor() as cur:
+        with self._cursor() as cur:
             logger.info("bind-checking read via EXPLAIN")
             # Layer 2. Backstop: even if the gate is ever bypassed, the engine
             # itself refuses to mutate.
@@ -829,7 +900,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
 
     def fetch(self, sql: str) -> "pa.Table":
         """Execute one declared read and return the result as an Arrow table."""
-        with self._conn.cursor() as cur:
+        with self._cursor(declared_read=True) as cur:
             try:
                 cur.execute(sql)
                 colnames = [d.name for d in cur.description] if cur.description else []
@@ -854,7 +925,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         Raises:
             LookupError: If the table does not exist (or this role cannot see it).
         """
-        with self._conn.cursor() as cur:
+        with self._cursor("information_schema.columns") as cur:
             cur.execute(
                 "SELECT c.column_name, c.is_nullable, format_type(a.atttypid, a.atttypmod) "
                 "FROM information_schema.columns c "
@@ -882,7 +953,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         query = pg_sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{})").format(
             pg_sql.Identifier(schema), pg_sql.Identifier(table)
         )
-        with self._conn.cursor() as cur:
+        with self._cursor(f"{schema}.{table}") as cur:
             try:
                 cur.execute(query)
             except (pg_errors.UndefinedTable, pg_errors.InvalidSchemaName) as exc:
@@ -916,7 +987,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         under-reports; a schema holding two tables that differ only by case
         lists the dependents of both. A missing table or schema gives no objects.
         """
-        with self._conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(_DEPENDENTS_SQL, {"schema": schema, "table": table})
             rows = cur.fetchall()
         return Dependents(
@@ -1005,7 +1076,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
             pg_sql.Identifier(table),
             elements,
         )
-        with self._conn.cursor() as cur:
+        with self._cursor(f"{schema}.{table}") as cur:
             cur.execute("BEGIN")
             try:
                 logger.info("ensuring table %s.%s exists", schema, table)
@@ -1024,14 +1095,14 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
                 raise
 
     @contextlib.contextmanager
-    def _transaction(self, operation: str) -> Iterator[Any]:
-        """Run the body on one cursor inside an explicit ``BEGIN``/``COMMIT``.
+    def _transaction(self, operation: str, table: str) -> Iterator[Any]:
+        """Run the body, about *table*, on one cursor inside an explicit ``BEGIN``/``COMMIT``.
 
         Any error rolls back and re-raises. A rollback that fails as well is
         only logged, so the caller sees the original error and the session is
         never left in an aborted transaction.
         """
-        with self._conn.cursor() as cur:
+        with self._cursor(table) as cur:
             cur.execute("BEGIN")
             try:
                 yield cur
@@ -1053,7 +1124,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         (``BEGIN``) rather than relying on an implicit one, matching every
         other multi-statement method on this class under ``autocommit = True``.
         """
-        with self._transaction("load") as cur:
+        with self._transaction("load", f"{schema}.{table}") as cur:
             cur.execute(
                 pg_sql.SQL("TRUNCATE {}.{}").format(
                     pg_sql.Identifier(schema), pg_sql.Identifier(table)
@@ -1073,7 +1144,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         if not data.num_rows:
             logger.info("append of 0 rows into %s.%s: nothing to write", schema, table)
             return
-        with self._transaction("append") as cur:
+        with self._transaction("append", f"{schema}.{table}") as cur:
             logger.info("appending %d row(s) into %s.%s", data.num_rows, schema, table)
             _insert_rows(cur, schema, table, data)
 
@@ -1094,7 +1165,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         if not data.num_rows:
             logger.info("upsert of 0 rows into %s.%s: nothing to write", schema, table)
             return
-        with self._transaction("upsert") as cur:
+        with self._transaction("upsert", f"{schema}.{table}") as cur:
             logger.info(
                 "upserting %d row(s) into %s.%s on (%s)",
                 data.num_rows, schema, table, ", ".join(primary_key),

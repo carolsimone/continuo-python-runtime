@@ -144,6 +144,23 @@ def test_the_warehouse_check_runs_against_every_engines_real_warehouse():
         )
 
 
+def test_every_engines_smoke_node_runs_with_telemetry_and_its_spans_are_checked():
+    """An image whose nodes write no telemetry still passes on rows alone, so the spans are asserted too."""
+    engines = sorted(p.name for p in (ROOT / "adapters").iterdir() if (p / "tests").is_dir())
+    steps = _smoke_steps()
+    for engine in engines:
+        (run,) = [step for step in steps if step.startswith(f"      - name: Run smoke node ({engine})")]
+        assert "-e CONTINUO_NODE_TELEMETRY_FOLDER=/telemetry" in run, (
+            f"the smoke node of engine {engine!r} runs without node telemetry"
+        )
+        assert '-v "$RUNNER_TEMP/node-telemetry:/telemetry"' in run
+    checks = [i for i, step in enumerate(steps) if "node-telemetry/python-runtime-spans.jsonl" in step]
+    assert len(checks) == 1, "image-smoke.yml must check the spans file in one step, for every engine"
+    assert "\n        if:" not in steps[checks[0]], "the check of the spans must run for every engine"
+    last_run = max(i for i, step in enumerate(steps) if "- name: Run smoke node (" in step)
+    assert checks[0] > last_run, "the spans can only be checked once the node has run"
+
+
 def test_the_image_workflow_runs_when_the_image_tests_or_pins_change():
     for path in ("tests/test_image_smoke_validation.py", "image-requirements-*.txt", "scripts/**"):
         assert f'"{path}"' in IMAGES, f"images.yml pull_request paths do not include {path}"

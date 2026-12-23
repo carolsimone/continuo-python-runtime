@@ -13,7 +13,7 @@ name: image-smoke
 #      with exit 1 and reason warehouse_unreachable with a wrong password
 #      (postgres, duckdb) or a closed port (trino)
 #   3. the smoke node tests/smoke/node_smoke against the same stack, asserting
-#      the success sentinel and 3 rows
+#      the success sentinel, 3 rows, and the spans it writes as node telemetry
 #   4. duckdb only: the baked extensions load offline as uid 65532
 #
 # mode=tar     the image is `image.tar` in artifact `image_artifact`
@@ -108,6 +108,13 @@ jobs:
       - name: Sync
         run: uv sync --all-packages --all-groups
 
+      # The image's user (uid 65532) is not the runner's, so the folder that the
+      # smoke node writes its telemetry into is open to every user.
+      - name: Make the node telemetry folder
+        run: |
+          mkdir "$RUNNER_TEMP/node-telemetry"
+          chmod 777 "$RUNNER_TEMP/node-telemetry"
+
       # ---- postgres -------------------------------------------------------
       - name: Image smoke tests (postgres)
         if: inputs.engine == 'postgres'
@@ -148,6 +155,8 @@ jobs:
         run: |
           docker run --rm --network host \
             -v "$PWD/tests/smoke/node_smoke:/app" \
+            -v "$RUNNER_TEMP/node-telemetry:/telemetry" \
+            -e CONTINUO_NODE_TELEMETRY_FOLDER=/telemetry \
             -e NODE_ID=python-node.smoke.analytics.smoke \
             -e TABLE_NAME=smoke \
             -e TARGET_SCHEMA=analytics \
@@ -210,6 +219,8 @@ jobs:
         run: |
           docker run --rm \
             -v "$PWD/tests/smoke/node_smoke:/app" \
+            -v "$RUNNER_TEMP/node-telemetry:/telemetry" \
+            -e CONTINUO_NODE_TELEMETRY_FOLDER=/telemetry \
             -e NODE_ID=python-node.smoke.analytics.smoke \
             -e TABLE_NAME=smoke \
             -e TARGET_SCHEMA=analytics \
@@ -287,6 +298,8 @@ jobs:
         run: |
           docker run --rm --network host \
             -v "$PWD/tests/smoke/node_smoke:/app" \
+            -v "$RUNNER_TEMP/node-telemetry:/telemetry" \
+            -e CONTINUO_NODE_TELEMETRY_FOLDER=/telemetry \
             -e NODE_ID=python-node.smoke.analytics.smoke \
             -e TABLE_NAME=smoke \
             -e TARGET_SCHEMA=analytics \
@@ -311,3 +324,23 @@ jobs:
       - name: Tear down duckdb stack
         if: inputs.engine == 'duckdb' && always()
         run: docker compose -f tests/smoke/duckdb-stack/docker-compose.yml down -v
+
+      # ---- every engine ---------------------------------------------------
+      # Telemetry never fails a node, so an image that cannot write it passes
+      # every check above.
+      - name: Assert the smoke node's spans, with no SQL text
+        run: |
+          spans="$RUNNER_TEMP/node-telemetry/python-runtime-spans.jsonl"
+          test -s "$spans" || { echo "::error::the smoke node wrote no node telemetry"; exit 1; }
+          cat "$spans"
+          jq -s -e '
+            [.[].resourceSpans[].scopeSpans[].spans[]
+              | {name, rows: (.attributes // [] | map(select(.key == "db.response.returned_rows"))
+                                                | first | .value.intValue | tostring)}]
+            | (map(select(.name == "node code starts")) | length == 1)
+              and any(.[]; . == {name: "SELECT", rows: "3"})
+              and any(.[]; . == {name: "INSERT analytics.smoke", rows: "3"})
+          ' "$spans" || { echo "::error::the spans lack the code start, the read or the write"; exit 1; }
+          if grep -qiE "select id|insert into" "$spans"; then
+            echo "::error::a span holds SQL text"; exit 1
+          fi

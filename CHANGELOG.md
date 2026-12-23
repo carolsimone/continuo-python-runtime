@@ -5,6 +5,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The image smoke runs its node with `CONTINUO_NODE_TELEMETRY_FOLDER` set, on
+  every engine and both architectures, and checks the spans it writes: the
+  code start, the read and the write with their rows, and no SQL text. An
+  image that cannot write node telemetry is no longer published.
+
 ## [0.22.0] - 2026-12-22
 
 **TL;DR**

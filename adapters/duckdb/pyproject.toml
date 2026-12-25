@@ -12,7 +12,7 @@ dependencies = [
     # metadata, and this adapter subclasses the contract's port directly.
     "continuo-engine-contract==0.15.0",
     "duckdb==2.0.1",
-    "pyarrow==26.0.1",
+    "pyarrow==27.0.0",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

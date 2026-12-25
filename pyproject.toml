@@ -21,7 +21,7 @@ dependencies = [
     # an exact pin therefore costs nothing and keeps the tested pair together.
     "continuo-engine-contract==0.15.0",
     "boto3==1.45.3",
-    "pyarrow==26.0.1",
+    "pyarrow==27.0.0",
     "pyyaml==6.0.5",
     # The contract library continuo's topology-controller pins too: the runtime
     # reads, checks and hashes each node's ODCS contract through it. Exact, so

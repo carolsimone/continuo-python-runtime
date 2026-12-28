@@ -540,13 +540,16 @@ OpenTelemetry. A `validation-op` writes no telemetry.
 
 The file holds [OTLP JSON](https://opentelemetry.io/docs/specs/otel/protocol/file-exporter/)
 lines, one OpenTelemetry span per line, each written the moment it ends, so a
-run that is killed leaves every query it finished:
+run that is killed leaves every query it sent:
 
 | Span | When | Attributes |
 | --- | --- | --- |
+| `query sent` | No length: the moment a query is sent. One per query, before the query's own span. | `continuo.query.kind` (the kind), `db.collection.name` (as below) |
 | `<kind> <table>`, or `<kind>` when the table is unknown | One per query the engine adapter sends, from the moment it is sent until its last row is back. It covers the whole run: connecting, the script's reads, the DDL and the write. | `db.system.name` (`postgresql`, `trino` or `duckdb`), `db.operation.name` (the kind: `SELECT`, `INSERT`, `CREATE`, …), `db.collection.name` (`schema.table`, when the runtime knows it), `db.response.returned_rows` (rows returned or written, when the engine reports them) |
 | `node code starts` | No length: the moment the node's code starts. For a script that is the call of `run(ctx)`, after the script was imported; for a `python-csv` node, the read of its CSV file. | none |
 
+- The two spans of a query share a trace id, which no other query has. A query
+  with a `query sent` and no span of its own still waited when the run ended.
 - **No SQL text** is in any span, and no error message either: a failed query
   has the status `ERROR` and nothing more.
 - A read query has no table name in its span, because it may join many tables.

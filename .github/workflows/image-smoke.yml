@@ -340,7 +340,9 @@ jobs:
             | (map(select(.name == "node code starts")) | length == 1)
               and any(.[]; . == {name: "SELECT", rows: "3"})
               and any(.[]; . == {name: "INSERT analytics.smoke", rows: "3"})
-          ' "$spans" || { echo "::error::the spans lack the code start, the read or the write"; exit 1; }
+              and (map(select(.name == "query sent")) | length)
+                  == (map(select(.name != "query sent" and .name != "node code starts")) | length)
+          ' "$spans" || { echo "::error::the spans lack the code start, the read, the write or a query's line from when it was sent"; exit 1; }
           if grep -qiE "select id|insert into" "$spans"; then
             echo "::error::a span holds SQL text"; exit 1
           fi

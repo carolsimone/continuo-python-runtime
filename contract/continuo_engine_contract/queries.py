@@ -2,10 +2,12 @@
 
 An adapter wraps every query in :func:`timed_query`, from the moment it is sent
 until its last row is back, and names what it knows: the kind, the table and
-the rows. Whoever runs the adapter hears each one, once it ended, through
-:func:`listening_to_queries`: the runtime writes them as node telemetry. With
-no listener nothing is measured, and an adapter that reports nothing still runs
-every node; its nodes only have no query times.
+the rows. Whoever runs the adapter hears each one through
+:func:`listening_to_queries`, when it is sent and again once it ended: the
+runtime writes both down as node telemetry, so a run that is killed while a
+query waits leaves that query too. With no listener nothing is measured, and an
+adapter that reports nothing still runs every node; its nodes only have no query
+times.
 
 A report must never hold SQL text. The kind is one of :data:`QUERY_KINDS` or
 ``OTHER``, whatever the adapter passes, and an error is reported as ``failed``
@@ -20,6 +22,7 @@ still listens when the query ends.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import logging
 import re
 import time
@@ -40,22 +43,33 @@ QUERY_KINDS: frozenset[str] = frozenset({
 _FIRST_WORD = re.compile(r"\s*(\w+)")
 
 
-@dataclass(frozen=True)
-class TimedQuery:
-    """One query an adapter sent, once its last row is back or it failed.
+@dataclass(frozen=True, kw_only=True)
+class SentQuery:
+    """One query an adapter sent, at the moment it was sent.
 
-    *system* is the engine's name in OpenTelemetry's database conventions
-    (``db.system.name``), such as ``postgresql``. *table* is ``schema.table``,
-    None when the query has no table or the adapter does not know it. *rows* is
-    how many rows the query returned or wrote, None when the engine did not say.
-    *sent_at* and *answered_at* are Unix times in nanoseconds; their difference
-    comes from a monotonic clock, so a clock correction never bends it.
+    *id* tells the queries of this process apart: the :class:`TimedQuery` of the
+    same query has it too. *system* is the engine's name in OpenTelemetry's
+    database conventions (``db.system.name``), such as ``postgresql``. *table* is
+    ``schema.table``, None when the query has no table or the adapter does not
+    know it. *sent_at* is a Unix time in nanoseconds.
     """
 
+    id: int
     system: str
     kind: str
     table: str | None
     sent_at: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class TimedQuery(SentQuery):
+    """The same query once its last row is back or it failed.
+
+    *answered_at* is a Unix time in nanoseconds; its difference to *sent_at*
+    comes from a monotonic clock, so a clock correction never bends it. *rows* is
+    how many rows the query returned or wrote, None when the engine did not say.
+    """
+
     answered_at: int
     rows: int | None
     failed: bool
@@ -69,6 +83,7 @@ class QueryAnswer:
 
 
 QueryListener = Callable[[TimedQuery], None]
+SentQueryListener = Callable[[SentQuery], None]
 
 
 @dataclass(frozen=True, eq=False)
@@ -76,12 +91,15 @@ class _Registration:
     """One running body of :func:`listening_to_queries`, equal only to itself."""
 
     listener: QueryListener
+    when_sent: SentQueryListener | None
 
 
 # The bodies running now, the last to start last. Each step on it is one list
 # operation, atomic under the GIL, so it needs no lock: a process forked while
 # another thread held one would inherit it locked for good.
 _registrations: list[_Registration] = []
+
+_ids = itertools.count(1)
 
 
 def query_kind(statement: str) -> str:
@@ -97,7 +115,7 @@ def query_kind(statement: str) -> str:
 
 @contextlib.contextmanager
 def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator[QueryAnswer]:
-    """Time the one query the body sends, and report it when the body ends.
+    """Time the one query the body sends, and report it as the body starts and when it ends.
 
     The body sends the query, fetches every row the engine returns, and sets
     ``rows`` on the yielded :class:`QueryAnswer` when the engine reports a
@@ -110,44 +128,51 @@ def timed_query(kind: str, *, system: str, table: str | None = None) -> Iterator
         yield answer
         return
     (sent_under,) = newest
-    sent_at = time.time_ns()
-    started = time.perf_counter_ns()
+    sent = SentQuery(
+        id=next(_ids),
+        system=system,
+        kind=kind if kind in QUERY_KINDS else OTHER,
+        table=table,
+        sent_at=time.time_ns(),
+    )
+    if sent_under.when_sent is not None:
+        _report(sent_under, sent_under.when_sent, sent)
+    started = time.perf_counter_ns()  # after the report, whose time is not the query's
     failed = True
     try:
         yield answer
         failed = False
     finally:
-        answered_at = sent_at + time.perf_counter_ns() - started
-        _report(sent_under, TimedQuery(
-            system=system,
-            kind=kind if kind in QUERY_KINDS else OTHER,
-            table=table,
-            sent_at=sent_at,
-            answered_at=answered_at,
-            rows=answer.rows,
-            failed=failed,
+        answered_at = sent.sent_at + time.perf_counter_ns() - started
+        _report(sent_under, sent_under.listener, TimedQuery(
+            **vars(sent), answered_at=answered_at, rows=answer.rows, failed=failed,
         ))
 
 
-def _report(sent_under: _Registration, query: TimedQuery) -> None:
-    if sent_under not in _registrations:  # it stopped listening while the query ran
+def _report[Q: SentQuery](sent_under: _Registration, listener: Callable[[Q], None], query: Q) -> None:
+    if sent_under not in _registrations:  # it stopped listening since the query was sent
         return
     try:
-        sent_under.listener(query)
+        listener(query)
     except Exception:
         logger.warning("could not record a %s query", query.kind, exc_info=True)
 
 
 @contextlib.contextmanager
-def listening_to_queries(listener: QueryListener) -> Iterator[None]:
+def listening_to_queries(
+    listener: QueryListener, *, when_sent: SentQueryListener | None = None
+) -> Iterator[None]:
     """Call *listener* with each query sent and ended while the body runs, on the thread that sent it.
+
+    *when_sent* is called with each query before the adapter sends it, on the
+    same thread, so what it does delays the query.
 
     Bodies may overlap, nested or on two threads, and end in any order. Of those
     running when a query is sent, the last to start hears it, or none does when
     that one ended before the query. A query that ends on another thread at the
     moment the body does may be heard just after it.
     """
-    registration = _Registration(listener)
+    registration = _Registration(listener, when_sent)
     _registrations.append(registration)
     try:
         yield

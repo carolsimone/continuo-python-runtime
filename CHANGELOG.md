@@ -5,6 +5,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Node telemetry writes a query down when it is sent too: a `query sent` span of
+  no length, with the query's kind and its table, in the trace of the query's
+  own span. So a run that is stopped or killed while a query waits leaves that
+  query in the file, where before it left nothing of it. A reader that does not
+  know the line passes over it. The file holds about twice as many bytes for each
+  query.
+- `continuo_engine_contract.queries`: `listening_to_queries` takes `when_sent`, a
+  second listener that hears each query as a `SentQuery` before the adapter sends
+  it. The `TimedQuery` of the same query has the same `id`. An adapter that uses
+  `timed_query` needs no change.
+
 ### Changed
 
 - The image smoke runs its node with `CONTINUO_NODE_TELEMETRY_FOLDER` set, on

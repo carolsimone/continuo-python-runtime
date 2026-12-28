@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-28
+
+**TL;DR**
+
+- Node telemetry tells of a query when it is sent, and not only once it has
+  ended. So a node that is stopped while a query waits leaves that query in its
+  file, and continuo can name the query a running node waits for. That needs the
+  continuo release after 0.28.0; an older one passes over the new line.
+- Projects need no change.
+
+Versions: runtime 0.23.0 (pins continuo-contracts 0.5.0), engine contract 0.16.0, postgres adapter 0.7.1, trino adapter 0.9.1, duckdb adapter 0.8.1.
+
 ### Added
 
 - Node telemetry writes a query down when it is sent too: a `query sent` span of

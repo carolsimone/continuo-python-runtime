@@ -709,14 +709,21 @@ executor runs it as a Kubernetes Job:
   `schema_version` and the five standard keys stay frozen.
 - **Node telemetry**: when continuo sets `CONTINUO_NODE_TELEMETRY_FOLDER`, the
   harness writes `python-runtime-spans.jsonl` in that folder: OTLP JSON lines,
-  one span per line, flushed as each span ends. There is one `CLIENT` span per
-  warehouse query, from sent to last row back, with `db.system.name`,
+  one span per line, flushed as each span ends. A warehouse query has two. The
+  first has no length and is named `query sent`: it is written before the query is
+  sent, with the kind in `continuo.query.kind`, `db.collection.name` when the table
+  is known, and never `db.operation.name`, so a reader that takes each span with
+  that attribute for an ended query passes over it. The second is a `CLIENT` span,
+  from sent to last row back, with `db.system.name`,
   `db.operation.name`, `db.collection.name` when the table is known and
   `db.response.returned_rows` when the engine reports a count; a failed query
   has the status `ERROR` with no message. One span of no length, named
   `node code starts`, marks the call of `run(ctx)`, after the script was
-  imported, or the start of the CSV read of a `python-csv` node. Every span is
-  a root with its own trace id, under the resource
+  imported, or the start of the CSV read of a `python-csv` node. Each query
+  has a trace id of its own, with its `CLIENT` span as the root and `query sent`
+  as its child, so a reader joins the two by the trace id; a query with no `CLIENT`
+  span still waited when the run ended, or the span could not be written. The code
+  start is a root with a trace id of its own. Every span is under the resource
   `service.name=continuo-python-runtime`. No span holds SQL text. The folder
   must exist: the harness never creates it, and a folder it cannot write is a
   logged warning, not a failed node. The `OTEL_*` variables of the node's own

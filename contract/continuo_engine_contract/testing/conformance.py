@@ -59,6 +59,7 @@ from continuo_engine_contract.port import (
 from continuo_engine_contract.queries import (
     OTHER,
     QUERY_KINDS,
+    SentQuery,
     TimedQuery,
     listening_to_queries,
 )
@@ -338,18 +339,21 @@ class CheckBindsConformance(ConformanceBase):
 class QueryTimingConformance(ConformanceBase):
     """For an adapter that reports its queries (:func:`continuo_engine_contract.queries.timed_query`).
 
-    An adapter reports every query it sends, once, when its last row is back or
-    it failed. These cases check it on a declared read, which is one ``SELECT``
-    with its row count and no table, and on ``load``, which reports its table
-    (``schema.table``) and the rows it wrote; and that no report of either
-    holds SQL text.
+    An adapter reports every query it sends twice: when it sends it, and when its
+    last row is back or it failed. These cases check it on a declared read, which
+    is one ``SELECT`` with its row count and no table, and on ``load``, which
+    reports its table (``schema.table``) and the rows it wrote; and that no report
+    of either holds SQL text.
     """
 
     def heard(self, operation: Any) -> list[TimedQuery]:
         """The queries reported while ``operation()`` runs, in the order they ended."""
+        sent: list[SentQuery] = []
         queries: list[TimedQuery] = []
-        with listening_to_queries(queries.append):
+        with listening_to_queries(queries.append, when_sent=sent.append):
             operation()
+        if sorted(query.id for query in sent) != sorted(query.id for query in queries):
+            raise AssertionError(f"the queries reported when they were sent are {sent}, and when they ended {queries}")
         for query in queries:
             if query.kind not in QUERY_KINDS | {OTHER} or not query.system:
                 raise AssertionError(f"{query} names no kind of the closed list, or no engine")

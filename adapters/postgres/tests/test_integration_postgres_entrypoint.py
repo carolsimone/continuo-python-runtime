@@ -78,23 +78,30 @@ def _block(proc: subprocess.CompletedProcess) -> dict:
 
 
 def _telemetry(folder: Path) -> list[tuple[str, int | None]]:
-    """The name and the rows of each span in *folder*'s one file, in the order written."""
+    """The name and the rows of each query and of the code start in *folder*'s one file, in the order written.
+
+    A query is written when it is sent and again when it ended. It has its place by the second line.
+    """
     (file,) = folder.iterdir()
     found = []
+    sent = {}
     for line in file.read_text(encoding="utf-8").splitlines():
         (resource,) = json.loads(line)["resourceSpans"]
         (scope,) = resource["scopeSpans"]
         (span,) = scope["spans"]
         assert int(span["startTimeUnixNano"]) <= int(span["endTimeUnixNano"]) and span["status"] == {}
         values = {a["key"]: next(iter(a["value"].values())) for a in span.get("attributes", [])}
+        if span["name"] == "query sent":
+            sent[span["traceId"]] = values
+            continue
         rows = values.pop("db.response.returned_rows", None)
         found.append((span["name"], None if rows is None else int(rows)))
         if span["name"] != "node code starts":
             kind, _, table = span["name"].partition(" ")
-            assert values == {
-                "db.system.name": SYSTEM, "db.operation.name": kind,
-                **({"db.collection.name": table} if table else {}),
-            }
+            target = {"db.collection.name": table} if table else {}
+            assert values == {"db.system.name": SYSTEM, "db.operation.name": kind, **target}
+            assert sent.pop(span["traceId"]) == {"continuo.query.kind": kind, **target}
+    assert sent == {}, "a query was sent and never ended"
     return found
 
 

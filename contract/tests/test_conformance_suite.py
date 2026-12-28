@@ -253,7 +253,22 @@ class _TableLeakingWarehouse(_TimedWarehouse):
         return data
 
 
+class _NeverEndingWarehouse(_TimedWarehouse):
+    """Reports a read when it is sent, and never when it ends."""
+
+    def __init__(self):
+        super().__init__()
+        self.open = []  # a timed_query that nothing holds would end as it is collected
+
+    def fetch(self, sql):
+        query = timed_query("SELECT", system="memory")
+        query.__enter__()
+        self.open.append(query)
+        return self._read(sql)
+
+
 @pytest.mark.parametrize("broken,case,message", [
+    (_NeverEndingWarehouse, "test_a_read_is_one_select_timed_from_sent_to_last_row_back", "when they ended"),
     (_LazyTimingWarehouse, "test_a_read_is_one_select_timed_from_sent_to_last_row_back", "reported as"),
     (_LazyTimingWarehouse, "test_a_read_that_fails_is_reported_as_failed", "reported as"),
     (_TableLeakingWarehouse, "test_no_report_holds_sql_text", "hold a piece of the SQL"),

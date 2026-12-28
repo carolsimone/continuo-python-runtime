@@ -1,8 +1,8 @@
 """Node telemetry: what one node run did and when, written into continuo's folder.
 
 Continuo names a folder in ``CONTINUO_NODE_TELEMETRY_FOLDER`` when it collects
-node telemetry. The run then writes one span per warehouse query into a file
-there, and one marker where the node's code starts
+node telemetry. The run then writes each warehouse query into a file there, when
+it is sent and again when it ended, and one marker where the node's code starts
 (:mod:`continuo_python_runtime.query_spans` holds the file's format). Without
 the variable the run writes nothing and never imports OpenTelemetry.
 
@@ -45,7 +45,7 @@ def node_telemetry(env: Mapping[str, str]) -> Iterator[Callable[[], None]]:
             spans.mark_code_start()
 
     try:
-        with listening_to_queries(spans.record):
+        with listening_to_queries(spans.record, when_sent=spans.mark_sent):
             yield mark_code_start
     finally:
         with _logged("could not close the node telemetry file"):

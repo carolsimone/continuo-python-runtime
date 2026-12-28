@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import signal
 import subprocess
 import sys
 import textwrap
@@ -73,17 +74,23 @@ def _summary(folder):
     return [(span["name"], _attributes(span)) for span in _spans(folder)]
 
 
-EXPECTED = [
-    ("node code starts", {}),
+CODE_START = [("node code starts", {})]
+READ_OF_2_ROWS = [
+    ("query sent", {"continuo.query.kind": "SELECT"}),
     ("SELECT", {"db.system.name": "fake", "db.operation.name": "SELECT", "db.response.returned_rows": 2}),
+]
+WRITE_OF_2_ROWS = [
+    ("query sent", {"continuo.query.kind": "CREATE", "db.collection.name": "analytics.t"}),
     ("CREATE analytics.t", {
         "db.system.name": "fake", "db.operation.name": "CREATE", "db.collection.name": "analytics.t",
     }),
+    ("query sent", {"continuo.query.kind": "INSERT", "db.collection.name": "analytics.t"}),
     ("INSERT analytics.t", {
         "db.system.name": "fake", "db.operation.name": "INSERT", "db.collection.name": "analytics.t",
         "db.response.returned_rows": 2,
     }),
 ]
+EXPECTED = CODE_START + READ_OF_2_ROWS + WRITE_OF_2_ROWS
 
 
 def _files(root):
@@ -99,19 +106,80 @@ def folder(tmp_path):
     return path
 
 
-def test_a_run_writes_a_span_per_query_and_marks_where_the_nodes_code_starts(harness_repo, folder):
+def test_a_run_writes_each_query_twice_and_marks_where_the_nodes_code_starts(harness_repo, folder):
     before = time.time_ns()
     assert run_node(_env(harness_repo, folder), adapter=_adapter()) == 0
     after = time.time_ns()
 
     assert _summary(folder) == EXPECTED
-    marker, *queries = _spans(folder)
-    assert marker["kind"] == SPAN_INTERNAL and {q["kind"] for q in queries} == {SPAN_CLIENT}
-    assert marker["startTimeUnixNano"] == marker["endTimeUnixNano"]
+    marker, *lines = _spans(folder)
+    sent, queries = lines[::2], lines[1::2]
+    assert {span["kind"] for span in [marker, *sent]} == {SPAN_INTERNAL}
+    assert {query["kind"] for query in queries} == {SPAN_CLIENT}
+    assert all(span["startTimeUnixNano"] == span["endTimeUnixNano"] for span in [marker, *sent])
     times = [int(s[key]) for s in _spans(folder) for key in ("startTimeUnixNano", "endTimeUnixNano")]
-    assert before <= times[0] and times[-1] <= after and times == sorted(times)
-    # Each span is a root: none is the child of a span the node's own code opened.
-    assert not any(span.get("parentSpanId") for span in _spans(folder))
+    assert before <= min(times) and max(times) <= after
+    ends = [int(span["endTimeUnixNano"]) for span in _spans(folder)]
+    assert ends == sorted(ends)
+    # The two lines of a query share the trace id, which no other query has, and its start.
+    for key in ("traceId", "startTimeUnixNano"):
+        assert [span[key] for span in sent] == [query[key] for query in queries]
+    assert len({span["traceId"] for span in [marker, *queries]}) == 1 + len(queries)
+    # A query's span is a root: none is the child of a span the node's own code opened.
+    assert not any(span.get("parentSpanId") for span in [marker, *queries])
+    assert [span["parentSpanId"] for span in sent] == [query["spanId"] for query in queries]
+
+
+def test_queries_that_wait_at_once_each_end_their_own_span(harness_repo, folder):
+    """A script may read from threads of its own, and the first query sent may be the last to end."""
+    class Reading(FakeWarehouseAdapter):
+        def fetch(self, sql):
+            with timed_query("SELECT", system="fake") as outer:
+                with timed_query("SHOW", system="fake") as inner:
+                    inner.rows = 1
+                outer.rows = 2
+            return self.tables[sql]
+
+    adapter = Reading({READ: pa.table({"id": [1, 2]})})
+    assert run_node(_env(harness_repo, folder), adapter=adapter) == 0
+    _, select_sent, show_sent, show, select, *_ = _spans(folder)
+    assert [span["name"] for span in (select_sent, show_sent, show, select)] == [
+        "query sent", "query sent", "SHOW", "SELECT",
+    ]
+    assert (_attributes(show)["db.response.returned_rows"], _attributes(select)["db.response.returned_rows"]) == (1, 2)
+    assert (show_sent["traceId"], select_sent["traceId"]) == (show["traceId"], select["traceId"])
+
+
+def test_a_run_stopped_while_a_query_waits_leaves_the_line_of_that_query(harness_repo, folder):
+    """Kubernetes stops a pod with SIGTERM, which ends the process at once: it writes nothing more."""
+    program = textwrap.dedent("""
+        import os, sys, time
+        from continuo_engine_contract.queries import timed_query
+        from continuo_python_runtime.harness import run_node
+        from tests.conftest import FakeWarehouseAdapter
+
+        class Waiting(FakeWarehouseAdapter):
+            def fetch(self, sql):
+                with timed_query("SELECT", system="fake"):
+                    print("waiting", file=sys.stderr, flush=True)
+                    time.sleep(60)
+
+        run_node(os.environ, adapter=Waiting())
+    """)
+    with subprocess.Popen(
+        [sys.executable, "-c", program], env=_process_env(_env(harness_repo, folder)), cwd=ROOT,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    ) as proc:
+        try:
+            assert "waiting\n" in iter(proc.stderr.readline, "")
+            proc.terminate()
+            assert proc.wait(timeout=30) == -signal.SIGTERM
+        finally:
+            proc.kill()
+    assert _summary(folder) == CODE_START + READ_OF_2_ROWS[:1]
+    (file,) = folder.iterdir()
+    text = file.read_text().lower()
+    assert "analytics.a" not in text and "select id" not in text
 
 
 @pytest.mark.parametrize("value", [None, ""])
@@ -157,6 +225,11 @@ def test_the_resource_names_the_runtime_and_not_the_teams_service(harness_repo, 
     assert resources == {json.dumps({"service.name": "continuo-python-runtime"})}
 
 
+def _process_env(env):
+    """The environment of a process that runs a node with *env* and imports this repository."""
+    return {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT), **env}
+
+
 def _run_in_a_process(env, after=""):
     """Run the node in a process of its own, and return what it logged.
 
@@ -172,8 +245,7 @@ def _run_in_a_process(env, after=""):
     """)
     proc = subprocess.run(
         [sys.executable, "-c", program + after],
-        env={"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT), **env},
-        cwd=ROOT, capture_output=True, text=True, timeout=60,
+        env=_process_env(env), cwd=ROOT, capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stderr
@@ -298,8 +370,9 @@ def test_a_failed_query_is_marked_failed_and_no_span_holds_sql_or_the_error(harn
                 raise RuntimeError(f"syntax error in: {sql}")
 
     assert run_node(_env(harness_repo, folder), adapter=Refusing()) == 1
-    marker, query = _spans(folder)
-    assert marker["name"] == "node code starts" and marker.get("status", {}).get("code") != STATUS_ERROR
+    marker, sent, query = _spans(folder)
+    assert (marker["name"], sent["name"]) == ("node code starts", "query sent")
+    assert all(span.get("status", {}).get("code") != STATUS_ERROR for span in (marker, sent))
     assert query["status"] == {"code": STATUS_ERROR}
     assert _attributes(query) == {"db.system.name": "fake", "db.operation.name": "SELECT"}
     (file,) = folder.iterdir()
@@ -327,8 +400,8 @@ def test_a_csv_node_is_marked_where_its_csv_read_starts(tmp_path, folder):
     })
     env = {**_env(repo, folder), "NODE_ID": "python-csv.svc.analytics.t"}
     assert run_node(env, adapter=_adapter(), reader=Reader()) == 0
-    assert _summary(folder) == [EXPECTED[0], EXPECTED[2], EXPECTED[3]]
-    marker, create, _ = _spans(folder)
+    assert _summary(folder) == CODE_START + WRITE_OF_2_ROWS
+    marker, create, *_ = _spans(folder)
     assert int(marker["startTimeUnixNano"]) <= fetched_at[0] <= int(create["startTimeUnixNano"])
 
 
@@ -341,7 +414,20 @@ def test_a_folder_that_is_missing_is_logged_and_the_node_still_runs(harness_repo
     assert "node telemetry" in caplog.text and str(tmp_path / "absent") in caplog.text
 
 
-@pytest.mark.parametrize("step", ["record", "mark_code_start", "close"])
+def test_a_query_whose_first_line_could_not_be_written_still_gets_its_second(
+    harness_repo, folder, monkeypatch, caplog
+):
+    def fail(self, query):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(QuerySpans, "mark_sent", fail)
+    with caplog.at_level(logging.WARNING):
+        assert run_node(_env(harness_repo, folder), adapter=_adapter()) == 0
+    assert "no space left on device" in caplog.text
+    assert _summary(folder) == [line for line in EXPECTED if line[0] != "query sent"]
+
+
+@pytest.mark.parametrize("step", ["mark_sent", "record", "mark_code_start", "close"])
 def test_a_writer_that_fails_is_logged_and_the_node_still_runs(
     harness_repo, folder, monkeypatch, caplog, step
 ):
@@ -378,7 +464,7 @@ def test_the_queries_of_connecting_and_closing_are_written_too(harness_repo, fol
         "continuo_python_runtime.harness.discover_adapter", lambda: ("fake", Connecting)
     )
     assert run_node(_env(harness_repo, folder)) == 0
-    names = [span["name"] for span in _spans(folder)]
+    names = [span["name"] for span in _spans(folder) if span["name"] != "query sent"]
     assert names == ["SET", "node code starts", "SELECT", "CREATE analytics.t", "INSERT analytics.t", "ROLLBACK"]
 
 

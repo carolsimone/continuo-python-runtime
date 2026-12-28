@@ -5,6 +5,8 @@ publish-pypi.yml is one graph: package gate -> upload -> candidate images
 the workflows and fail if an edit loosens an ordering that the safety of an
 irreversible PyPI upload and of a consumer-pinned image tag depends on.
 """
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -92,6 +94,57 @@ def test_the_release_tag_is_written_only_by_promote():
     for name, job in RELEASE.items():
         creates = [s for s in job.get("steps", []) if "imagetools create" in s.get("run", "")]
         assert bool(creates) == (name == "promote"), f"`imagetools create` belongs in promote only, not {name}"
+
+
+# Stands in for `docker buildx imagetools` and a registry that shows a new tag only
+# after LATE reads. No registry in a test does that when asked. `show` holds how many
+# reads are left, and is absent until the tag is created.
+_FAKE_DOCKER = """#!/bin/sh
+case "$3" in
+  create) echo "$LATE" > "$RUNNER_TEMP/show" ;;
+  inspect)
+    left=$(cat "$RUNNER_TEMP/show" 2>/dev/null || echo 1)
+    if [ "$left" -gt 0 ]; then
+      if [ -f "$RUNNER_TEMP/show" ]; then echo $((left - 1)) > "$RUNNER_TEMP/show"; fi
+      echo "ERROR: $TAG: not found" >&2
+      exit 1
+    fi
+    case "$*" in
+      *--raw*) echo '{"manifests": [
+        {"digest": "sha256:a", "platform": {"os": "linux", "architecture": "amd64"}},
+        {"digest": "sha256:b", "platform": {"os": "linux", "architecture": "arm64"}}]}' ;;
+      *) echo '{"digest": "sha256:index"}' ;;
+    esac ;;
+esac
+"""
+
+
+@pytest.mark.parametrize("late, promoted", [(0, True), (3, True), (1000, False)])
+def test_promote_waits_until_the_registry_shows_the_new_tag(tmp_path, late, promoted):
+    (step,) = [s for s in RELEASE["promote"]["steps"] if "imagetools create" in s.get("run", "")]
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    for name, text in {"docker": _FAKE_DOCKER, "sleep": "#!/bin/sh\n"}.items():
+        (commands / name).write_text(text)
+        (commands / name).chmod(0o755)
+    for arch, digest in {"amd64": "sha256:a", "arm64": "sha256:b"}.items():
+        folder = tmp_path / "digests" / f"candidate-postgres-{arch}"
+        folder.mkdir(parents=True)
+        (folder / "digest").write_text(digest)
+    summary = tmp_path / "summary"
+    done = subprocess.run(
+        ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        env={
+            "PATH": f"{commands}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), "LATE": str(late),
+            "GITHUB_STEP_SUMMARY": str(summary), "PUSH": "true", "ENGINE": "postgres",
+            "IMAGE_NAME": "ghcr.io/x/runtime-postgres", "TAG": "v1.2.3",
+        },
+    )
+    assert (done.returncode == 0) == promoted, done.stderr
+    if promoted:
+        assert "ghcr.io/x/runtime-postgres:v1.2.3@sha256:index" in summary.read_text()
+    else:
+        assert "v1.2.3: not found" in done.stdout + done.stderr
 
 
 def test_candidates_are_pushed_by_digest_never_by_tag():

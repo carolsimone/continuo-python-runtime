@@ -19,8 +19,8 @@ leaves every query it sent. The file holds:
 
 No span holds SQL text. Each query has a trace id of its own, which its two spans
 share: the query's span is the root, and ``query sent`` its child. A query with no
-span of its own did not end before the run did. The marker of the code start is a
-root too, with a trace id of its own.
+span of its own still waited when the run ended, or its span could not be written.
+The marker of the code start is a root too, with a trace id of its own.
 
 A node's code may use OpenTelemetry itself, so nothing here is shared with it:
 the tracer provider is never made the global one, no span is made current, and
@@ -104,6 +104,10 @@ def _own_provider(path: Path) -> TracerProvider:
     return provider
 
 
+def _table_of(query: SentQuery) -> dict[str, str]:
+    return {} if query.table is None else {"db.collection.name": query.table}
+
+
 class QuerySpans:
     """Writes the spans of one node run to *path*, appending to what it holds."""
 
@@ -117,25 +121,19 @@ class QuerySpans:
     def mark_sent(self, query: SentQuery) -> None:
         """Write the marker of the moment *query* is sent, and start the query's span."""
         span = self._waiting[query.id] = self._start(query)
-        attributes = {"continuo.query.kind": query.kind}
-        if query.table is not None:
-            attributes["db.collection.name"] = query.table
         self._tracer.start_span(
             QUERY_SENT,
             context=set_span_in_context(span, Context()),
-            attributes=attributes,
+            attributes={"continuo.query.kind": query.kind} | _table_of(query),
             start_time=query.sent_at,
         ).end(end_time=query.sent_at)
 
     def _start(self, query: SentQuery) -> Span:
-        attributes = {"db.system.name": query.system, "db.operation.name": query.kind}
-        if query.table is not None:
-            attributes["db.collection.name"] = query.table
         return self._tracer.start_span(
             f"{query.kind} {query.table}" if query.table else query.kind,
             context=Context(),  # an empty one: never a child of the node's own span
             kind=SpanKind.CLIENT,
-            attributes=attributes,
+            attributes={"db.system.name": query.system, "db.operation.name": query.kind} | _table_of(query),
             start_time=query.sent_at,
         )
 

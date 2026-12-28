@@ -722,8 +722,8 @@ executor runs it as a Kubernetes Job:
   imported, or the start of the CSV read of a `python-csv` node. Each query
   has a trace id of its own, with its `CLIENT` span as the root and `query sent`
   as its child, so a reader joins the two by the trace id; a query with no `CLIENT`
-  span had not ended when the run did. The code start is a root with a trace id of
-  its own. Every span is under the resource
+  span still waited when the run ended, or the span could not be written. The code
+  start is a root with a trace id of its own. Every span is under the resource
   `service.name=continuo-python-runtime`. No span holds SQL text. The folder
   must exist: the harness never creates it, and a folder it cannot write is a
   logged warning, not a failed node. The `OTEL_*` variables of the node's own

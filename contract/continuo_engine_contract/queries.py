@@ -16,8 +16,8 @@ name, never a piece of a query.
 
 A listener hears the queries of every thread, not only its own, because a
 node's script may read from threads of its own. Each query is heard by one
-listener at most: the last to start of those listening when it was sent, if it
-still listens when the query ends.
+listener at most: the last to start of those listening when it was sent. One that
+stops listening before the query ends has heard it sent, and never hears it end.
 """
 from __future__ import annotations
 
@@ -65,9 +65,11 @@ class SentQuery:
 class TimedQuery(SentQuery):
     """The same query once its last row is back or it failed.
 
-    *answered_at* is a Unix time in nanoseconds; its difference to *sent_at*
-    comes from a monotonic clock, so a clock correction never bends it. *rows* is
-    how many rows the query returned or wrote, None when the engine did not say.
+    *answered_at* is a Unix time in nanoseconds; its difference to *sent_at* is
+    how long the query took, from a monotonic clock, so a clock correction never
+    bends it. What the listener does when the query is sent is not in it, so
+    *answered_at* is early by that time. *rows* is how many rows the query returned
+    or wrote, None when the engine did not say.
     """
 
     answered_at: int
@@ -168,9 +170,10 @@ def listening_to_queries(
     same thread, so what it does delays the query.
 
     Bodies may overlap, nested or on two threads, and end in any order. Of those
-    running when a query is sent, the last to start hears it, or none does when
-    that one ended before the query. A query that ends on another thread at the
-    moment the body does may be heard just after it.
+    running when a query is sent, the last to start hears it. When that body ends
+    before the query, its *when_sent* has heard the query and no *listener* does. A
+    query that ends on another thread at the moment the body does may be heard just
+    after it.
     """
     registration = _Registration(listener, when_sent)
     _registrations.append(registration)

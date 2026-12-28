@@ -549,7 +549,9 @@ run that is killed leaves every query it sent:
 | `node code starts` | No length: the moment the node's code starts. For a script that is the call of `run(ctx)`, after the script was imported; for a `python-csv` node, the read of its CSV file. | none |
 
 - The two spans of a query share a trace id, which no other query has. A query
-  with a `query sent` and no span of its own still waited when the run ended.
+  with a `query sent` and no span of its own still waited when the run ended, or
+  the run could not write the span. The same is left by a process the script
+  forked that ended while its query waited.
 - **No SQL text** is in any span, and no error message either: a failed query
   has the status `ERROR` and nothing more.
 - A read query has no table name in its span, because it may join many tables.

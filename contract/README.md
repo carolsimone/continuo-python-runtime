@@ -9,11 +9,11 @@ validation runner alike — and every engine adapter library. Nine modules:
 | `continuo_engine_contract.keys` | `ensure_unique_key` and `DuplicateKeyError`: the primary-key check `UpsertCapable.upsert` runs before any engine sees the rows |
 | `continuo_engine_contract.types` | The SQL column-type grammar that DDL-emitting methods validate against |
 | `continuo_engine_contract.sql` | `ensure_single_read`, the parse-backed gate `check_binds` runs before it lets a declared read near an engine |
-| `continuo_engine_contract.views` | `dependent_views` and `ViewDefinition`: the walk a `late_binding` adapter lists a table's dependents with, from its catalog's view SQL (views through views, each once at its smallest depth) |
+| `continuo_engine_contract.views` | `dependent_views` and `ViewDefinition`: the walk a `late_binding` adapter lists a table's dependents with, from its catalog's view SQL (views through views, each once at its smallest depth). `ensure_view_queries` and `views_to_create_again`, for `load`: the check of the views the caller gives, and which of them to create again, in what order |
 | `continuo_engine_contract.config` | `ensure_known_keys`, the fail-closed gate `build_empty_from_columns` runs before it lets a node's physical-layout `config` block reach DDL |
 | `continuo_engine_contract.queries` | `timed_query`, the context manager an adapter wraps each query in, and `listening_to_queries`, through which the runtime hears each one twice: as a `SentQuery` (id, system, kind, table, when it was sent) and, once it ended, as a `TimedQuery` (the same, with when it was answered, rows, failed) |
 | `continuo_engine_contract.result` | The sentinel-framed result-block wire format the runner emits and the k8s-controller parses |
-| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
+| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the caller's views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
 
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
@@ -27,6 +27,32 @@ engine. Adapters call it with their
 own dialect (`"postgres"`, `"trino"`, …) and it raises `ValueError` on
 anything that is not exactly one query — no sqlglot exception escapes, so
 callers never import sqlglot to handle a rejected read.
+
+## Loading a `replace` node
+
+`load(schema, table, data, *, columns, config, views=())` builds a new table on
+every call: from `columns` and `config`, as `build_empty_from_columns` would,
+holding exactly `data`'s rows. Neither the schema nor the table has to exist, and
+the table that has the name now is replaced, never changed. What an adapter owes:
+
+- `columns`, `config` and `views` are checked before the first statement
+  (`types.validate_column_type`, `config.ensure_known_keys`,
+  `views.ensure_view_queries`).
+- A load that fails before the new table has the name leaves the old table, its
+  rows and its views as they were, and the next load removes what it left. An
+  engine with multi-statement transactions does the swap, the drop of the old
+  table and the views in one.
+- `views` are the views the caller owns, each a `ViewDefinition` with the SQL to
+  create it from. `views.views_to_create_again` picks the ones below the table now
+  and orders them; a caller may give more. One that cannot be created fails the
+  load, and the error names it.
+- On a `cascade` engine every other dependent is deleted with the old table, and
+  the load logs the kind, schema, name and owner of each. On a `late_binding`
+  engine nothing is deleted.
+- Rights the engine keeps on a table or a view are carried over; when one cannot
+  be, the load fails and the old table stays.
+
+`append` and `upsert` keep the table: for them the runtime calls `ensure_table`.
 
 ## Timing queries
 
@@ -78,10 +104,11 @@ whole contract is the twelve `WarehouseAdapter` methods (`required_env`,
 `build_empty_from_prod`, `build_empty_from_columns`, `check_binds`, `fetch`,
 `ensure_table`, `load`, `close`) plus the sentinel result-block format, both
 reached through the single `continuo_engine.adapters` entry-point group that
-`discover_adapter` resolves against — and the three shared guards
+`discover_adapter` resolves against — and the four shared guards
 implementations are required to run rather than reinvent:
 `types.validate_column_type` before interpolating a type into DDL,
-`sql.ensure_single_read` before letting a declared read reach an engine, and
+`sql.ensure_single_read` before letting a declared read reach an engine,
+`views.ensure_view_queries` before a given view's SQL goes into a `CREATE VIEW`, and
 `config.ensure_known_keys` before building any DDL from a node's
 physical-layout `config` block, to reject keys this engine doesn't recognize.
 Every adapter also declares the class attribute `drop_semantics`, with no

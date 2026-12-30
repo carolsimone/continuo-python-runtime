@@ -282,7 +282,8 @@ def test_a_run_writes_one_span_per_query_into_continuos_folder(tmp_path: Path, e
         ("node code starts", None),
         ("SELECT", 3),
         ("SELECT pg_catalog.pg_namespace", 1),
-        ("BEGIN", None), (f"CREATE {t}", None), ("COMMIT", None),
-        ("BEGIN", None), (f"TRUNCATE {t}", None), (f"INSERT {t}", 3), ("COMMIT", None),
+        ("BEGIN", None), (f"CREATE {t}", None), (f"INSERT {t}", 3),
+        ("SELECT", 1), (f"OTHER {t}", None), ("SELECT", 0),  # the load's lock, a savepoint, is there an old table
+        (f"ALTER {t}", None), ("COMMIT", None),
     ]
     assert "select id" not in next((tmp_path / "node-telemetry").iterdir()).read_text().lower()

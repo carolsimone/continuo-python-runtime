@@ -1,9 +1,9 @@
 """The conformance suite, run against an in-memory reference adapter.
 
 Proves the suite's own cases agree with each other before any engine runs them,
-shows a bring-your-own adapter how to use it, and checks with two broken
-adapters that the suite really catches a non-atomic append and an upsert that
-loses rows.
+shows a bring-your-own adapter how to use it, and checks with broken adapters
+that the suite really catches what it is there for: a load that keeps the old
+columns, a non-atomic append, an upsert that loses rows.
 """
 import pyarrow as pa
 import pytest
@@ -22,15 +22,18 @@ from continuo_engine_contract.port import (
 from continuo_engine_contract.queries import timed_query
 from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
+    CONTRACT_CHANGES,
     AppendConformance,
     CheckBindsConformance,
     DependentsConformance,
     DependentsRemovalConformance,
     IntrospectionConformance,
+    LoadConformance,
     QueryTimingConformance,
     UpsertConformance,
     canonical,
 )
+from continuo_engine_contract.views import ensure_view_queries, views_to_create_again
 
 
 class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
@@ -42,6 +45,8 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
         self.tables: dict[tuple[str, str], dict] = {}
         # view (schema, name) -> the relations (schema, name) it reads
         self.views: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {}
+        # view (schema, name) -> the columns it had when it was created from its SQL
+        self.view_columns: dict[tuple[str, str], list[str]] = {}
 
     @classmethod
     def required_env(cls):
@@ -59,6 +64,7 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
             del self.tables[key]
         for key in [key for key in self.views if key[0] == schema]:
             del self.views[key]
+            self.view_columns.pop(key, None)
 
     def dependents(self, schema, table):
         """Every view that reads the table directly or through views, once, at its smallest depth."""
@@ -98,8 +104,39 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
             (schema, table), {"columns": [dict(c) for c in columns], "rows": []}
         )
 
-    def load(self, schema, table, data):
-        self.tables[(schema, table)]["rows"] = self._rows(schema, table, data.to_pylist())
+    def load(self, schema, table, data, *, columns, config, views=()):
+        ensure_view_queries(views, dialect="postgres")
+        new = {"columns": [dict(c) for c in columns]}
+        new["rows"] = self._rows_of(new["columns"], data.to_pylist())
+        below = self.dependents(schema, table).objects
+        self.tables[(schema, table)] = new
+        for view in views_to_create_again(views, below, catalog="memory", dialect="postgres"):
+            self.create_view_from(view)
+
+    def columns_of(self, relation):
+        """The column names of a table, or the ones a view was created with."""
+        if relation in self.view_columns:
+            return self.view_columns[relation]
+        return [column["name"] for column in self.tables[relation]["columns"]]
+
+    def create_view_from(self, view):
+        """Create *view*, a ``SELECT`` of ``*`` or of columns from one relation, with that relation's columns now."""
+        query = sqlglot.parse_one(view.sql, read="postgres")
+        ref = query.find(exp.Table)
+        source = (ref.db, ref.name)
+        wanted = self.columns_of(source) if query.is_star else [column.name for column in query.selects]
+        missing = set(wanted) - set(self.columns_of(source))
+        if missing:
+            raise ValueError(f"view {view.schema}.{view.name} reads missing columns {sorted(missing)}")
+        self.views[(view.schema, view.name)] = (source,)
+        self.view_columns[(view.schema, view.name)] = wanted
+
+    def rows_of(self, relation):
+        """The rows of a table, or of the table below a view, with the view's own columns."""
+        if relation in self.tables:
+            return self.tables[relation]["rows"]
+        (source,) = self.views[relation]
+        return [{name: row[name] for name in self.view_columns[relation]} for row in self.rows_of(source)]
 
     def close(self):
         ...
@@ -118,8 +155,10 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
         return bool(self.tables[(schema, table)]["rows"])
 
     def _rows(self, schema, table, rows):
-        """*rows* projected onto the table's columns; ValueError on a NULL in a NOT NULL column."""
-        columns = self.tables[(schema, table)]["columns"]
+        return self._rows_of(self.tables[(schema, table)]["columns"], rows)
+
+    def _rows_of(self, columns, rows):
+        """*rows* projected onto *columns*; ValueError on a NULL in a NOT NULL column."""
         for row in rows:
             for column in columns:
                 if not column.get("nullable", True) and row.get(column["name"]) is None:
@@ -162,8 +201,13 @@ class _ReadsMemory:
     """Reads the memory adapter's rows directly instead of through fetch."""
 
     def read_rows(self, adapter, schema, table, names):
-        rows = adapter.tables[(schema, table)]["rows"]
-        return canonical(tuple(row[name] for name in names) for row in rows)
+        return canonical(tuple(row[name] for name in names) for row in adapter.rows_of((schema, table)))
+
+    def relations_of(self, adapter, schema):
+        return sorted(name for owner, name in [*adapter.tables, *adapter.views] if owner == schema)
+
+    def create_view_from(self, adapter, view):
+        adapter.create_view_from(view)
 
     def create_view(self, adapter, view_schema, view, table_schema, table):
         adapter.views[(view_schema, view)] = ((table_schema, table),)
@@ -188,6 +232,10 @@ class TestMemoryCheckBinds(_ReadsMemory, CheckBindsConformance):
 
 
 class TestMemoryIntrospection(_ReadsMemory, IntrospectionConformance):
+    pass
+
+
+class TestMemoryLoad(_ReadsMemory, LoadConformance):
     pass
 
 
@@ -222,9 +270,9 @@ class _TimedWarehouse(_MemoryWarehouse):
             answer.rows = data.num_rows
         return data
 
-    def load(self, schema, table, data):
+    def load(self, schema, table, data, **contract):
         with timed_query("INSERT", system="memory", table=f"{schema}.{table}") as answer:
-            super().load(schema, table, data)
+            super().load(schema, table, data, **contract)
             answer.rows = data.num_rows
 
 
@@ -328,6 +376,41 @@ class _MemoryRemovalCase(_ReadsMemory, DependentsRemovalConformance):
     pass
 
 
+class _RowsOnlyLoadWarehouse(_MemoryWarehouse):
+    """Replaces the rows inside the columns the table already has."""
+
+    def load(self, schema, table, data, *, columns, config, views=()):
+        self.ensure_table(schema, table, columns, config=config)
+        self.tables[(schema, table)]["rows"] = self._rows(schema, table, data.to_pylist())
+
+
+class _EmptyFirstLoadWarehouse(_MemoryWarehouse):
+    """Drops the old table before the rows of the new one are known to fit it."""
+
+    def load(self, schema, table, data, **contract):
+        self.tables.pop((schema, table), None)
+        super().load(schema, table, data, **contract)
+
+
+class _StageLeavingLoadWarehouse(_MemoryWarehouse):
+    """Leaves the table it staged the rows in."""
+
+    def load(self, schema, table, data, **contract):
+        super().load(schema, table, data, **contract)
+        self.tables[(schema, f"stage_{table}")] = self.tables[(schema, table)]
+
+
+class _ViewForgettingLoadWarehouse(_MemoryWarehouse):
+    """Builds the new table and says nothing about the views it was given."""
+
+    def load(self, schema, table, data, *, columns, config, views=()):
+        super().load(schema, table, data, columns=columns, config=config)
+
+
+class _MemoryLoadCase(_ReadsMemory, LoadConformance):
+    pass
+
+
 class _MemoryAppendCase(_ReadsMemory, AppendConformance):
     pass
 
@@ -390,3 +473,21 @@ def test_the_suite_catches_a_drop_that_takes_the_views_on_it():
     with pytest.raises(AssertionError, match="lists"):
         _MemoryRemovalCase().test_drop_dependents_leaves_a_view_on_the_view_it_drops(
             _CascadingDropWarehouse(), "conf")
+
+
+@pytest.mark.parametrize("change", CONTRACT_CHANGES.values(), ids=CONTRACT_CHANGES)
+def test_the_suite_catches_a_load_that_keeps_the_old_columns(change):
+    with pytest.raises((AssertionError, ValueError, KeyError)):
+        _MemoryLoadCase().test_a_load_after_a_contract_change_builds_the_new_table(
+            _RowsOnlyLoadWarehouse(), "conf", change
+        )
+
+
+@pytest.mark.parametrize("broken,case", [
+    (_EmptyFirstLoadWarehouse, "test_a_load_that_fails_leaves_the_old_table_and_the_next_one_succeeds"),
+    (_StageLeavingLoadWarehouse, "test_repeated_loads_leave_the_same_columns_and_no_other_table"),
+    (_ViewForgettingLoadWarehouse, "test_a_given_view_shows_the_new_columns_and_so_does_a_view_on_it"),
+])
+def test_the_suite_catches_a_load_that_breaks_the_contract(broken, case):
+    with pytest.raises((AssertionError, KeyError)):
+        getattr(_MemoryLoadCase(), case)(broken(), "conf")

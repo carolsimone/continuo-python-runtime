@@ -1,4 +1,4 @@
-"""Harness write modes: writer dispatch, capability check and error mapping."""
+"""Harness write modes: which adapter calls each mode makes, capability check and error mapping."""
 import json
 import shutil
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 import pyarrow as pa
 import pytest
 from continuo_engine_contract.port import LiveColumn, WarehouseAdapter
+from continuo_engine_contract.views import ViewDefinition
 
 from continuo_python_runtime.harness import run_node
 from tests.conftest import FakeAppendAdapter, FakeUpsertAdapter, FakeWarehouseAdapter
@@ -65,19 +66,30 @@ def _message(out: str) -> str:
     return json.loads(out.split("BEGIN===\n")[1].split("\n===CONTINUO")[0])["message"]
 
 
-def test_a_replace_node_still_writes_through_load(tmp_path):
-    adapter = FakeWarehouseAdapter()
-    assert run_node(_env(_repo(tmp_path)), adapter=adapter) == 0
-    assert adapter.loaded[:2] == ("fx", "fx_rates")
-    assert adapter.loaded[2].num_rows == 2
+def test_a_replace_node_asks_for_a_new_table_from_its_contract_on_every_run(tmp_path):
+    """The adapter could inspect and create tables; ``replace`` only ever loads."""
+    adapter = FakeAppendAdapter(live_columns=[])
+    env = _env(_repo(tmp_path, config={"indexes": [{"columns": ["base"]}]}))
+    for _ in range(2):
+        adapter.loaded = None
+        assert run_node(env, adapter=adapter) == 0
+        assert adapter.loaded[:2] == ("fx", "fx_rates")
+        assert adapter.loaded[2].num_rows == 2
+    wanted = {"columns": FX_COLUMNS, "config": {"indexes": [{"columns": ["base"]}]}, "views": ()}
+    assert adapter.loads == [wanted, wanted]
+    assert adapter.ensured is None and adapter.introspected is None
 
 
-def test_an_append_node_appends_and_never_loads(tmp_path):
+def test_an_append_node_appends_and_never_builds_its_table_again(tmp_path):
     adapter = FakeAppendAdapter()
-    assert run_node(_env(_repo(tmp_path, mode_type="append")), adapter=adapter) == 0
-    assert adapter.appended[:2] == ("fx", "fx_rates")
-    assert adapter.appended[2].num_rows == 2
-    assert adapter.loaded is None
+    env = _env(_repo(tmp_path, mode_type="append"))
+    for _ in range(2):
+        adapter.appended = None
+        assert run_node(env, adapter=adapter) == 0
+        assert adapter.appended[:2] == ("fx", "fx_rates")
+        assert adapter.appended[2].num_rows == 2
+    assert adapter.ensured == ("fx", "fx_rates", FX_COLUMNS)
+    assert adapter.loads == []
 
 
 def test_an_upsert_node_passes_its_key_to_ensure_table_and_upsert(tmp_path):
@@ -86,7 +98,54 @@ def test_an_upsert_node_passes_its_key_to_ensure_table_and_upsert(tmp_path):
     assert adapter.ensured_primary_key == ("rate_date", "base")
     assert adapter.upserted[:2] == ("fx", "fx_rates")
     assert adapter.upserted[3] == ("rate_date", "base")
-    assert adapter.loaded is None
+    assert adapter.loads == []
+
+
+def _views_file(tmp_path, content) -> str:
+    path = tmp_path / "views.json"
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    return str(path)
+
+
+def test_a_replace_node_hands_the_owned_views_of_the_local_file_to_load(tmp_path):
+    views = [
+        {"schema": "fx", "name": "latest", "sql": "select * from fx.fx_rates"},
+        {"schema": "reports", "name": "by_base", "sql": "select base from fx.latest", "node": "ignored"},
+    ]
+    adapter = FakeWarehouseAdapter()
+    env = _env(_repo(tmp_path), OWNED_VIEWS_PATH=_views_file(tmp_path, views))
+    assert run_node(env, adapter=adapter) == 0
+    assert adapter.loads[0]["views"] == (
+        ViewDefinition("fx", "latest", "select * from fx.fx_rates"),
+        ViewDefinition("reports", "by_base", "select base from fx.latest"),
+    )
+
+
+@pytest.mark.parametrize("content, reason", [
+    ("not json", "is not JSON"),
+    ({"schema": "fx"}, "must hold a JSON array"),
+    (["fx.latest"], "entry 1"),
+    ([{"schema": "fx", "name": "latest", "sql": "select 1"}, {"schema": "fx", "name": "x"}], "entry 2"),
+    ([{"schema": "fx", "name": "", "sql": "select 1"}], "entry 1"),
+    (None, "cannot be read"),
+])
+def test_a_bad_owned_views_file_fails_the_run_before_the_script(content, reason, tmp_path, capsys):
+    marker = tmp_path / "ran"
+    script = _script(
+        SAME_DAY, "['EUR', 'GBP']", prelude=f"    pathlib.Path({str(marker)!r}).write_text('ran')\n"
+    )
+    path = str(tmp_path / "absent.json") if content is None else _views_file(tmp_path, content)
+    adapter = FakeWarehouseAdapter()
+    assert run_node(_env(_repo(tmp_path, script=script), OWNED_VIEWS_PATH=path), adapter=adapter) == 1
+    message = _message(capsys.readouterr().out)
+    assert message.startswith("ContractError: OWNED_VIEWS_PATH") and reason in message
+    assert not marker.exists() and adapter.loads == []
+
+
+def test_an_append_node_does_not_read_the_owned_views_file(tmp_path):
+    adapter = FakeAppendAdapter()
+    env = _env(_repo(tmp_path, mode_type="append"), OWNED_VIEWS_PATH=str(tmp_path / "absent.json"))
+    assert run_node(env, adapter=adapter) == 0
 
 
 def test_append_without_the_capability_fails_before_the_script_runs(tmp_path, capsys):
@@ -146,7 +205,7 @@ class _PortOnlyAdapter(WarehouseAdapter):
     def ensure_table(self, schema, table, columns, *, config):
         self.calls.append("ensure_table")
 
-    def load(self, schema, table, data):
+    def load(self, schema, table, data, *, columns, config, views=()):
         self.calls.append("load")
 
     def close(self):
@@ -156,7 +215,7 @@ class _PortOnlyAdapter(WarehouseAdapter):
 def test_a_port_only_byo_adapter_still_replaces_and_cannot_append(tmp_path, capsys):
     replacing = _PortOnlyAdapter()
     assert run_node(_env(_repo(tmp_path / "a")), adapter=replacing) == 0
-    assert replacing.calls == ["ensure_table", "load", "close"]
+    assert replacing.calls == ["load", "close"]
 
     appending = _PortOnlyAdapter()
     capsys.readouterr()
@@ -240,13 +299,6 @@ def test_a_matching_shape_in_another_case_and_order_is_written(tmp_path, capsys)
     ])
     assert run_node(_env(_repo(tmp_path, mode_type="append")), adapter=adapter) == 0
     assert adapter.appended is not None
-
-
-def test_replace_never_inspects_the_table(tmp_path, capsys):
-    adapter = FakeAppendAdapter(live_columns=[])
-    assert run_node(_env(_repo(tmp_path)), adapter=adapter) == 0
-    assert adapter.introspected is None
-    assert adapter.loaded is not None
 
 
 def test_a_table_columns_failure_is_a_load_error(tmp_path, capsys):

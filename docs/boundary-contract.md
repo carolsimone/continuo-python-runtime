@@ -375,33 +375,26 @@ dialect (see above), so there is no ambiguity to resolve at parse time.
           - columns: [order_id]
             unique: true
   ```
-- Applied at runtime by `WarehouseAdapter.ensure_table`, per SQL object, on
-  **create-if-absent** — this is not gated on whether the table itself was
-  newly created. Postgres evaluates each `indexes` entry's `CREATE INDEX IF
-  NOT EXISTS` independently, on every `ensure_table` call, so adding a new
-  index entry to a node whose table already exists **does** create that
-  index — as does changing `columns` on an entry with no explicit `name`,
-  since that changes the derived default name. Iceberg's properties instead
-  all ride on a single `WITH (...)` clause attached to the `CREATE TABLE`'s
-  own `IF NOT EXISTS`, so once the table exists nothing in `config` is
-  applied at all. DuckLake behaves like Iceberg here: `partitioned_by` and
-  `sorted_by` are applied only when `ensure_table` creates the table, so
-  changing them on an existing table is a silent no-op; the release check's
-  `build_empty_from_columns` always rebuilds with the new layout. None of the
-  three engines is a migration mechanism for an index or property that
-  already exists under the same name: flipping `unique: false → true` under a
-  fixed index `name` is a **silent no-op** on postgres (the name already
-  resolves, so `IF NOT EXISTS` skips it), and changing `partitioning` on a
-  trino table that already exists is a silent no-op for the reason above —
-  not an applied change and not an error in any of these cases. The same
-  vocabulary is checked ahead of runtime by `build_empty_from_columns`, so a
-  malformed config fails the release check rather than surfacing in
-  production.
+- **On a `replace` node a changed `config` takes effect on the next run**, on every
+  engine: each run builds the table new from the contract
+  (`WarehouseAdapter.load`), with the layout an empty table of the same contract
+  has. That holds for an index that keeps its name and for one the contract no
+  longer has, too. Nothing of the old table's layout survives, an index somebody
+  added by hand included.
+- **On an `append` or `upsert` node `config` is applied when the table is
+  created**, by `WarehouseAdapter.ensure_table`, and the table is never built
+  again. Changing it on a table that exists is not an error and mostly changes
+  nothing: Trino and DuckLake apply their keys only with the `CREATE TABLE`.
+  Postgres runs each `indexes` entry's own `CREATE INDEX IF NOT EXISTS` on every
+  run, so a new entry does create its index, and an entry whose name exists,
+  with other columns or another `unique`, is skipped.
+- `build_empty_from_columns` (the release check) checks the same vocabulary, so a
+  malformed `config` fails the release instead of a production run.
 - Trino's `format` is case-normalized to uppercase in the emitted DDL, so
   `format: parquet` and `format: PARQUET` produce identical `WITH (...)`
   text — but they are different values in the contract, so they produce
   different `config_hash` (and therefore `content_hash`) values, triggering a
-  revalidation that — per the point above — re-applies nothing.
+  revalidation of the same layout.
 - `config` is part of the code projection like any other field, so it
   participates in `config_hash` with no special-casing in the hash formula:
   adding `config` to a bare node, or editing an existing one, changes
@@ -668,35 +661,39 @@ executor runs it as a Kubernetes Job:
   `POSTGRES_DB`, `POSTGRES_USER`, optional `POSTGRES_PORT`/`_PASSWORD`; ditto
   per engine), injected via the same Secret mechanism dbt Jobs use.
 - **Sole write sink**: user scripts return a dataframe; the harness runs
-  `conform()` (a strict Arrow cast to the declared columns), then calls
-  `WarehouseAdapter.ensure_table` — applying the node's `config` physical
-  layout on create, see §13.1, and for an `upsert` node its key — and
-  performs the only write, chosen by `modeType`: `load` (replace), `append`
-  or `upsert`. `append` and `upsert` need the adapter to declare
-  `AppendCapable` / `UpsertCapable`; the harness checks that right after
-  selecting the node and fails with `LoadError` otherwise. Before an `append`
-  or `upsert` it compares the live target table (`TARGET_SCHEMA.TABLE_NAME`)
-  with the declared columns — names case-insensitively, nullability exactly,
-  order and types ignored — and fails with `LoadError` on any difference. An
-  `upsert` whose rows repeat a key fails with `ConformError` and writes
-  nothing. Scripts get a read-only connection surface. The harness calls
-  `ensure_table(..., config=...)` as a keyword unconditionally, and the
-  abstract `WarehouseAdapter` port in `continuo-engine-contract` declares it:
-  `ensure_table(self, schema, table, columns, *, config, primary_key=())` —
-  `config` required and keyword-only; `primary_key` optional and
-  keyword-only, passed by the harness only for upsert nodes. Adapters
-  implement exactly that signature; callers pass `{}` when a node declares
-  no physical layout.
-- **Early `config` tripwire**: `ensure_table` is called only *after* the
+  `conform()` (a strict Arrow cast to the declared columns) and performs the
+  only write, chosen by `modeType`. Scripts get a read-only connection surface.
+  - `replace` is one call,
+    `WarehouseAdapter.load(schema, table, data, *, columns, config, views=())`.
+    It creates the schema when it is missing, builds the table from `columns` and
+    `config` (§13.1) with exactly the rows of `data`, and gives it the name;
+    the harness neither creates nor inspects the table. `views` are the views the
+    caller owns, from the file `OWNED_VIEWS_PATH` names (below): each one that
+    is below the table is created again from the SQL given. On a `cascade`
+    engine (postgres) every other object that reads the table is deleted with the
+    old table and named in the log; on a `late_binding` engine nothing is.
+  - `append` and `upsert` need the adapter to declare `AppendCapable` /
+    `UpsertCapable`; the harness checks that right after selecting the node and
+    fails with `LoadError` otherwise. It calls
+    `WarehouseAdapter.ensure_table(schema, table, columns, *, config, primary_key=())`,
+    which creates the table when it is absent, with the key of an `upsert` node.
+    Then it compares the live table (`TARGET_SCHEMA.TABLE_NAME`) with the declared
+    columns — names case-insensitively, nullability exactly, order and types
+    ignored — and fails with `LoadError` on any difference. An `upsert` whose
+    rows repeat a key fails with `ConformError` and writes nothing.
+
+  Adapters implement exactly those signatures; callers pass `{}` as `config` when
+  a node declares no physical layout.
+- **Early `config` tripwire**: the table is built only *after* the
   script has run and its result has been conformed, so a bad `config` would
   otherwise burn the entire node run before failing. The harness therefore
   also calls `WarehouseAdapter.validate_config(config, column_names)` — a
   classmethod, no connection needed — immediately after selecting the node,
   and surfaces a rejection as `LoadError`. The adapters shipped here
-  implement it by reusing the exact logic `ensure_table` validates with, so
-  the two cannot disagree. `validate_config` is not part of the abstract
+  implement it by reusing the exact logic `load` and `ensure_table` validate
+  with, so the two cannot disagree. `validate_config` is not part of the abstract
   port; the harness *skips* the call for an adapter that does not provide
-  it, because `ensure_table` remains the enforcement point and such an
+  it, because `load` and `ensure_table` remain the enforcement point and such an
   adapter loses only earliness, never fail-closed behavior. Third-party
   adapters should implement it.
 - **The read-query checks do not run at run time.** `continuo-runtime run`
@@ -768,6 +765,7 @@ verbatim; the python dispatch path injects the names below instead:
 | `CONTRACT_DIR` | optional | The folder of the node contracts baked into the image, one `*.odcs.yaml` file per node. Defaults to `/app/contracts`. |
 | `APP_ROOT` | optional | Repository root the node's `script` path is resolved against. Defaults to `CONTRACT_DIR`'s parent directory. |
 | `CONTINUO_NODE_TELEMETRY_FOLDER` | optional | An existing folder the harness writes node telemetry into (the **Node telemetry** bullet above). Absent or empty: no telemetry. |
+| `OWNED_VIEWS_PATH` | optional | A local JSON file with the views the caller owns, read only for a `replace` node: an array with one object per view, in any order, each with the non-empty strings `schema`, `name` (as the warehouse spells them) and `sql` (the view's query, one read). A key the runtime does not know is ignored. Each view that is below the node's table now, directly or through other views, is created again from its `sql`; one that is not is left alone, so a caller may pass every view it owns. Give the SQL of the live release. A file that is missing or not such an array fails the node with `ContractError` before its script runs, and a view that cannot be created fails it with `LoadError` naming the view. Absent or empty means no views: on postgres every view on the table is then deleted with the old table. |
 | engine-native vars | **required**, per adapter | Whatever the installed `WarehouseAdapter.required_env()` declares (e.g. `POSTGRES_HOST`/`POSTGRES_DB`/`POSTGRES_USER`, optionally `POSTGRES_PORT`/`POSTGRES_PASSWORD`) — missing any of these is a `LoadError`. |
 
 The executor's python dispatch injects `NODE_ID`/`TABLE_NAME`/`TARGET_SCHEMA`

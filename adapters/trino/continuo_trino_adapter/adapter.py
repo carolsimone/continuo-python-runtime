@@ -3,8 +3,8 @@
 One class covers both roles Continuo asks of an engine: validation DDL
 (``ensure_schema``/``drop_schema``, the empty builds, ``check_binds``)
 and Python node data-plane I/O (``fetch`` executes one declared read and returns
-an Arrow table; ``ensure_table``/``load`` build and replace a table's contents;
-``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape),
+an Arrow table; ``ensure_table`` creates a table when it is absent, ``load``
+builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape),
 plus the views that read a table: ``dependents`` lists them and
 ``_drop_dependent`` drops one.
 
@@ -13,44 +13,33 @@ every statement is fully qualified, so the contract's ``schema`` argument stays
 an opaque bare name. Trino has no advisory locks, so ``ensure_schema`` relies on
 ``IF NOT EXISTS`` plus tolerating a concurrent creation.
 
-Trino/Iceberg has no multi-statement transactions, so ``load`` cannot be a single
-atomic TRUNCATE+INSERT the way the postgres adapter's is. Two atomic-replace
-primitives were verified live against Trino 483 + the Iceberg REST catalog before
-choosing one:
+``load`` builds a new table on every call. It creates a stage table from the
+contract's columns and ``config``, inserts every row into it, renames the table
+that has the name now away and renames the stage into its place, then creates
+the caller's views again and drops the old table. So the result always has the
+columns, types, NOT NULL constraints and table properties of an empty table
+built from the same contract, in a fresh location; a property set by hand on
+the old table is not kept. (``CREATE OR REPLACE TABLE ... AS SELECT`` would be
+one statement, but it takes the columns from the query and leaves every one of
+them nullable.)
 
-- ``CREATE OR REPLACE TABLE t AS SELECT * FROM stage`` is a single statement (one
-  Iceberg metadata commit), but it **silently drops NOT NULL constraints** on the
-  replaced table: replacing a table declared ``id BIGINT NOT NULL`` leaves the
-  post-replace column nullable, and a subsequent ``ALTER TABLE ... ALTER COLUMN
-  ... SET NOT NULL`` is not supported by this connector/version (syntax error).
-  Verified live: an INSERT of NULL into the "NOT NULL" column succeeds after a
-  CREATE OR REPLACE. Using this primitive would silently weaken every table's
-  contract-typed nullability on its first ``load()`` after ``ensure_table()``.
-- ``CREATE TABLE stage (LIKE target INCLUDING PROPERTIES) WITH (location =
-  <fresh sibling>)`` + populate + two private-name renames preserves the target's
-  exact columns, NOT NULL constraints, partitioning, format, and other exposed
-  Iceberg properties. The explicit fresh location overrides the copied target
-  location, avoiding Iceberg's "non-empty location" rejection. Verified live:
-  nullability and table properties survive the swap.
+Trino/Iceberg has no multi-statement transactions: each rename is one atomic
+catalog commit, and the two together are not. A run that stops
 
-``load`` therefore uses the RENAME-based swap. Its exact atomicity guarantee,
-verified against the live stack: **each individual ALTER TABLE RENAME is one
-atomic Iceberg metadata commit, but the two-statement swap as a whole is not**.
-Nothing under `<schema>.<table>` is touched until every row has been inserted into
-the staging table, so a failure before the swap begins leaves the prior contents
-of the target completely untouched (verified with a NOT-NULL-violating row: the
-insert into staging fails and the target table is unchanged). Once the swap
-begins there is a brief window, between the two RENAME statements, during which
-the target name refers to neither table; if the process dies in that window the
-data survives under the logged private old-table name and requires manual
-recovery. If the *second* rename raises (rather than the process dying), ``load``
-makes a best-effort attempt to rename that private old relation back before
-re-raising. A staging relation created by this load is dropped best-effort in
-``finally``. If recovery fails, the private old relation is deliberately retained
-because it contains the original target data.
+- before the first rename leaves the old table, with its rows and views, and a
+  stage;
+- between the renames leaves no table of that name, for a reader the same brief
+  gap every load has, and the old table under its private name. When the second
+  rename fails, ``load`` renames the old table back itself;
+- after them leaves the new table and the old one under its private name.
 
-``append`` and ``_upsert`` write through the same kind of stage (created LIKE
-the target, batch-inserted) and then touch the target with exactly one
+The private names, ``__continuo_stage_<hash>_<token>`` and
+``__continuo_old_<hash>_<token>``, carry a hash of the table's name, so the next
+load of the table finds them before it does anything else (``_settle``): it puts
+the old table back when the name is free, and drops what is left.
+
+``append`` and ``_upsert`` keep the table: they batch-insert into a stage created
+LIKE it and then touch the target with exactly one
 statement — ``INSERT ... SELECT`` or ``MERGE INTO ... USING stage`` — so each
 write is one Iceberg commit: all of its rows or none. The stage is dropped
 afterwards, best-effort and only logged, so a committed write never reports
@@ -59,9 +48,8 @@ version 2 (Trino's default).
 
 ``load`` assumes a single writer per table: Continuo's scheduler runs at most
 one Job per node at a time. Concurrent ``load()`` calls against the same table
-are unsupported because their target renames would race. Swap relations use a
-per-load UUID, so distinct targets cannot collide with each other's temporary
-names or with legitimate user tables.
+are unsupported: their renames would race, and the second would drop the
+first's stage as a leftover.
 
 The contract's SQL-type grammar (``continuo_engine_contract.types``, shared
 with the postgres adapter) admits type spellings Trino does not recognize as
@@ -73,8 +61,10 @@ injection-shaped. Every other grammar token (``BIGINT``, ``INT``, ``INTEGER``,
 ``DECIMAL(p,s)``) is valid Trino DDL unchanged (verified live).
 """
 import errno
+import hashlib
 import logging
 import os
+import re
 import time
 import uuid
 
@@ -103,6 +93,8 @@ from continuo_engine_contract.types import validate_column_type  # type: ignore[
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
     ViewDefinition,
     dependent_views,
+    ensure_view_queries,
+    views_to_create_again,
 )
 
 import trino
@@ -279,6 +271,14 @@ def _sibling_location(location: str, name: str) -> str:
     )
 
 
+def _swap_name(prefix: str, table: str, token: str = "") -> str:
+    """The private name, after *prefix*, of a relation that stands in for *table* during a load.
+
+    Without a *token* it is the part every load of *table* gives its names.
+    """
+    return f"{prefix}{hashlib.sha256(table.lower().encode()).hexdigest()[:16]}_{token}"
+
+
 def _append_statement(target_ref: str, stage_ref: str, columns: Sequence[str]) -> str:
     """The append's one write to the target: ``INSERT ... SELECT`` every staged row."""
     col_list = ", ".join(_quote(name) for name in columns)
@@ -342,8 +342,17 @@ def _arrow_table_from_rows(colnames: list[str], rows: list[Any]) -> "pa.Table":
 # Batch size for multi-row INSERT VALUES statements in load().
 _INSERT_BATCH_SIZE = 500
 
-# Name prefix of the stage tables every write path stages its rows in.
+# Name prefix of the stage tables every write path stages its rows in, and of
+# the table a load renamed away.
 _STAGE_PREFIX = "__continuo_stage_"
+_OLD_PREFIX = "__continuo_old_"
+
+# The clauses SHOW CREATE VIEW prints between a view's name and its WITH or AS.
+_VIEW_CLAUSES = re.compile(
+    r"""CREATE\ VIEW\ (?:"(?:[^"]|"")*"|[^\s"])+     # the name, each part quoted when it must be
+        (?P<clauses>(?:\s+COMMENT\ '(?:[^']|'')*')?\s+SECURITY\ (?:DEFINER|INVOKER))\s""",
+    re.VERBOSE,
+)
 
 # A Job pod's first connection can be refused for a few seconds after the pod
 # starts, until the cluster's NetworkPolicy engine has admitted the pod: an
@@ -827,18 +836,16 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         )
         return stage_ref
 
-    def _drop_stage(self, stage_ref: str, qualified_name: str) -> None:
-        """Drop the stage of the table *qualified_name* best-effort: a failure is logged, never raised.
+    def _drop_quietly(self, private_ref: str, qualified_name: str) -> None:
+        """Drop a private table of the table *qualified_name* best-effort: a failure is logged, never raised.
 
-        Callers drop the stage after their write; a write that already
-        committed must not report failure because its cleanup did not.
+        Callers drop it after their write; a write that already committed must
+        not report failure because its cleanup did not.
         """
         try:
-            self._execute(f"DROP TABLE {stage_ref}", table=qualified_name)
+            self._execute(f"DROP TABLE {private_ref}", table=qualified_name)
         except Exception:
-            logger.warning(
-                "best-effort cleanup of staging table %s failed", stage_ref, exc_info=True
-            )
+            logger.warning("best-effort cleanup of table %s failed", private_ref, exc_info=True)
 
     def _insert_batches(
         self, stage_ref: str, qualified_name: str, columns: list[str], data: "pa.Table"
@@ -856,51 +863,155 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
                 f"INSERT INTO {stage_ref} ({col_list}) VALUES {placeholders}", params, table=qualified_name
             )
 
-    def load(self, schema: str, table: str, data: "pa.Table") -> None:
-        """Replace ``schema.table``'s contents with *data* via a staged swap.
+    def load(
+        self,
+        schema: str,
+        table: str,
+        data: "pa.Table",
+        *,
+        columns: list[dict[str, Any]],
+        config: dict[str, Any],
+        views: Sequence[ViewDefinition] = (),
+    ) -> None:
+        """Build ``schema.table`` from *columns* and *config* with exactly *data*'s rows.
 
-        See the module docstring for the atomicity guarantee this provides and
-        the alternative primitive (``CREATE OR REPLACE TABLE ... AS SELECT``)
-        that was verified and rejected for silently dropping NOT NULL. Nothing
-        under the target name is touched until every batch has been inserted
-        into the staging table, so a failure before the swap begins (e.g. a
-        NOT-NULL-violating row) leaves the prior target contents untouched.
+        A stage created from the contract takes every row, and two renames give
+        it the name; the module docstring says what a load that stops leaves at
+        each step, and the next load clears that away first. A row the contract
+        refuses fails in the stage, with the old table untouched.
+
+        The *views* below the table are created again right after the renames,
+        each with its own comment and security mode. One that cannot be created
+        fails the load, and the table then holds the new rows already. A view
+        nobody gave stays as it is: Trino keeps a view as SQL text.
         """
-        columns = data.schema.names
-        target_ref = self._table_ref(schema, table)
+        for col in columns:
+            validate_column_type(col["type"])
+        definition = f"({_column_ddl(columns)}){_table_properties(config)}"
+        ensure_view_queries(views, dialect="trino")
+        self.ensure_schema(schema)
+        exists = self._settle(schema, table)
+
         qualified_name = f"{schema}.{table}"
         token = uuid.uuid4().hex
-        old_ref = self._table_ref(schema, f"__continuo_old_{token}")
-        stage_ref: str | None = None
+        stage_ref = self._table_ref(schema, _swap_name(_STAGE_PREFIX, table, token))
+        old_ref = self._table_ref(schema, _swap_name(_OLD_PREFIX, table, token)) if exists else None
+        logger.info("creating staging table %s for %s", stage_ref, qualified_name)
+        self._execute(f"CREATE TABLE {stage_ref} {definition}", table=qualified_name)
         try:
-            stage_ref = self._create_stage(schema, table, token)
             if data.num_rows:
                 logger.info("loading %d row(s) into staging table %s", data.num_rows, stage_ref)
-                self._insert_batches(stage_ref, qualified_name, columns, data)
+                self._insert_batches(stage_ref, qualified_name, data.schema.names, data)
+            again = self._view_statements(schema, table, views) if views else []
+            self._swap(self._table_ref(schema, table), stage_ref, old_ref, qualified_name)
+        except Exception:
+            self._drop_quietly(stage_ref, qualified_name)
+            raise
+        try:
+            for view, statement in again:
+                self._create_view(view, statement, qualified_name)
+        finally:
+            if old_ref is not None:
+                self._drop_quietly(old_ref, qualified_name)
 
-            logger.info("swapping %s into place for %s", stage_ref, target_ref)
+    def _settle(self, schema: str, table: str) -> bool:
+        """Clear away what a load of ``schema.table`` that stopped left; return whether the table exists.
+
+        A table that lost its name between the two renames gets it back, so the
+        rows are readable even if this load fails too; every other leftover is
+        dropped. A failure here raises before anything new is made.
+
+        Raises:
+            ValueError: If the name belongs to a view.
+            RuntimeError: If no table has the name and more than one was renamed away.
+        """
+        prefixes = [_swap_name(prefix, table) for prefix in (_STAGE_PREFIX, _OLD_PREFIX)]
+        found = dict(self._execute(
+            f"SELECT table_name, table_type FROM {_quote(self._catalog)}.information_schema.tables "
+            "WHERE table_schema = ? AND (table_name = ? OR starts_with(table_name, ?) OR starts_with(table_name, ?))",
+            [schema.lower(), table.lower(), *prefixes],
+            table="information_schema.tables",
+        ))
+        qualified_name = f"{schema}.{table}"
+        kind = found.pop(table.lower(), None)
+        if kind == "VIEW":
+            raise ValueError(f"{qualified_name} is a view, not a table: a load cannot replace it")
+        exists = kind is not None
+        renamed_away = sorted(name for name in found if name.startswith(prefixes[1]))
+        if not exists and renamed_away:
+            if len(renamed_away) > 1:
+                raise RuntimeError(
+                    f"{qualified_name} does not exist, and more than one table in {schema} holds its old rows: "
+                    f"{', '.join(renamed_away)}. Rename the right one to {table} and drop the others"
+                )
+            (name,) = renamed_away
+            logger.warning(
+                "%s does not exist, because a load of it stopped halfway: renaming %s back", qualified_name, name
+            )
+            self._execute(
+                f"ALTER TABLE {self._table_ref(schema, name)} RENAME TO {self._table_ref(schema, table)}",
+                table=qualified_name,
+            )
+            del found[name]
+            exists = True
+        for name in sorted(found):
+            logger.info("dropping %s, which a load of %s that stopped left behind", name, qualified_name)
+            self._execute(f"DROP TABLE IF EXISTS {self._table_ref(schema, name)}", table=qualified_name)
+        return exists
+
+    def _swap(self, target_ref: str, stage_ref: str, old_ref: str | None, qualified_name: str) -> None:
+        """Give the stage the target's name, after renaming the target to *old_ref* when there is one."""
+        logger.info("swapping %s into place for %s", stage_ref, target_ref)
+        if old_ref is not None:
             self._execute(f"ALTER TABLE {target_ref} RENAME TO {old_ref}", table=qualified_name)
+        try:
+            self._execute(f"ALTER TABLE {stage_ref} RENAME TO {target_ref}", table=qualified_name)
+        except Exception:
+            if old_ref is None:
+                raise
+            logger.exception(
+                "swap-in of %s failed after renaming %s away; renaming it back", stage_ref, target_ref
+            )
             try:
-                self._execute(f"ALTER TABLE {stage_ref} RENAME TO {target_ref}", table=qualified_name)
+                self._execute(f"ALTER TABLE {old_ref} RENAME TO {target_ref}", table=qualified_name)
             except Exception:
                 logger.exception(
-                    "swap-in of %s failed after renaming %s away; attempting recovery",
-                    stage_ref, target_ref,
+                    "renaming %s back to %s failed; the next load tries again", old_ref, target_ref
                 )
-                try:
-                    self._execute(f"ALTER TABLE {old_ref} RENAME TO {target_ref}", table=qualified_name)
-                except Exception:
-                    logger.exception(
-                        "recovery rename of %s back to %s failed; manual recovery required",
-                        old_ref, target_ref,
-                    )
-                raise
-            else:
-                stage_ref = None  # it is the target now
-                self._execute(f"DROP TABLE {old_ref}", table=qualified_name)
-        finally:
-            if stage_ref is not None:
-                self._drop_stage(stage_ref, qualified_name)
+            raise
+
+    def _view_statements(
+        self, schema: str, table: str, views: Sequence[ViewDefinition]
+    ) -> list[tuple[ViewDefinition, str]]:
+        """The given *views* that read ``schema.table`` now, each with the statement that creates it again.
+
+        A view's comment and security mode are read from the live view: without
+        its ``SECURITY`` clause, a view that reads as its caller would come back
+        as one that reads as its owner.
+        """
+        chosen = views_to_create_again(
+            views, self.dependents(schema, table).objects,
+            catalog=self._catalog, dialect="trino", fold_case=True,
+        )
+        statements = []
+        for view in chosen:
+            ref = self._table_ref(view.schema, view.name)
+            ((live,),) = self._execute(f"SHOW CREATE VIEW {ref}", table=f"{view.schema}.{view.name}")
+            clauses = _VIEW_CLAUSES.match(live)
+            if clauses is None:
+                raise RuntimeError(f"cannot read the security mode of the view {view.schema}.{view.name}")
+            query = view.sql.strip().rstrip(";")
+            statements.append((view, f"CREATE OR REPLACE VIEW {ref}{clauses['clauses']} AS\n{query}"))
+        return statements
+
+    def _create_view(self, view: ViewDefinition, statement: str, qualified_name: str) -> None:
+        logger.info("creating view %s.%s again", view.schema, view.name)
+        try:
+            self._execute(statement, table=f"{view.schema}.{view.name}")
+        except Exception as exc:
+            raise RuntimeError(
+                f"cannot create the view {view.schema}.{view.name}: {exc} ({qualified_name} holds the new rows)"
+            ) from exc
 
     def _write_via_stage(
         self, schema: str, table: str, data: "pa.Table", final_statement: Callable[[str], str]
@@ -921,7 +1032,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
             self._insert_batches(stage_ref, qualified_name, data.schema.names, data)
             self._execute(final_statement(stage_ref), table=qualified_name)
         finally:
-            self._drop_stage(stage_ref, qualified_name)
+            self._drop_quietly(stage_ref, qualified_name)
 
     def append(self, schema: str, table: str, data: "pa.Table") -> None:
         """Insert every row of *data* into ``schema.table`` as one Iceberg commit.

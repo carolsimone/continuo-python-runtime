@@ -65,6 +65,10 @@ _Avoid_: Warehouse adapter, driver, plugin
 An object in the warehouse that reads a table: a view, a function, a constraint. It may belong to a node or to no node at all.
 _Avoid_: Downstream (that is nodes reading nodes)
 
+**Owned view**:
+A view below a node's table that the caller of a run manages: it passes the view's SQL, and a run that builds the table new creates the view again from it.
+_Avoid_: Managed view
+
 **Drop semantics**:
 What dropping a table does to its dependents. Every engine has one: cascade or late-binding.
 _Avoid_: Engine family

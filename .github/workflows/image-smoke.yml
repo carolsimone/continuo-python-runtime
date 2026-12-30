@@ -289,8 +289,8 @@ jobs:
           from continuo_duckdb_adapter.adapter import DuckDBAdapter
 
           a = DuckDBAdapter.from_env()
-          a.ensure_table("analytics", "src", [{"name": "id", "type": "INTEGER", "nullable": True}], config={})
-          a.load("analytics", "src", pa.table({"id": pa.array([1, 2, 3], pa.int32())}))
+          columns = [{"name": "id", "type": "INTEGER", "nullable": True}]
+          a.load("analytics", "src", pa.table({"id": pa.array([1, 2, 3], pa.int32())}), columns=columns, config={})
           a.close()
           PY
       - name: Run smoke node (duckdb)

@@ -8,12 +8,14 @@ One class covers both roles Continuo asks of an engine:
   ``check_binds`` EXPLAINs a read without scanning data. Schema creation is serialized on a session advisory
   lock because parallel root validation nodes race on ``CREATE SCHEMA``.
 * **Python node data-plane I/O** — ``fetch`` executes one declared read and
-  returns an Arrow table; ``ensure_table`` builds the table (an upsert key as
-  its ``PRIMARY KEY``); ``load`` atomically replaces its contents, ``append``
-  adds rows and ``_upsert`` inserts or overwrites by key, all through one
-  insert helper; ``table_columns`` reads its shape.
+  returns an Arrow table; ``load`` builds a ``replace`` node's table again from
+  its contract and puts it in the place of the old one (:mod:`.swap`);
+  ``ensure_table`` creates the table of a node that keeps its rows (an upsert
+  key as its ``PRIMARY KEY``), ``append`` adds rows and ``_upsert`` inserts or
+  overwrites by key. All write through one insert helper; ``table_columns``
+  reads a table's shape.
 * **Drop impact** — ``dependents`` lists every object a drop of a table would
-  cascade to, from ``pg_depend``.
+  cascade to, from ``pg_depend`` (:mod:`.dependents`).
 
 The connection runs with ``autocommit = True``: every method owns its
 transaction explicitly rather than relying on psycopg2's implicit
@@ -36,6 +38,7 @@ import logging
 import os
 import re
 import time
+import uuid
 
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
@@ -46,7 +49,6 @@ import pyarrow as pa  # type: ignore[import-untyped]
 from continuo_engine_contract.config import ensure_known_keys  # type: ignore[import-untyped]
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AppendCapable,
-    Dependent,
     DependentsIntrospection,
     Dependents,
     LiveColumn,
@@ -59,9 +61,16 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
 )
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
+from continuo_engine_contract.views import (  # type: ignore[import-untyped]
+    ViewDefinition,
+    ensure_view_queries,
+)
 from psycopg2 import errors as pg_errors  # type: ignore[import-untyped]
 from psycopg2 import sql as pg_sql  # type: ignore[import-untyped]
 from psycopg2.extras import execute_values  # type: ignore[import-untyped]
+
+from continuo_postgres_adapter.dependents import dependents_named
+from continuo_postgres_adapter.swap import NewTable, swap_in
 
 logger = logging.getLogger("continuo_postgres_adapter")
 
@@ -456,131 +465,6 @@ def _arrow_table_from_rows(colnames: list[str], rows: list[tuple[Any, ...]]) -> 
     return pa.table({name: pa.array(values) for name, values in zip(colnames, by_column)})
 
 
-# Every object that depends on a table, found by following pg_depend's normal
-# dependencies (deptype 'n'), the ones DROP ... CASCADE follows. The walk's
-# nodes are (class, object, subid): subid 0 is the whole object, a positive
-# subid one column of a table or composite type. A column a cascade drops leaves
-# its table in place, so from a column node only the dependencies on that column
-# are followed, and the table itself is still listed. A view's dependency is
-# recorded on its _RETURN rewrite rule, so the walk steps from the rule to the
-# view it belongs to. The expression of a generated column (a pg_attrdef row) is
-# dropped together with its column, so the walk steps from it to that column. A
-# table that has a column of the walked table's row type, or of an array of it,
-# depends on that type (pg_type), not on the table, so a whole-table step also
-# follows the dependencies on its reltype and typarray. What a type the walk
-# reaches (a domain, a range) internally owns (deptype 'i': its array type, its
-# multirange type, its constructor functions and casts) is dropped with it, so a
-# pg_type step also follows every internal dependency on it. A partition, a
-# sequence owned by a column (deptype 'a'), an identity sequence and an
-# internally owned object are parts of their owner, yet what reads them is
-# dropped with it: the walk steps through them without adding a level, and lists
-# none of them. The table's own indexes and triggers are automatic dependencies
-# that nothing reads, so the walk does not follow them. The depth bound of 32
-# keeps a dependency cycle from running forever, and ends a chain deeper than
-# that unlisted.
-_DEPENDENTS_SQL = """
-WITH RECURSIVE walk(classid, objid, subid, depth) AS (
-    SELECT 'pg_class'::regclass::oid, c.oid, 0, 0
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE lower(n.nspname) = lower(%(schema)s)
-      AND lower(c.relname) = lower(%(table)s)
-      AND c.relkind IN ('r', 'p')
-  UNION
-    SELECT CASE WHEN rw.oid IS NULL AND gad.oid IS NULL THEN dep.classid ELSE 'pg_class'::regclass::oid END,
-           CASE WHEN rw.oid IS NOT NULL THEN rw.ev_class
-                WHEN gad.oid IS NOT NULL THEN gad.adrelid
-                ELSE dep.objid END,
-           CASE WHEN rw.oid IS NOT NULL THEN 0
-                WHEN gad.oid IS NOT NULL THEN gad.adnum::int
-                ELSE dep.objsubid END,
-           w.depth + CASE WHEN dep.deptype IN ('a', 'i') THEN 0 ELSE 1 END
-    FROM walk w
-    LEFT JOIN pg_class wc
-      ON w.classid = 'pg_class'::regclass::oid AND w.subid = 0 AND wc.oid = w.objid
-    LEFT JOIN pg_type rowtype ON rowtype.oid = wc.reltype
-    JOIN pg_depend dep
-      ON (dep.refclassid = w.classid AND dep.refobjid = w.objid
-          AND (w.subid = 0 OR dep.refobjsubid = w.subid))
-      OR (dep.refclassid = 'pg_type'::regclass::oid
-          AND dep.refobjid IN (rowtype.oid, rowtype.typarray))
-    LEFT JOIN pg_class dc
-      ON dep.classid = 'pg_class'::regclass::oid AND dc.oid = dep.objid
-    LEFT JOIN pg_rewrite rw
-      ON dep.classid = 'pg_rewrite'::regclass::oid AND rw.oid = dep.objid AND rw.rulename = '_RETURN'
-    LEFT JOIN pg_attrdef gad
-      ON dep.classid = 'pg_attrdef'::regclass::oid AND gad.oid = dep.objid
-     AND EXISTS (SELECT 1 FROM pg_attribute ga
-                 WHERE ga.attrelid = gad.adrelid AND ga.attnum = gad.adnum AND ga.attgenerated <> '')
-    WHERE w.depth < 32
-      AND (dep.deptype = 'n'
-           OR (dep.deptype IN ('a', 'i') AND dc.relkind = 'S')
-           OR (dep.deptype = 'a' AND dc.relkind IN ('r', 'p', 'f') AND dc.relispartition)
-           OR (dep.deptype = 'i' AND w.classid = 'pg_type'::regclass::oid AND dep.refclassid = w.classid))
-      AND (rw.oid IS NULL OR rw.ev_class <> w.objid)
-)
-SELECT found.catalog,
-       CASE found.catalog WHEN 'pg_class' THEN c.relkind::text WHEN 'pg_proc' THEN p.prokind::text ELSE '' END,
-       COALESCE(n.nspname, ''),
-       CASE found.catalog
-           WHEN 'pg_class' THEN c.relname
-           WHEN 'pg_proc' THEN p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
-           WHEN 'pg_constraint' THEN
-               CASE WHEN k.conrelid = 0 THEN k.conname || ' on ' || format_type(k.contypid, NULL)
-                    ELSE k.conname || ' on ' || t.relname END
-           WHEN 'pg_policy' THEN pol.polname || ' on ' || t.relname
-           WHEN 'pg_rewrite' THEN rw.rulename || ' on ' || t.relname
-           ELSE pg_describe_object(found.classid, found.objid, 0)
-       END,
-       COALESCE(pg_get_userbyid(COALESCE(c.relowner, p.proowner, t.relowner)), ''),
-       found.depth
-FROM (
-    SELECT classid, objid, classid::regclass::text AS catalog, min(depth) AS depth
-    FROM walk
-    GROUP BY classid, objid
-    HAVING min(depth) > 0
-) found
-LEFT JOIN pg_class c ON found.catalog = 'pg_class' AND c.oid = found.objid
-LEFT JOIN pg_proc p ON found.catalog = 'pg_proc' AND p.oid = found.objid
-LEFT JOIN pg_constraint k ON found.catalog = 'pg_constraint' AND k.oid = found.objid
-LEFT JOIN pg_policy pol ON found.catalog = 'pg_policy' AND pol.oid = found.objid
-LEFT JOIN pg_rewrite rw ON found.catalog = 'pg_rewrite' AND rw.oid = found.objid
-LEFT JOIN pg_attrdef ad ON found.catalog = 'pg_attrdef' AND ad.oid = found.objid
-LEFT JOIN pg_trigger tg ON found.catalog = 'pg_trigger' AND tg.oid = found.objid
-LEFT JOIN pg_class t ON t.oid = COALESCE(k.conrelid, pol.polrelid, rw.ev_class)
-LEFT JOIN pg_namespace n ON n.oid = COALESCE(c.relnamespace, p.pronamespace, t.relnamespace)
--- a sequence, a partition and the per-partition copy of a foreign key are parts of their owner
-WHERE NOT (found.catalog = 'pg_class'
-           AND (c.relkind = 'S' OR (c.relkind IN ('r', 'p', 'f') AND c.relispartition)))
--- so is whatever a type internally owns (its array and multirange types, its constructor functions and
--- casts), except a composite type's own pg_class row
-  AND NOT (found.catalog <> 'pg_class'
-           AND EXISTS (SELECT 1 FROM pg_depend own
-                       WHERE own.classid = found.classid AND own.objid = found.objid
-                         AND own.deptype = 'i' AND own.refclassid = 'pg_type'::regclass::oid))
-  AND NOT (found.catalog = 'pg_constraint' AND k.conparentid <> 0)
--- a constraint, default, policy, rule or trigger of the table itself is part of the table
-  AND NOT COALESCE(COALESCE(k.conrelid, ad.adrelid, pol.polrelid, rw.ev_class, tg.tgrelid) IN (
-           SELECT objid FROM walk WHERE depth = 0 AND classid = 'pg_class'::regclass::oid), false)
-ORDER BY found.depth, 3, 4
-"""
-
-
-def _dependent_kind(catalog: str, subkind: str) -> str:
-    """The contract's kind for a catalog row: *subkind* is ``relkind`` for ``pg_class``, ``prokind`` for ``pg_proc``.
-
-    A ``pg_class`` row that is no table, view or materialized view (a composite
-    type, an index) is ``other``.
-    """
-    if catalog == "pg_class":
-        return {"v": "view", "m": "materialized_view", "r": "table", "p": "table", "f": "table"}.get(
-            subkind, "other"
-        )
-    if catalog == "pg_proc":
-        return "procedure" if subkind == "p" else "function"
-    return {"pg_constraint": "constraint", "pg_policy": "policy", "pg_rewrite": "rule"}.get(catalog, "other")
-
-
 # Statements about the transaction, never about a table.
 _TRANSACTION_KINDS = frozenset({"BEGIN", "COMMIT", "ROLLBACK"})
 
@@ -635,6 +519,15 @@ class _TimedCursor:
             rows = self._cursor.rowcount
             if rows >= 0:
                 answer.rows = rows
+
+    def ask(self, query: Any, *params: Any) -> list[tuple[Any, ...]]:
+        """The rows of a question to the engine itself (its catalog, a lock), reported under no table."""
+        table, self.table = self.table, None
+        try:
+            self.execute(query, *params)
+            return list(self._cursor.fetchall())
+        finally:
+            self.table = table
 
 
 class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection):
@@ -988,15 +881,8 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         lists the dependents of both. A missing table or schema gives no objects.
         """
         with self._cursor() as cur:
-            cur.execute(_DEPENDENTS_SQL, {"schema": schema, "table": table})
-            rows = cur.fetchall()
-        return Dependents(
-            objects=tuple(
-                Dependent(dep_schema, name, _dependent_kind(catalog, subkind), owner or "", depth)
-                for catalog, subkind, dep_schema, name, owner, depth in rows
-            ),
-            completeness="exact",
-        )
+            found = dependents_named(cur, schema, table)
+        return Dependents(objects=tuple(entry.dependent for entry in found), completeness="exact")
 
     @classmethod
     def validate_config(
@@ -1114,32 +1000,70 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
                     logger.error("%s rollback failed: %s", operation, rollback_exc)
                 raise
 
-    def load(self, schema: str, table: str, data: "pa.Table") -> None:
-        """Atomically replace ``schema.table``'s contents with *data*.
+    def load(
+        self,
+        schema: str,
+        table: str,
+        data: "pa.Table",
+        *,
+        columns: list[dict[str, Any]],
+        config: dict[str, Any],
+        views: Sequence[ViewDefinition] = (),
+    ) -> None:
+        """Build ``schema.table`` from *columns* and *config* with exactly *data*'s rows.
 
-        One explicit transaction: TRUNCATE then batched inserts
-        (``_insert_rows``, page size 1000) that name the Arrow table's columns;
-        commits on success, rolls back and re-raises on any error. A 0-row
-        *data* is just a TRUNCATE. The transaction is opened explicitly
-        (``BEGIN``) rather than relying on an implicit one, matching every
-        other multi-statement method on this class under ``autocommit = True``.
+        One explicit transaction: create the table under a temporary name,
+        insert the rows (``_insert_rows``, page size 1000), create the indexes,
+        then swap it in (:func:`continuo_postgres_adapter.swap.swap_in`). So a
+        load that stops leaves nothing behind, and readers use the old table
+        until the swap. The indexes are built after the rows, which is twice as
+        fast, and under temporary names, because the old table still holds
+        theirs.
+
+        The old table goes with ``DROP TABLE ... CASCADE``. The *views* below it
+        are created again, with their rights; every other object that reads the
+        table, and an index or trigger the contract does not name, is deleted
+        for good, and a WARNING names each one. The new table gets the old
+        one's owner, grants and row-level security policies, and a load that
+        cannot give it one of them fails with the old table in place.
+
+        The login must own the table and the *views*, or be a member of the
+        role that does, and may create tables in the schema.
         """
+        indexes = _validated_indexes(config, table, [col["name"] for col in columns])
+        for col in columns:
+            validate_column_type(col["type"])
+        ensure_view_queries(views, dialect="postgres")
+        self.ensure_schema(schema)
+
+        token = uuid.uuid4().hex
+        new = NewTable(
+            name=f"__continuo_new_{token}",
+            indexes=tuple((f"__continuo_ix_{token}_{n}", index["name"]) for n, index in enumerate(indexes)),
+        )
         with self._transaction("load", f"{schema}.{table}") as cur:
-            cur.execute(
-                pg_sql.SQL("TRUNCATE {}.{}").format(
-                    pg_sql.Identifier(schema), pg_sql.Identifier(table)
-                )
-            )
+            cur.execute(pg_sql.SQL("CREATE TABLE {}.{} ({})").format(
+                pg_sql.Identifier(schema), pg_sql.Identifier(new.name), _column_ddl(columns)
+            ))
             if data.num_rows:
-                logger.info("loading %d row(s) into %s.%s", data.num_rows, schema, table)
-                _insert_rows(cur, schema, table, data)
+                logger.info("loading %d row(s) into a new table for %s.%s", data.num_rows, schema, table)
+                _insert_rows(cur, schema, new.name, data)
+            for index, (temporary, name) in zip(indexes, new.indexes):
+                logger.info("creating index %s on %s.%s", name, schema, table)
+                cur.execute(_index_ddl(schema, new.name, {**index, "name": temporary}, if_not_exists=False))
+            deleted = swap_in(cur, schema, table, new, views)
+        for described in deleted:
+            logger.warning(
+                "deleted %s, and did not create it again: a load of %s.%s builds a new table",
+                described, schema, table,
+            )
 
     def append(self, schema: str, table: str, data: "pa.Table") -> None:
         """Atomically insert every row of *data* into ``schema.table``; earlier rows stay.
 
         One explicit transaction of batched inserts that name *data*'s columns
-        (the same insert path as ``load``, without the TRUNCATE). A 0-row
-        *data* opens no transaction at all.
+        (the same insert path as ``load``). A 0-row *data* opens no transaction
+        at all.
         """
         if not data.num_rows:
             logger.info("append of 0 rows into %s.%s: nothing to write", schema, table)

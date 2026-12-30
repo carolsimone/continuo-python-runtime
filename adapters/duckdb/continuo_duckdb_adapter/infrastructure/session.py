@@ -376,9 +376,6 @@ class DuckLakeSession(LakeGateway):
             answer.rows = data.num_rows
         return data
 
-    def delete_all(self, table: QualifiedTable) -> None:
-        self._run(self._renderer.delete_all(table), table=table)
-
     def insert_arrow(self, table: QualifiedTable, data: "pa.Table") -> None:
         view = f"__continuo_load_{uuid.uuid4().hex}"
         with self._guarded():
@@ -404,6 +401,9 @@ class DuckLakeSession(LakeGateway):
             DdlRenderer.VIEWS_QUERY, [self._renderer.catalog_name], conflicts=False
         )
         return [ViewDefinition(schema, name, sql or "") for schema, name, sql in rows]
+
+    def create_or_replace_view(self, view: QualifiedTable, select_sql: str) -> None:
+        self._run(self._renderer.create_or_replace_view(view, select_sql), table=view)
 
     def drop_view(self, view: QualifiedTable) -> None:
         self._run(self._renderer.drop_view(view), table=view)

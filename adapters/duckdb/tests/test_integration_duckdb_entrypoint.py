@@ -261,7 +261,6 @@ def test_a_run_writes_one_span_per_query_into_continuos_folder(tmp_path: Path, l
         ("node code starts", None),
         ("SELECT", 3),
         ("CREATE", None),  # the schema
-        ("BEGIN", None), ("SELECT", 0), (f"CREATE {t}", None), ("COMMIT", None),
-        ("BEGIN", None), (f"DELETE {t}", 0), (f"INSERT {t}", 3), ("COMMIT", None),
+        ("BEGIN", None), (f"DROP {t}", None), (f"CREATE {t}", None), (f"INSERT {t}", 3), ("COMMIT", None),
     ]
     assert "select id" not in next((tmp_path / "node-telemetry").iterdir()).read_text().lower()

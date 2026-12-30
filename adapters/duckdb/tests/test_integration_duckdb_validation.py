@@ -125,11 +125,11 @@ def test_build_empty_from_columns_creates_a_typed_empty_table(adapter, schema, c
     assert scalar(f'SELECT count(*) AS n FROM "{schema}"."typed"') == 0
 
 
-def test_not_null_is_enforced_on_load(adapter, schema, scalar):
+def test_not_null_is_enforced_on_a_write(adapter, schema, scalar):
     adapter.ensure_schema(schema)
     adapter.build_empty_from_columns(schema, "t", [{"name": "id", "type": "INTEGER", "nullable": False}], {})
     with pytest.raises(duckdb.Error, match="(?i)not null"):
-        adapter.load(schema, "t", pa.table({"id": pa.array([None], pa.int32())}))
+        adapter.append(schema, "t", pa.table({"id": pa.array([None], pa.int32())}))
     assert scalar(f'SELECT count(*) AS n FROM "{schema}"."t"') == 0
 
 
@@ -141,9 +141,10 @@ def test_build_empty_from_columns_rebuilds_on_rerun(adapter, schema, columns_of)
 
 
 def test_an_engine_rejected_rebuild_rolls_back_and_keeps_the_prior_table(adapter, schema, columns_of, scalar):
-    adapter.ensure_schema(schema)
-    adapter.build_empty_from_columns(schema, "t", [{"name": "keep", "type": "INTEGER"}], {})
-    adapter.load(schema, "t", pa.table({"keep": pa.array([1], pa.int32())}))
+    adapter.load(
+        schema, "t", pa.table({"keep": pa.array([1], pa.int32())}),
+        columns=[{"name": "keep", "type": "INTEGER"}], config={},
+    )
     with pytest.raises(duckdb.Error):  # duplicate column names: rejected by the engine after the DROP
         adapter.build_empty_from_columns(
             schema, "t", [{"name": "dup", "type": "INTEGER"}, {"name": "dup", "type": "INTEGER"}], {}
@@ -195,8 +196,10 @@ def test_check_binds_scans_no_data(adapter, prod_table, scalar):
 def test_check_binds_rejects_stacked_and_non_read_statements_and_executes_nothing(
     adapter, schema, tables_in, scalar, attack
 ):
-    adapter.ensure_table(schema, "victim", [{"name": "id", "type": "INTEGER", "nullable": True}], config={})
-    adapter.load(schema, "victim", pa.table({"id": pa.array([1, 2, 3], pa.int32())}))
+    adapter.load(
+        schema, "victim", pa.table({"id": pa.array([1, 2, 3], pa.int32())}),
+        columns=[{"name": "id", "type": "INTEGER", "nullable": True}], config={},
+    )
     with pytest.raises(ValueError):
         adapter.check_binds(attack.format(s=schema))
     assert tables_in(schema) == ["victim"]
@@ -218,8 +221,10 @@ def test_check_binds_leaves_the_connection_usable_after_a_failed_read(adapter, p
 def test_build_empty_from_sql_rejects_stacked_statements_and_executes_nothing(
     adapter, schema, tables_in, scalar, attack
 ):
-    adapter.ensure_table(schema, "victim", [{"name": "id", "type": "INTEGER", "nullable": True}], config={})
-    adapter.load(schema, "victim", pa.table({"id": pa.array([1, 2, 3], pa.int32())}))
+    adapter.load(
+        schema, "victim", pa.table({"id": pa.array([1, 2, 3], pa.int32())}),
+        columns=[{"name": "id", "type": "INTEGER", "nullable": True}], config={},
+    )
     with pytest.raises(ValueError):
         adapter.build_empty_from_sql(schema, "built", attack.format(s=schema))
     assert tables_in(schema) == ["victim"]

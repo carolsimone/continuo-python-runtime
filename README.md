@@ -394,7 +394,7 @@ run:
 
 | `modeType` | Each run | Rows from earlier runs |
 | --- | --- | --- |
-| `replace` (default) | empties the table, inserts this run's rows | gone |
+| `replace` (default) | builds a new table from the contract with this run's rows, and puts it in the place of the old one | gone |
 | `append` | inserts this run's rows | kept |
 | `upsert` | inserts rows with a new key, overwrites rows whose key exists | kept unless overwritten; never deleted |
 
@@ -423,7 +423,7 @@ schema:
   `unique: true` in its `config` property.
 - Every write is atomic: all of the run's rows or none. An `append` or
   `upsert` run with zero rows writes nothing (a `replace` run with zero rows
-  still empties the table).
+  leaves an empty table).
 - `append` is a plain insert: a run that committed but was reported failed
   and is retried stores its rows twice. `upsert` is idempotent.
 - An `upsert` run whose own rows repeat a key fails with `ConformError` and
@@ -447,6 +447,43 @@ schema:
   `format_version` 2 (the default).
 - `full_refresh` stays refused for every python node: a rebuild would destroy
   an accumulating table.
+
+### What a `replace` run does to the table
+
+Every run ends with exactly the table the contract describes: its columns, types,
+sizes, required columns and `config` layout are those of the empty table a release
+check builds. So a changed contract takes effect on the node's next run, and the
+table needs no new name. An `append` or `upsert` table is never built again.
+
+The run builds the new table beside the old one, loads every row into it, then gives
+it the name and drops the old table. A run that stops before that leaves the old
+table and its views readable, and the next run removes what it left.
+
+| | Postgres | Trino | DuckDB (DuckLake) |
+| --- | --- | --- | --- |
+| What a reader sees during a run | the old table, then the new one | the same, but for a moment between two renames a read fails because the table has no name | the old table, then the new one |
+| A view on the table that nobody passed to the run | **deleted**, and named in the log | stays and reads the new table; it fails if it names a column that is gone | the same as on Trino |
+| Rights on the table | kept: owner, table and column rights, row-level security policies | the engine keeps none on the table itself | the engine keeps none on the table itself |
+
+**On Postgres the next run of a `replace` node deletes every view made by hand on its
+table.** The old table is dropped with `DROP TABLE ... CASCADE`, as dbt does, which
+deletes every object that reads it: a view, a materialized view, a function or a
+foreign key, in any schema and whoever owns it. An index or a trigger that somebody
+added to the table goes too, and so does a comment on it. The run logs a WARNING with the
+kind, schema, name and owner of each deleted object. Put such a view in a dbt project
+continuo runs, or create it again after each run.
+
+The views the caller of the run owns are created again from the SQL it passes in the
+file `OWNED_VIEWS_PATH` names (see
+[the env contract](docs/boundary-contract.md#python-node-env-contract-normative)), so
+they show the new columns, a view on a view too. On Postgres they keep their owner and
+rights, and on Trino their comment and security mode.
+
+On Postgres the run fails, and the old table stays, when a right or a policy cannot be
+kept: a policy or a column right that names a column the contract no longer has, for
+example. Drop it, or keep the column. The node's login must own the table and those
+views, or be a member of the role that does, and be allowed to create tables in the
+schema.
 
 ## The script API
 
@@ -623,8 +660,9 @@ environment (`NODE_ID`, `TABLE_NAME`, `TARGET_SCHEMA`) that
 `continuo-runtime run` reads to pick the node. `CONTRACT_DIR`, the folder of
 the image's `*.odcs.yaml` contracts (`/app/contracts` by default), and
 `APP_ROOT`, the repository root a node's `script` path is resolved against,
-are optional, and so is `CONTINUO_NODE_TELEMETRY_FOLDER` (see
-[Node telemetry](#node-telemetry)).
+are optional, and so are `CONTINUO_NODE_TELEMETRY_FOLDER` (see
+[Node telemetry](#node-telemetry)) and `OWNED_VIEWS_PATH` (see
+[What a `replace` run does to the table](#what-a-replace-run-does-to-the-table)).
 
 ### Build your own container
 

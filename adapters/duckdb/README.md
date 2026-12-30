@@ -70,9 +70,10 @@ on any address among them, surfaces immediately.
   `{column, direction: asc|desc, nulls: first|last}`.
 - Columns must be declared in `output_columns`. Any other key, including
   postgres's `indexes`, is rejected before any DDL runs.
-- Layout is applied when `ensure_table` creates the table; changing it on an
-  existing table is a no-op. `build_empty_from_columns` (the release check)
-  always rebuilds.
+- A `replace` node's table gets its layout on every run, because `load` builds it
+  new. `ensure_table` applies it only when it creates the table of an `append` or
+  `upsert` node, so changing it on an existing one is a no-op.
+  `build_empty_from_columns` (the release check) always rebuilds.
 
 ## Engine behaviour to know
 
@@ -85,6 +86,21 @@ on any address among them, surfaces immediately.
   laid out per write.
 - A read is one single query: top-level `PIVOT` / `UNPIVOT` statements are
   rejected by the single-read gate. Wrap them: `SELECT * FROM (PIVOT ...)`.
+
+## A load builds a new table
+
+`load()` is one DuckLake transaction: drop the old table, create the new one from the
+contract with its layout, insert the rows, and create the caller's views below it again
+(`CREATE OR REPLACE VIEW`). Other connections read the old table until the commit, and
+a load that stops leaves nothing behind. Two loads of one table at once make one
+of them fail with a snapshot conflict; it runs its whole transaction again, up to
+5 times. A view that cannot be created fails the load by name, and the old table stays.
+
+DuckLake keeps every replaced table in its catalog, with its files, until its
+snapshot expires: a row in `ducklake_table`, rows in `ducklake_column` and, for a
+small table, one table of inlined rows in the catalog database per run. Expire old
+snapshots regularly: `ducklake_expire_snapshots` removes those rows and tables, and
+`ducklake_cleanup_old_files` then deletes the files.
 
 ## DuckDB version and the catalog alias
 
@@ -148,7 +164,8 @@ and never dropped.
 | `ensure_schema` under concurrency | session advisory lock | `IF NOT EXISTS`, tolerating a concurrent creation | `IF NOT EXISTS`, bounded retry on a DuckLake snapshot conflict |
 | `check_binds` | `EXPLAIN` in `BEGIN READ ONLY` | `EXPLAIN (TYPE VALIDATE)` | `EXPLAIN` in `BEGIN TRANSACTION READ ONLY`, always rolled back |
 | `ensure_table` | creates if absent, layout on create | same | same, in one transaction with the existence check |
-| `load` (replace contents) | one transaction | atomic table swap (no multi-statement transactions) | one transaction: `DELETE` then `INSERT` |
+| `load` (a new table) | one transaction | two renames (no multi-statement transactions) | one transaction |
+| views nobody gave to `load` | deleted and logged | stay | stay |
 | Physical layout keys | `indexes` | `partitioning`, `sorted_by`, `format`, `format_version` | `partitioned_by`, `sorted_by` |
 | `dependents` | `pg_depend` walk, every kind, `exact` | views through views, parsed SQL, `best_effort` | same as trino |
 | `drop_dependents` | not declared (`DROP ... CASCADE` removes them) | `DROP VIEW`, deepest first | same as trino |
@@ -156,7 +173,7 @@ and never dropped.
 Not applicable here: postgres `indexes`; trino `format` and `format_version`
 (DuckLake always writes Parquet). The postgres advisory lock has no DuckLake
 counterpart and is replaced by the bounded conflict retry; the trino table swap
-is replaced by the single `DELETE` + `INSERT` transaction.
+is replaced by the single transaction.
 
 ## Query times
 

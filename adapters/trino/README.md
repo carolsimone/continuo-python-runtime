@@ -30,48 +30,57 @@ inherited from the merge: `partitioning`, `sorted_by`, `format`, and
 every path. `location` and `extra_properties` are deliberately absent — see
 the adapter module docstring.
 
-## No multi-statement transactions
+## A load builds a new table
 
-Unlike the postgres runtime adapter, Trino/Iceberg has no multi-statement
-transactions, so `load()` cannot be a single atomic TRUNCATE+INSERT. Two
-atomic-replace primitives were verified live (Trino 483 + Iceberg REST catalog)
-before choosing one — see the full writeup in `continuo_trino_adapter/adapter.py`'s
-module docstring:
+Trino/Iceberg has no multi-statement transactions, so `load()` swaps the tables
+with two renames:
 
-- `CREATE OR REPLACE TABLE t AS SELECT * FROM stage` is a single Iceberg
-  metadata commit but **silently drops NOT NULL constraints** on the replaced
-  table (verified live: a NULL insert into a "NOT NULL" column succeeds
-  afterwards, and this connector/version does not support re-adding NOT NULL via
-  `ALTER TABLE ... ALTER COLUMN ... SET NOT NULL`). Rejected for this reason.
-- `CREATE TABLE stage (LIKE target INCLUDING PROPERTIES)` at a fresh sibling
-  Iceberg location + populate + a two-statement `ALTER TABLE ... RENAME TO` swap
-  preserves the target's exact columns, NOT NULL constraints, partitioning,
-  format, and other connector properties (verified live). **This is what
-  `load()` uses.**
+1. look for what an earlier load of this table left (below);
+2. create a stage from the contract's columns and `config`, and insert every
+   row into it;
+3. rename the old table to a private name, then the stage to the table's name;
+4. create the caller's views below the table again, and drop the old table.
 
-The swap's exact atomicity guarantee: nothing under the target name is touched
-until every row has been inserted into staging, so a failure before the swap
-begins (e.g. a NOT-NULL-violating row) leaves the prior target contents
-untouched. The two-statement rename swap itself is *not* single-statement
-atomic — there is a brief window between the two renames during which the
-target name refers to neither table. `load()` makes a best-effort recovery
-attempt (rename the private old relation back) if the second rename raises, and
-best-effort drops only a private staging relation created by that load. If
-recovery itself fails, the logged private old relation remains available for
-manual recovery because it contains the original target data.
+So the table always has the columns, types, NOT NULL constraints and table
+properties of an empty table of the same contract, in a fresh location. A property
+or a comment set by hand on the old table is not kept. A row the contract refuses
+fails in step 2, with the old table untouched. `CREATE OR REPLACE TABLE ... AS SELECT`
+would be one commit, but it leaves every column nullable, and Trino cannot add
+NOT NULL back.
+
+Between the two renames no table has the name: a read in that moment fails with
+`TABLE_NOT_FOUND`. When the second rename fails, `load()` renames the old table back.
+
+The private names are `__continuo_stage_<hash>_<token>` and
+`__continuo_old_<hash>_<token>`, with a hash of the table's name, so the next load
+of the table knows what a run that died left behind:
+
+| The run died | It left | The next load |
+|---|---|---|
+| before the first rename | the old table in place, and a stage | drops the stage |
+| between the renames | no table of that name, the old one under its private name, and a stage | renames the old table back first, then drops the stage |
+| after the second rename | the new table in place, the old one under its private name | drops the old one |
+
+If no table has the name and more than one old table is there, which no run makes by
+itself, the load fails and names them: rename the right one back by hand.
+
+A caller's view is created with `CREATE OR REPLACE VIEW` and keeps its comment and its
+security mode (`SECURITY DEFINER` or `INVOKER`), read from `SHOW CREATE VIEW` before the
+swap; comments on its columns are not kept, and the adapter's user owns it afterwards. A
+view that cannot be created fails the load by name, and the table holds the new
+rows by then. Every other view stays as it is.
 
 `load()` assumes a single writer per table: Continuo's scheduler runs at most
 one Job per node at a time. Concurrent `load()` calls against the same table are
-unsupported because their target renames would race. Each load uses UUID-named
-private swap relations, so distinct targets cannot collide with each other or
-with legitimate user tables.
+unsupported: their renames would race, and the second would drop the first's stage
+as a leftover.
 
 ## NOT NULL is supported here
 
 Verified live against Trino 483 + the Iceberg REST catalog: NOT NULL column
 constraints in `CREATE TABLE` **are** supported and enforced by INSERT
-(CONSTRAINT_VIOLATION on a NULL value). `ensure_table()` emits NOT NULL for
-`nullable=False` columns, same as the postgres adapter.
+(CONSTRAINT_VIOLATION on a NULL value). `load()` and `ensure_table()` emit NOT
+NULL for `nullable=False` columns, same as the postgres adapter.
 
 ## Type-name mapping
 
@@ -136,10 +145,12 @@ doubled. This preserves legal delimited identifiers such as `sales-prod`,
 
 Verification tier: unit tests are mock-free pure-logic tests (type-grammar
 validation, type-name mapping, identifier quoting, location derivation, Arrow
-table construction from rows); DDL/swap behavior (schema/table creation,
-load-owned swap relations, property and NOT NULL preservation, failure cleanup)
-is verified against a live Trino 483 + Iceberg REST stack in
-`tests/test_integration_runtime_trino.py`.
+table construction from rows) and the order of a write's statements over a
+scripted connection; DDL and swap behavior (schema/table creation, the table a
+load ends with, what a run that dies leaves, NOT NULL) is verified against a live
+Trino 483 + Iceberg REST stack in `tests/test_integration_runtime_trino.py` and
+`tests/test_integration_trino_replace.py`. That stack's catalog keeps its data in
+SQLite, which takes one writer at a time: run its suites one after another.
 
 ## Query times
 
@@ -149,4 +160,5 @@ query returned are counted. The first statement with parameters also covers the
 request the client sends to learn whether the server has `EXECUTE IMMEDIATE`. A
 statement on the stage table of a write, or
 on the old table a `load` swaps out, is reported under the name of the table
-being written, because the private name is new on every write.
+being written, because the private name is new on every write; the look for
+leftovers is a query of `information_schema.tables`.

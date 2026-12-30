@@ -4,12 +4,21 @@
 views that read a table directly or through other views, each once at its
 smallest depth. The cases use SQL strings alone; the conformance suite checks
 the same behaviour against each real engine.
+
+``ensure_view_queries`` and ``views_to_create_again`` serve ``load``: they check
+the views a caller gives and pick, in order, the ones to create again.
 """
 import logging
 
 import pytest
 
-from continuo_engine_contract.views import ViewDefinition, dependent_views
+from continuo_engine_contract.port import Dependent
+from continuo_engine_contract.views import (
+    ViewDefinition,
+    dependent_views,
+    ensure_view_queries,
+    views_to_create_again,
+)
 
 
 def listed(
@@ -237,3 +246,69 @@ def test_a_fallback_schema_keeps_the_views_own_schema_for_an_unqualified_referen
     assert listed(
         views, catalog="lake", schema="s3", table="u", dialect="duckdb", fallback_schema="main"
     ) == [("s3", "own", 1)]
+
+
+def below(*names, kind="view"):
+    """Live dependents ``schema.name`` of a table, all at depth 1: the order must come from the SQL."""
+    return [Dependent(*name.split("."), kind, "", 1) for name in names]
+
+
+def again(views, live, **options):
+    options = {"catalog": "db", "dialect": "postgres", **options}
+    return [(view.schema, view.name) for view in views_to_create_again(views, live, **options)]
+
+
+def test_each_view_to_create_again_follows_the_views_its_sql_reads():
+    """``c`` reads the table and ``b``, so its shortest path to the table says nothing about its place."""
+    views = [
+        ViewDefinition("s", "c", "SELECT * FROM s.t JOIN s.b USING (id)"),
+        ViewDefinition("s", "b", "SELECT * FROM s.a"),
+        ViewDefinition("s", "a", "SELECT * FROM s.t"),
+    ]
+    assert again(views, below("s.a", "s.b", "s.c")) == [("s", "a"), ("s", "b"), ("s", "c")]
+
+
+def test_only_a_given_view_that_is_a_view_below_the_table_now_is_created_again():
+    views = [ViewDefinition("s", name, "SELECT 1 AS id") for name in ("here", "absent", "stored")]
+    live = below("s.here", "s.by_hand") + below("s.stored", kind="materialized_view")
+    assert again(views, live) == [("s", "here")]
+
+
+def test_a_view_name_matches_exactly_unless_the_engine_folds_case():
+    views = [ViewDefinition("S", "Orders", "SELECT 1 AS id")]
+    assert again(views, below("s.orders")) == []
+    assert again(views, below("s.orders"), fold_case=True) == [("s", "orders")]
+
+
+def test_a_view_given_twice_is_refused():
+    views = [ViewDefinition("s", "a", "SELECT 1 AS id"), ViewDefinition("s", "A", "SELECT 2 AS id")]
+    with pytest.raises(ValueError, match="s.a is given twice"):
+        again(views, below("s.a"), fold_case=True)
+
+
+def test_views_whose_sql_seems_to_read_in_a_circle_keep_the_order_given():
+    views = [
+        ViewDefinition("s", "on_both", "SELECT * FROM s.a"),
+        ViewDefinition("s", "a", "SELECT * FROM s.b"),
+        ViewDefinition("s", "b", "SELECT * FROM s.a"),
+    ]
+    assert again(views, below("s.a", "s.b", "s.on_both")) == [("s", "on_both"), ("s", "a"), ("s", "b")]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 1; DROP TABLE s.t",
+    "CREATE VIEW s.v AS SELECT 1",
+    "WITH gone AS (DELETE FROM s.t RETURNING *) SELECT * FROM gone",
+    "",
+])
+def test_a_given_view_must_be_one_read_and_the_error_names_it(sql):
+    with pytest.raises(ValueError, match=r"view s\.v"):
+        ensure_view_queries([ViewDefinition("s", "v", sql)], dialect="postgres")
+
+
+def test_views_that_are_each_one_read_pass():
+    views = [
+        ViewDefinition("s", "a", "SELECT * FROM s.t;"),
+        ViewDefinition("s", "b", "WITH x AS (SELECT 1 AS id) SELECT * FROM x -- done"),
+    ]
+    assert ensure_view_queries(views, dialect="postgres") is None

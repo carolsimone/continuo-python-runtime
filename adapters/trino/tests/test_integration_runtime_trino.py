@@ -123,19 +123,15 @@ def test_ensure_table_is_idempotent(clean_schema):
 
 
 @pytest.mark.integration
-def test_ensure_and_load_support_quoted_identifiers(clean_schema):
+def test_load_supports_quoted_identifiers(clean_schema):
     """Delimited schema, table, and column names round-trip through the adapter."""
     a = _adapter()
-    a.ensure_table(
-        clean_schema,
-        "order table",
-        [{"name": 'order"id', "type": "BIGINT", "nullable": False}],
-        config={},
-    )
     a.load(
         clean_schema,
         "order table",
         pa.table({'order"id': pa.array([7], type=pa.int64())}),
+        columns=[{"name": 'order"id', "type": "BIGINT", "nullable": False}],
+        config={},
     )
     rows = a._execute(
         f'SELECT "order""id" FROM iceberg."{clean_schema}"."order table"'
@@ -173,28 +169,6 @@ def test_fetch_round_trips_rows_into_arrow(clean_schema):
 
 
 @pytest.mark.integration
-def test_load_replaces_contents_atomically(clean_schema):
-    """load() swaps in exactly the new rows, replacing prior junk contents."""
-    _seed(
-        clean_schema,
-        "tgt",
-        "id INTEGER, name VARCHAR",
-        f'INSERT INTO iceberg."{clean_schema}"."tgt" VALUES '
-        f"(9, 'junk1'), (10, 'junk2'), (11, 'junk3')",
-    )
-    a = _adapter()
-    data = pa.table({"id": pa.array([1, 2], type=pa.int32()), "name": pa.array(["x", "y"])})
-    a.load(clean_schema, "tgt", data)
-    a.close()
-
-    assert _count(clean_schema, "tgt") == 2
-    check = _adapter()
-    rows = check._execute(f'SELECT id, name FROM iceberg."{clean_schema}"."tgt" ORDER BY id')
-    check.close()
-    assert [tuple(r) for r in rows] == [(1, "x"), (2, "y")]
-
-
-@pytest.mark.integration
 def test_load_preserves_unrelated_suffix_tables(clean_schema):
     """Loading one target must not delete legitimate fixed-suffix table names."""
     _seed(
@@ -217,7 +191,10 @@ def test_load_preserves_unrelated_suffix_tables(clean_schema):
     )
 
     a = _adapter()
-    a.load(clean_schema, "orders", pa.table({"id": pa.array([1, 2], type=pa.int32())}))
+    a.load(
+        clean_schema, "orders", pa.table({"id": pa.array([1, 2], type=pa.int32())}),
+        columns=[{"name": "id", "type": "INTEGER"}], config={},
+    )
     target_rows = a._execute(
         f'SELECT id FROM iceberg."{clean_schema}"."orders" ORDER BY id'
     )
@@ -235,56 +212,17 @@ def test_load_preserves_unrelated_suffix_tables(clean_schema):
 
 
 @pytest.mark.integration
-def test_load_preserves_iceberg_table_properties(clean_schema):
-    """A content replacement retains connector properties but gets a fresh location."""
+def test_a_required_column_of_a_loaded_table_refuses_a_missing_value(clean_schema):
+    """The swapped-in table enforces NOT NULL, which ``CREATE OR REPLACE TABLE ... AS SELECT`` would lose."""
     a = _adapter()
-    a.ensure_schema(clean_schema)
-    target_ref = f'iceberg."{clean_schema}"."partitioned"'
-    properties_ref = f'iceberg."{clean_schema}"."partitioned$properties"'
-    a._execute(
-        f"CREATE TABLE {target_ref} (id INTEGER, name VARCHAR) "
-        "WITH (format = 'ORC', format_version = 1, partitioning = ARRAY['id'])"
-    )
-    location_before = a._execute(
-        f"SELECT value FROM {properties_ref} WHERE key = 'location'"
-    )[0][0]
-
-    a.load(
-        clean_schema,
-        "partitioned",
-        pa.table({"id": pa.array([1], type=pa.int32()), "name": pa.array(["a"])}),
-    )
-
-    create_sql = a._execute(f"SHOW CREATE TABLE {target_ref}")[0][0]
-    location_after = a._execute(
-        f"SELECT value FROM {properties_ref} WHERE key = 'location'"
-    )[0][0]
-    a.close()
-
-    assert "format = 'ORC'" in create_sql
-    assert "format_version = 1" in create_sql
-    assert "partitioning = ARRAY['id']" in create_sql
-    assert location_after != location_before
-
-
-@pytest.mark.integration
-def test_load_preserves_not_null_constraint_across_swap(clean_schema):
-    """load() must not silently drop the target's NOT NULL constraint on swap.
-
-    This is the reason CREATE OR REPLACE TABLE ... AS SELECT was rejected in
-    favor of the staged rename-swap: verified live that CREATE OR REPLACE leaves
-    the replaced column nullable. Here we assert the adapter's actual swap
-    preserves it.
-    """
-    a = _adapter()
-    a.ensure_table(
-        clean_schema, "notnull_t",
-        [{"name": "id", "type": "BIGINT", "nullable": False},
-         {"name": "name", "type": "TEXT", "nullable": True}],
-        config={},
-    )
     data = pa.table({"id": pa.array([1], type=pa.int64()), "name": pa.array(["a"])})
-    a.load(clean_schema, "notnull_t", data)
+    for _ in range(2):
+        a.load(
+            clean_schema, "notnull_t", data,
+            columns=[{"name": "id", "type": "BIGINT", "nullable": False},
+                     {"name": "name", "type": "TEXT", "nullable": True}],
+            config={},
+        )
     a.close()
 
     assert _columns(clean_schema, "notnull_t") == [
@@ -294,58 +232,6 @@ def test_load_preserves_not_null_constraint_across_swap(clean_schema):
     with pytest.raises(trino.exceptions.TrinoUserError):
         check._execute(f'INSERT INTO iceberg."{clean_schema}"."notnull_t" VALUES (NULL, \'z\')')
     check.close()
-
-
-@pytest.mark.integration
-def test_load_failure_leaves_prior_target_intact_and_cleans_up_staging(clean_schema):
-    """A failing insert (NOT NULL violation) leaves the prior target untouched.
-
-    Forces the failure via a NULL value for a NOT-NULL target column — the
-    staging insert raises before the rename-swap ever touches the target — and
-    asserts the staging table left behind is cleaned up (best-effort, in load()'s
-    finally).
-    """
-    a = _adapter()
-    a.ensure_table(
-        clean_schema, "tgt2",
-        [{"name": "id", "type": "BIGINT", "nullable": False},
-         {"name": "label", "type": "VARCHAR(10)", "nullable": True}],
-        config={},
-    )
-    a.load(clean_schema, "tgt2", pa.table({
-        "id": pa.array([1], type=pa.int64()), "label": pa.array(["a"]),
-    }))
-
-    # A None in an Arrow int64 array becomes a SQL NULL bound into the NOT NULL
-    # id column, forcing CONSTRAINT_VIOLATION mid-staging-insert.
-    bad_data = pa.table({
-        "id": pa.array([2, None], type=pa.int64()), "label": pa.array(["b", "c"]),
-    })
-    with pytest.raises(Exception):
-        a.load(clean_schema, "tgt2", bad_data)
-    a.close()
-
-    assert _count(clean_schema, "tgt2") == 1
-    check = _adapter()
-    rows = check._execute(f'SELECT id, label FROM iceberg."{clean_schema}"."tgt2"')
-    tables = [row[0] for row in check._execute(f'SHOW TABLES FROM iceberg."{clean_schema}"')]
-    check.close()
-    assert [tuple(r) for r in rows] == [(1, "a")]
-    assert not any(name.startswith("__continuo_stage_") for name in tables)
-
-
-@pytest.mark.integration
-def test_load_zero_rows_swaps_in_an_empty_table(clean_schema):
-    """load() with a 0-row Arrow table swaps in an empty target."""
-    a = _adapter()
-    a.ensure_table(clean_schema, "tgt3", [{"name": "id", "type": "INT", "nullable": True}], config={})
-    a.load(clean_schema, "tgt3", pa.table({
-        "id": pa.array([1, 2], type=pa.int32()),
-    }))
-    a.load(clean_schema, "tgt3", pa.table({"id": pa.array([], type=pa.int32())}))
-    a.close()
-
-    assert _count(clean_schema, "tgt3") == 0
 
 
 @pytest.mark.integration

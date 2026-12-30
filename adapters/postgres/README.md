@@ -26,11 +26,57 @@ only on a missing one: Postgres checks that right before it looks for the
 schema, so `CREATE SCHEMA IF NOT EXISTS` alone would fail for it either way.
 
 The connection runs with `autocommit = True`; every method owns its
-transaction explicitly. `load()` and `ensure_table()` open an explicit
-`BEGIN` around their statements and `COMMIT`/`ROLLBACK` themselves, so a
-mid-sequence failure leaves no partial change. `fetch()` executes a single
+transaction explicitly. `load()` and `ensure_table()` run their statements
+between their own `BEGIN` and `COMMIT` or `ROLLBACK`, so a mid-sequence failure
+leaves no partial change. `fetch()` executes a single
 read and commits (or rolls back on error), never leaving an open transaction
 dangling.
+
+## A load builds a new table
+
+`load()` replaces the table of a `replace` node in one transaction:
+
+1. create the new table from the contract under a private name
+   (`__continuo_new_<token>`), insert every row, then create the `indexes` of
+   the `config` under private names, because the old table still holds theirs
+   (and an index built after the rows takes half the time);
+2. take a transaction advisory lock on the table's name, so two loads of one table
+   never swap at once;
+3. read what depends on the old table, and its rights and policies;
+4. drop the caller's views below it, outermost first, then the old table with
+   `DROP TABLE ... CASCADE`;
+5. rename the new table and its indexes, give the table its rights, and create
+   the caller's views and the policies again.
+
+Readers use the old table until step 4, which takes a few milliseconds, and wait
+from there to the commit. A swap that deadlocks with a reader is rolled back to a savepoint
+and tried again, up to 5 times, each retry logged; the rows are not loaded again. A
+load that stops leaves nothing behind.
+
+What the new table keeps of the old one:
+
+- its owner, table rights and column rights, `WITH GRANT OPTION` included, and no
+  others: the schema's default privileges add none;
+- row-level security, forced or not, and every policy, also a policy of another
+  table that reads this one;
+- for each of the caller's views its owner, rights and options, such as
+  `security_barrier`.
+
+One of these that cannot be carried over, such as a policy on a column that is
+gone, fails the load by name, and the old table stays.
+
+What it does not keep: comments, statistics, storage parameters, and indexes,
+constraints or triggers the contract does not name. Every object that reads the
+table and is no given view goes with the `CASCADE`, whoever owns it. The load logs one
+WARNING for each deleted object, index and trigger (`deleted view desk.totals (owner
+ana), and did not create it again: ...`).
+
+The login must own the table and the given views, or be a member of the role that
+does, and have `CREATE` on the schema. A transaction with an older snapshot
+(`REPEATABLE READ`) that reads the table for the first time after the load finds
+the new table empty, as after a `TRUNCATE`.
+
+## Dependents of a table
 
 `PostgresAdapter` declares `drop_semantics = "cascade"` and is a
 `DependentsIntrospection`: `dependents(schema, table)` lists every object a
@@ -76,6 +122,8 @@ verified against a postgres:18.3 server by pointing the suite at it with
 `VR_IT_PG_PORT` (host `localhost`, database `warehouse`, user and password
 `continuo`).
 
+## Indexes
+
 The `config:` index vocabulary is the union of the two vocabularies this
 adapter inherited from the merge: `columns`, `unique`, `type`, and `name`,
 with the strictest check from each side applied. The derived index name is
@@ -87,10 +135,15 @@ intended.
 
 Verification tier: unit tests are mock-free pure-logic tests (type-grammar
 validation, Arrow table construction from rows); DDL/transactional behavior
-(schema/table creation, load truncate+insert+rollback, validation DDL) is
-verified against a live postgres:16 engine in
-`tests/test_integration_runtime_postgres.py` and
+(schema/table creation, a load and what it keeps, deletes and leaves behind,
+validation DDL) is verified against a live postgres:16 engine in
+`tests/test_integration_runtime_postgres.py`,
+`tests/test_integration_postgres_replace.py` (with a login that is no superuser) and
 `tests/test_integration_postgres_validation.py`.
+
+The code: `adapter.py` holds the adapter, `swap.py` the swap of a load (steps 2
+to 5 above), `rights.py` the rights and policies it carries over, and
+`dependents.py` the walk over `pg_depend`.
 
 ## Query times
 

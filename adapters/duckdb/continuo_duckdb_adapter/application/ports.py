@@ -87,9 +87,6 @@ class LakeGateway(ABC):
     def fetch_arrow(self, sql: str) -> "pyarrow.Table": ...
 
     @abstractmethod
-    def delete_all(self, table: QualifiedTable) -> None: ...
-
-    @abstractmethod
     def insert_arrow(self, table: QualifiedTable, data: "pyarrow.Table") -> None:
         """Append *data* in its own column order."""
 
@@ -102,6 +99,10 @@ class LakeGateway(ABC):
     @abstractmethod
     def views(self) -> "list[ViewDefinition]":
         """Every view of the lake's catalog with its SQL, in schema and name order."""
+
+    @abstractmethod
+    def create_or_replace_view(self, view: QualifiedTable, select_sql: str) -> None:
+        """Give *view* the SELECT as its definition (no terminator, single read); it need not exist."""
 
     @abstractmethod
     def drop_view(self, view: QualifiedTable) -> None:

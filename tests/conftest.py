@@ -251,12 +251,14 @@ class FakeWarehouseAdapter:
     """In-memory stand-in for a WarehouseAdapter, for harness tests.
 
     It reports its queries as an engine's adapter does: one SELECT per fetch,
-    one CREATE for ``ensure_table`` and one INSERT for ``load``.
+    one CREATE for ``ensure_table``, and one CREATE and one INSERT for ``load``,
+    which builds the table it fills. ``loads`` keeps every load's contract.
     """
 
     def __init__(self, tables=None):
         self.tables = tables or {}  # sql -> pa.Table
         self.loaded = None
+        self.loads = []
         self.ensured = None
         self.ensured_config = None
         self.closed = False
@@ -283,7 +285,10 @@ class FakeWarehouseAdapter:
             self.ensured = (schema, table, columns)
             self.ensured_config = config
 
-    def load(self, schema, table, data):
+    def load(self, schema, table, data, *, columns, config, views=()):
+        self.loads.append({"columns": columns, "config": config, "views": tuple(views)})
+        with timed_query("CREATE", system="fake", table=f"{schema}.{table}"):
+            pass
         with timed_query("INSERT", system="fake", table=f"{schema}.{table}") as answer:
             self.loaded = (schema, table, data)
             answer.rows = data.num_rows

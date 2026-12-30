@@ -7,7 +7,10 @@ One port covers both roles an engine plays in Continuo:
   ``drop_schema``, ``build_empty_from_sql``, ``build_empty_from_columns``,
   ``build_empty_from_prod``, ``check_binds``);
 * **Python node data-plane I/O** — the runtime harness reads declared inputs and
-  writes a node's result (``fetch``, ``ensure_table``, ``load``).
+  writes a node's result (``fetch``, ``load``, ``ensure_table``).
+
+A ``replace`` node's table is built from its contract on every run, by ``load``;
+``ensure_table`` creates the table of a node that keeps its rows, once.
 
 Writing modes beyond replace are opt-in capabilities an adapter declares by
 inheritance (``TableIntrospection``, ``AppendCapable``, ``UpsertCapable``): an
@@ -54,6 +57,8 @@ DEPENDENT_KINDS: frozenset[str] = frozenset({
 
 if TYPE_CHECKING:  # pragma: no cover
     import pyarrow  # type: ignore[import-untyped]
+
+    from continuo_engine_contract.views import ViewDefinition
 
 
 class AdapterDiscoveryError(Exception):
@@ -206,8 +211,53 @@ class WarehouseAdapter(ABC):
         """
 
     @abstractmethod
-    def load(self, schema: str, table: str, data: "pyarrow.Table") -> None:
-        """Atomically replace the table's contents with *data*."""
+    def load(
+        self,
+        schema: str,
+        table: str,
+        data: "pyarrow.Table",
+        *,
+        columns: list[dict],
+        config: dict,
+        views: "Sequence[ViewDefinition]" = (),
+    ) -> None:
+        """Build ``schema.table`` from *columns* and *config*, holding exactly *data*'s rows.
+
+        The table that has the name now is never changed, only replaced: the
+        new table is created from the contract, filled with every row, and only
+        then given the name, so its columns, types, sizes, required columns and
+        layout are always those of an empty table built from the same contract.
+        The schema and the table need not exist.
+
+        *columns* and *config* are the node's, as :meth:`ensure_table` takes
+        them, and are validated the same way before anything is sent. The insert
+        names *data*'s columns, so their order need not match. A 0-row *data*
+        leaves an empty table.
+
+        A load that fails before the new table has the name leaves the old
+        table, its rows and the views on it as they were, and what it leaves
+        behind is removed by the next load. An engine with multi-statement
+        transactions swaps the tables, drops the old one and creates the views
+        in one of them, so a reader sees the old table or the new one, never an
+        error, an empty table or part of the rows.
+
+        *views* are the views the caller owns, each with the SQL to create it
+        from (one read query; see
+        :func:`continuo_engine_contract.views.ensure_view_queries`), in any
+        order. A given view that is below the table now, directly or through
+        other views, is created again from that SQL and so shows the new
+        columns; one that is not is ignored
+        (:func:`continuo_engine_contract.views.views_to_create_again`). A given
+        view that cannot be created fails the load, and the error names it.
+
+        On a ``cascade`` engine every other object that reads the table is
+        deleted with the old table, and the load logs the kind, schema, name
+        and owner of each one. On a ``late_binding`` engine nothing is deleted.
+        Where the engine keeps rights on a table or view itself (postgres:
+        grants, column grants, row-level security), the new table and the given
+        views get those of the old ones; when one cannot be carried over, the
+        load fails and the old table stays.
+        """
 
     @abstractmethod
     def close(self) -> None:

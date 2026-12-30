@@ -12,6 +12,7 @@ import pytest
 
 from continuo_engine_contract.keys import DuplicateKeyError
 from continuo_engine_contract.port import LiveColumn
+from continuo_engine_contract.views import ViewDefinition
 import continuo_trino_adapter.adapter as adapter_module
 from continuo_trino_adapter.adapter import TrinoAdapter
 
@@ -62,7 +63,7 @@ def _adapter(conn):
 
 def _ref(statement, kind):
     """The quoted reference of the __continuo_<kind>_<hex> table in *statement*."""
-    return re.search(rf'"iceberg"\."s"\."__continuo_{kind}_[0-9a-f]{{32}}"', statement).group(0)
+    return re.search(rf'"iceberg"\."s"\."__continuo_{kind}_(?:[0-9a-f]{{16}}_)?[0-9a-f]{{32}}"', statement).group(0)
 
 
 def _name(ref):
@@ -72,29 +73,76 @@ def _name(ref):
 LOCATION_QUERY = 'SELECT value FROM "iceberg"."s"."t$properties" WHERE key = \'location\''
 
 
-def test_load_stages_then_swaps_and_drops_the_old_table():
+CONTRACT = {
+    "columns": [{"name": "id", "type": "BIGINT", "nullable": False}], "config": {"partitioning": ["id"]},
+}
+EXISTS = {"information_schema.tables": [["t", "BASE TABLE"]]}
+
+
+def test_a_first_load_builds_the_stage_from_the_contract_and_renames_it_once():
     conn = _ScriptedConnection()
-    _adapter(conn).load("s", "t", pa.table({"id": [1, 2]}))
-    s = conn.statements
-    stage, old = _ref(s[1], "stage"), _ref(s[3], "old")
+    _adapter(conn).load("s", "t", pa.table({"id": [1, 2]}), **CONTRACT)
+    schema, leftovers, *s = conn.statements
+    stage = _ref(s[0], "stage")
+    assert schema == 'CREATE SCHEMA IF NOT EXISTS "iceberg"."s"'
+    assert leftovers.startswith('SELECT table_name, table_type FROM "iceberg".information_schema.tables ')
     assert s == [
-        LOCATION_QUERY,
-        f'CREATE TABLE {stage} (LIKE "iceberg"."s"."t" INCLUDING PROPERTIES) '
-        f"WITH (location = 's3://warehouse/s/{_name(stage)}')",
+        f"CREATE TABLE {stage} (\"id\" BIGINT NOT NULL) WITH (partitioning = ARRAY['id'])",
         f'INSERT INTO {stage} ("id") VALUES (?), (?)',
+        f'ALTER TABLE {stage} RENAME TO "iceberg"."s"."t"',
+    ]
+
+
+def test_a_later_load_renames_the_old_table_away_and_drops_it():
+    conn = _ScriptedConnection(rows_for=EXISTS)
+    _adapter(conn).load("s", "t", pa.table({"id": pa.array([], pa.int64())}), **CONTRACT)
+    s = conn.statements[2:]
+    stage, old = _ref(s[0], "stage"), _ref(s[1], "old")
+    assert s[1:] == [
         f'ALTER TABLE "iceberg"."s"."t" RENAME TO {old}',
         f'ALTER TABLE {stage} RENAME TO "iceberg"."s"."t"',
         f"DROP TABLE {old}",
     ]
 
 
+@pytest.mark.parametrize("bad", [
+    {"columns": [{"name": "id", "type": "INT; DROP"}]},
+    {"config": {"partitioned_by": ["id"]}},
+    {"views": [ViewDefinition("s", "v", "SELECT 1; DROP TABLE t")]},
+])
+def test_a_load_with_a_bad_contract_or_view_sends_nothing(bad):
+    conn = _ScriptedConnection()
+    with pytest.raises(ValueError):
+        _adapter(conn).load("s", "t", pa.table({"id": [1]}), **{**CONTRACT, **bad})
+    assert conn.statements == []
+
+
 def test_a_failed_stage_insert_on_load_drops_the_stage_and_never_swaps():
-    conn = _ScriptedConnection(fail_on={"VALUES (?": RuntimeError("NOT NULL violated")})
+    conn = _ScriptedConnection(rows_for=EXISTS, fail_on={"VALUES (?": RuntimeError("NOT NULL violated")})
     with pytest.raises(RuntimeError, match="NOT NULL"):
-        _adapter(conn).load("s", "t", pa.table({"id": [1]}))
-    stage = _ref(conn.statements[1], "stage")
+        _adapter(conn).load("s", "t", pa.table({"id": [1]}), **CONTRACT)
+    stage = _ref(conn.statements[2], "stage")
     assert conn.statements[-1] == f"DROP TABLE {stage}"
     assert not any("RENAME" in statement for statement in conn.statements)
+
+
+def test_a_failed_second_rename_puts_the_old_table_back_and_drops_the_stage():
+    conn = _ScriptedConnection(rows_for=EXISTS, fail_on={
+        'ALTER TABLE "iceberg"."s"."__continuo_stage_': RuntimeError("catalog hiccup"),
+    })
+    with pytest.raises(RuntimeError, match="catalog hiccup"):
+        _adapter(conn).load("s", "t", pa.table({"id": [1]}), **CONTRACT)
+    stage, old = _ref(conn.statements[2], "stage"), _ref(conn.statements[4], "old")
+    assert conn.statements[-2:] == [f'ALTER TABLE {old} RENAME TO "iceberg"."s"."t"', f"DROP TABLE {stage}"]
+
+
+def test_an_old_table_that_cannot_be_dropped_does_not_fail_a_load_that_is_done(caplog):
+    conn = _ScriptedConnection(rows_for=EXISTS, fail_on={
+        'DROP TABLE "iceberg"."s"."__continuo_old_': RuntimeError("catalog hiccup"),
+    })
+    with caplog.at_level(logging.WARNING, logger="continuo_trino_adapter"):
+        _adapter(conn).load("s", "t", pa.table({"id": [1]}), **CONTRACT)
+    assert "best-effort cleanup of table" in caplog.text
 
 
 def test_table_columns_reads_information_schema_with_lowercased_names():
@@ -159,7 +207,7 @@ def test_a_failed_stage_drop_after_the_commit_is_only_logged(caplog):
     with caplog.at_level(logging.WARNING, logger="continuo_trino_adapter"):
         _adapter(conn).append("s", "t", pa.table({"id": [1]}))
     assert any(st.startswith('INSERT INTO "iceberg"."s"."t"') for st in conn.statements)
-    assert "best-effort cleanup of staging table" in caplog.text
+    assert "best-effort cleanup of table" in caplog.text
 
 
 _FX = [

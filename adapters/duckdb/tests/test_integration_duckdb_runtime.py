@@ -35,8 +35,7 @@ def test_ensure_table_is_idempotent(adapter, schema, columns_of):
 
 
 def test_ensure_table_does_not_touch_an_existing_tables_data(adapter, schema, scalar):
-    adapter.ensure_table(schema, "keep", ID, config={})
-    adapter.load(schema, "keep", pa.table({"id": pa.array([1, 2, 3], pa.int32())}))
+    adapter.load(schema, "keep", pa.table({"id": pa.array([1, 2, 3], pa.int32())}), columns=ID, config={})
     adapter.ensure_table(schema, "keep", ID, config={})
     assert scalar(f'SELECT count(*) AS n FROM "{schema}"."keep"') == 3
 
@@ -51,16 +50,14 @@ def test_concurrent_ensure_table_all_callers_succeed(adapter_factory, schema, co
 
 
 def test_fetch_round_trips_every_contract_type(adapter, schema):
-    adapter.ensure_table(
-        schema, "typed",
-        [{"name": "i", "type": "BIGINT", "nullable": False},
-         {"name": "d", "type": "NUMERIC(10,2)", "nullable": True},
-         {"name": "dt", "type": "DATE", "nullable": True},
-         {"name": "ts", "type": "TIMESTAMP", "nullable": True},
-         {"name": "b", "type": "BOOLEAN", "nullable": True},
-         {"name": "s", "type": "TEXT", "nullable": True}],
-        config={},
-    )
+    columns = [
+        {"name": "i", "type": "BIGINT", "nullable": False},
+        {"name": "d", "type": "NUMERIC(10,2)", "nullable": True},
+        {"name": "dt", "type": "DATE", "nullable": True},
+        {"name": "ts", "type": "TIMESTAMP", "nullable": True},
+        {"name": "b", "type": "BOOLEAN", "nullable": True},
+        {"name": "s", "type": "TEXT", "nullable": True},
+    ]
     data = pa.table({
         "i": pa.array([1, 2], pa.int64()),
         "d": pa.array([Decimal("1.50"), None], pa.decimal128(10, 2)),
@@ -69,7 +66,7 @@ def test_fetch_round_trips_every_contract_type(adapter, schema):
         "b": pa.array([True, None]),
         "s": pa.array(["x", None]),
     })
-    adapter.load(schema, "typed", data)
+    adapter.load(schema, "typed", data, columns=columns, config={})
     out = adapter.fetch(f'SELECT * FROM "{schema}"."typed" ORDER BY i')
     assert out.to_pylist() == data.to_pylist()
 
@@ -85,53 +82,20 @@ def test_fetch_of_an_empty_result_keeps_the_declared_shape(adapter, schema):
     assert out.num_rows == 0 and out.schema.names == ["id"]
 
 
-def test_load_replaces_contents_atomically(adapter, adapter_factory, schema, scalar):
-    adapter.ensure_table(schema, "t", ID, config={})
-    adapter.load(schema, "t", pa.table({"id": pa.array([1, 2, 3], pa.int32())}))
-
-    # Observe the table from a second connection in the window between the delete
-    # and the insert: a transactional replace must still show the old contents there.
-    observer = adapter_factory()
-    seen_mid_load: list[list[dict]] = []
-    gateway = adapter._gateway
-    real_insert = gateway.insert_arrow
-
-    def insert_then_peek(table, data):
-        seen_mid_load.append(observer.fetch(f'SELECT id FROM "{schema}"."t" ORDER BY id').to_pylist())
-        real_insert(table, data)
-
-    gateway.insert_arrow = insert_then_peek
-    try:
-        adapter.load(schema, "t", pa.table({"id": pa.array([9], pa.int32())}))
-    finally:
-        gateway.insert_arrow = real_insert
-
-    assert seen_mid_load == [[{"id": 1}, {"id": 2}, {"id": 3}]]
-    assert adapter.fetch(f'SELECT id FROM "{schema}"."t"').to_pylist() == [{"id": 9}]
-
-
-def test_load_of_zero_rows_just_clears(adapter, schema, scalar):
-    adapter.ensure_table(schema, "t", ID, config={})
-    adapter.load(schema, "t", pa.table({"id": pa.array([1], pa.int32())}))
-    adapter.load(schema, "t", pa.table({"id": pa.array([], pa.int32())}))
-    assert scalar(f'SELECT count(*) AS n FROM "{schema}"."t"') == 0
-
-
-def test_a_failed_load_leaves_prior_contents_intact(adapter, schema):
-    adapter.ensure_table(schema, "t", [{"name": "id", "type": "INTEGER", "nullable": False}], config={})
-    adapter.load(schema, "t", pa.table({"id": pa.array([1, 2], pa.int32())}))
-    with pytest.raises(duckdb.Error):  # NOT NULL violated part-way through the insert
-        adapter.load(schema, "t", pa.table({"id": pa.array([5, None], pa.int32())}))
-    assert adapter.fetch(f'SELECT id FROM "{schema}"."t" ORDER BY id').to_pylist() == [{"id": 1}, {"id": 2}]
-    adapter.load(schema, "t", pa.table({"id": pa.array([7], pa.int32())}))  # connection still usable
+def test_a_refused_load_leaves_the_connection_usable(adapter, schema):
+    required = [{"name": "id", "type": "INTEGER", "nullable": False}]
+    with pytest.raises(duckdb.ConstraintException):  # NOT NULL violated part-way through the insert
+        adapter.load(schema, "t", pa.table({"id": pa.array([5, None], pa.int32())}), columns=required, config={})
+    adapter.load(schema, "t", pa.table({"id": pa.array([7], pa.int32())}), columns=required, config={})
+    assert adapter.fetch(f'SELECT id FROM "{schema}"."t"').to_pylist() == [{"id": 7}]
 
 
 def test_load_accepts_an_all_null_column(adapter, schema):
-    adapter.ensure_table(
-        schema, "t", [{"name": "id", "type": "INTEGER", "nullable": True}, {"name": "note", "type": "TEXT", "nullable": True}],
+    adapter.load(
+        schema, "t", pa.table({"id": pa.array([1, 2], pa.int32()), "note": pa.nulls(2)}),
+        columns=[{"name": "id", "type": "INTEGER", "nullable": True}, {"name": "note", "type": "TEXT", "nullable": True}],
         config={},
     )
-    adapter.load(schema, "t", pa.table({"id": pa.array([1, 2], pa.int32()), "note": pa.nulls(2)}))
     assert adapter.fetch(f'SELECT id, note FROM "{schema}"."t" ORDER BY id').to_pylist() == [
         {"id": 1, "note": None}, {"id": 2, "note": None},
     ]
@@ -142,10 +106,9 @@ def test_awkward_identifiers_round_trip(adapter, schema):
             {"name": "pct%", "type": "TEXT", "nullable": True},
             {"name": "order", "type": "TEXT", "nullable": True}]
     for table in ("50% order table", "select"):
-        adapter.ensure_table(schema, table, cols, config={})
         adapter.load(schema, table, pa.table({
             'order"id': pa.array([7], pa.int64()), "pct%": ["x"], "order": ["y"],
-        }))
+        }), columns=cols, config={})
         rows = adapter.fetch(
             f'SELECT "order""id" AS oid, "pct%" AS p, "order" AS o FROM "{schema}"."{table}"'
         ).to_pylist()
@@ -154,8 +117,7 @@ def test_awkward_identifiers_round_trip(adapter, schema):
 
 def test_a_schema_named_like_the_catalog_alias_is_not_ambiguous(adapter):
     try:
-        adapter.ensure_table("lake", "lake", ID, config={})
-        adapter.load("lake", "lake", pa.table({"id": pa.array([1], pa.int32())}))
+        adapter.load("lake", "lake", pa.table({"id": pa.array([1], pa.int32())}), columns=ID, config={})
         assert adapter.fetch('SELECT id FROM "lake"."lake"."lake"').to_pylist() == [{"id": 1}]
     finally:
         adapter.drop_schema("lake")
@@ -216,8 +178,7 @@ def test_ensure_table_finds_an_existing_table_whatever_the_casing(adapter, schem
     """An existing "IT_X"."Orders" must satisfy ensure_table("it_x", "orders"): without
     that, ensure_table falls through to CREATE TABLE and fails with "already exists",
     and the harness never loads its data."""
-    adapter.ensure_table(schema.upper(), "Orders", ID, config={})
-    adapter.load(schema.upper(), "Orders", pa.table({"id": pa.array([1, 2, 3], pa.int32())}))
+    adapter.load(schema.upper(), "Orders", pa.table({"id": pa.array([1, 2, 3], pa.int32())}), columns=ID, config={})
 
     adapter.ensure_table(schema, "orders", ID, config={})  # must not raise
     adapter.ensure_table(schema.upper(), "ORDERS", ID, config={})  # nor this

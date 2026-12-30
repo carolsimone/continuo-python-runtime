@@ -5,6 +5,59 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A run of a `replace` node takes the views its caller owns, with their SQL, in
+  the JSON file that the new variable `OWNED_VIEWS_PATH` names. The ones below the
+  node's table are created again with it, so they show its new columns, a view on
+  a view too. On Postgres they keep their owner and rights, and on Trino their
+  comment and security mode. A view that cannot be created fails the run and is
+  named. `docs/boundary-contract.md` §13.4 describes the file.
+- The engine contract's `views` module has `ensure_view_queries` and
+  `views_to_create_again`, and its conformance suite has `LoadConformance`, which
+  every adapter runs: ten kinds of contract change, a load that fails, repeated
+  loads and the caller's views.
+
+### Changed
+
+- **On Postgres, the next run of a `replace` node deletes every view made by hand on
+  its table.** Until now such a view survived, because the run kept the table. The run
+  now drops the old table with `DROP TABLE ... CASCADE`, as dbt does, which deletes every
+  object that reads it: views, materialized views, functions and foreign keys, in any
+  schema, whoever owns them, and indexes and triggers added to the table by hand. A
+  WARNING names each one with its owner. Only the views passed in
+  `OWNED_VIEWS_PATH` are created again. continuo 0.28.0 passes none, so a dbt view
+  on such a table is gone after each run of the node until the view's own node runs again.
+  On Trino and DuckDB no view is deleted.
+- A `replace` node's table is built new from its contract on every run (`replace` is the
+  default `modeType`, and the only one of `python-csv`). The run loads every row into
+  the new table and then puts it in the place of the old one. So a changed column,
+  type, size, required column or `config` layout takes effect on the next run, and needs
+  no new table name. A run that stops before the swap leaves the old table readable, and
+  the next run removes what it left. `append` and `upsert` tables are never built again.
+- On Postgres a run keeps the table's owner, table and column rights and row-level security
+  policies, and fails with the old table in place when it cannot, for example for
+  a policy on a column the contract no longer has. The node's login must own the
+  table (or be a member of the role that does) and be allowed to create tables in the
+  schema; until now the rights to truncate and insert were enough. Readers no longer
+  wait for the whole load, only for the swap.
+- On Trino a table property set by hand no longer survives a run, and a run that died
+  between the two renames is repaired by the next one, which puts the old table back
+  before it loads.
+- On DuckDB each run leaves the replaced table in the DuckLake catalog until its
+  snapshot expires. Run `ducklake_expire_snapshots` regularly.
+- For adapter authors: `WarehouseAdapter.load` is now
+  `load(schema, table, data, *, columns, config, views=())`. It builds the table, and
+  neither the schema nor the table has to exist. The runtime calls `ensure_table` only for
+  `append` and `upsert` nodes.
+
+### Fixed
+
+- A `replace` run no longer ends green with a table that differs from its contract. A
+  smaller or bigger number size, a text column that became a number, a removed
+  column, a column that became required and a changed layout were ignored on a table that
+  already existed; other changes failed the load on every run.
+
 ## [0.25.0] - 2026-12-30
 
 **TL;DR**

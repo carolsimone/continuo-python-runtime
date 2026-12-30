@@ -98,7 +98,7 @@ over `--out` once it is complete. A refusal writes nothing.
   message names both. A folder with no contract file is refused.
 
 Each file holds one ODCS v3.2.0 data contract. The `continuo-contracts`
-library (this runtime pins 0.5.0) reads it with its strict YAML reader (YAML
+library (this runtime pins 0.6.0) reads it with its strict YAML reader (YAML
 1.2 core scalars; no aliases, no `<<` keys, no duplicate keys, no keys that are
 not strings, no tag beyond the core ones and one document per file), checks it
 against the ODCS v3.2.0 JSON schema, then checks continuo's own rules. Every
@@ -163,6 +163,8 @@ is written at most once:
 | `schedule` | every kind, required | The name of the schedule that runs the node: no whitespace, at most 50 characters. |
 | `criticality` | every kind, required | `REGULATORY`, `CORE` or `SECONDARY`. |
 | `timeoutMinutes` | every kind, optional | The task timeout, an integer from 1 to 10,080 (one week). |
+| `memory` | every kind, optional | The memory the node asks for, a whole number of `Mi` or `Gi` from `64Mi` to `1024Gi`. |
+| `cpu` | every kind, optional | The CPU the node asks for, from `50m` to 64 cores: a number of cores with at most three decimals, or thousandths of a core such as `500m`. |
 | `script` | `python-node` and `python-api`, required | The path of the script. |
 | `readQueries` | `python-node`, required | A mapping of one or more query names to read queries. |
 | `csvSource` | `python-csv`, required | The file's address, `s3://<bucket>/<key>` or `https://<host>[/<path>]`. |
@@ -439,6 +441,17 @@ string, a float, a boolean) is refused. It is **outside the code
 projection**, so changing it alone changes none of the four hashes and is not
 a code change.
 
+### Memory and CPU
+
+`memory` and `cpu` are optional on every kind: what the node asks for in place
+of the size continuo gives the Jobs of its kind. `memory` is a whole number of
+`Mi` or `Gi`, from `64Mi` to `1024Gi`. `cpu` is a number of cores with at most
+three decimals (`2`, `0.5`) or thousandths of a core (`500m`), from `50m` to 64
+cores. Any other value is refused. Continuo applies them to the Jobs it creates:
+`memory` is both what a Job requests and the most it may use, `cpu` only what it
+requests. The runtime reads neither. Both are **outside the code projection**, so
+changing them alone changes none of the four hashes and is not a code change.
+
 ### Converting a contract file
 
 The loader refuses any YAML file in the contracts folder that is not a
@@ -513,13 +526,13 @@ content_hash     = "sha256:" + sha256(source_hash + "|" + shared_code_hash
   spelling (`INT` is `INTEGER`, `DECIMAL(12, 2)` is `NUMERIC(12,2)`), and each
   read query is hashed as written except for LF line endings and the
   whitespace around it. `team.name`, `schedule`, `criticality`, the
-  description, `timeoutMinutes`, `project` and `version` are outside the
-  projection. The strict YAML reader refuses a value canonical JSON cannot
+  description, `timeoutMinutes`, `memory`, `cpu`, `project` and `version` are
+  outside the projection. The strict YAML reader refuses a value canonical JSON cannot
   write (an integer beyond 2**53 - 1, NaN, an infinity, nesting deeper than 99
   levels, a lone surrogate), so no contract file holds one.
 
-Invariant: editing a node's owner, schedule, criticality, description or
-timeout, the order of its keys or of its custom properties, the file's layout,
+Invariant: editing a node's owner, schedule, criticality, description,
+timeout, memory or CPU, the order of its keys or of its custom properties, the file's layout,
 or the spelling of a column type leaves all four hashes unchanged; any edit to
 its script, closure, read queries, columns, assets or `config` changes at
 least one part and therefore `content_hash`.

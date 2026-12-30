@@ -24,11 +24,11 @@ Each field maps to one place of the contract:
   `primaryKeyPosition` from 1 in the order given when it names more than one.
 - `reads` is the `readQueries` property, or, on a `python-csv` node, the
   `csvSource` property, which `reads` then gives as `{"csv": <uri>}`.
-- `kind`, `project`, `schedule`, `criticality`, `timeout_minutes`, `script`,
-  `extra_columns`, `config`, `secret_ref`, `mode_type` and `assets` are the
-  `continuo` custom properties `kind`, `project`, `schedule`, `criticality`,
-  `timeoutMinutes`, `script`, `extraColumns`, `config`, `secretRef`,
-  `modeType` and `assets`.
+- `kind`, `project`, `schedule`, `criticality`, `timeout_minutes`, `memory`,
+  `cpu`, `script`, `extra_columns`, `config`, `secret_ref`, `mode_type` and
+  `assets` are the `continuo` custom properties `kind`, `project`, `schedule`,
+  `criticality`, `timeoutMinutes`, `memory`, `cpu`, `script`, `extraColumns`,
+  `config`, `secretRef`, `modeType` and `assets`.
 
 A field left as `None` is not written, so the contract takes the library's
 default for it, or the library refuses the contract when the field is one it
@@ -69,6 +69,8 @@ def contract_text(
     mode_type: str | None = None,
     primary_key: Sequence[str] | None = None,
     timeout_minutes: int | None = None,
+    memory: str | None = None,
+    cpu: str | int | float | None = None,
     assets: Sequence[str] | None = None,
     entity: str | None = None,
 ) -> str:
@@ -85,6 +87,8 @@ def contract_text(
         ("schedule", schedule),
         ("criticality", criticality),
         ("timeoutMinutes", timeout_minutes),
+        ("memory", memory),
+        ("cpu", cpu),
         ("script", script),
     ]
     if kind == "python-csv" and reads is not None:

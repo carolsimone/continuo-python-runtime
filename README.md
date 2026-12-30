@@ -363,6 +363,30 @@ and `hash`. Like the owner (`team.name`), `schedule`, `criticality` and the
 description, it is outside the code projection that `config_hash` hashes, so
 changing it never changes the node's `content_hash`.
 
+### Memory and CPU
+
+Any node may ask for the memory and the CPU of its Jobs, in place of the size
+continuo gives every Job of its kind:
+
+```yaml
+customProperties:
+  - {vendor: continuo, property: memory, value: 8Gi}
+  - {vendor: continuo, property: cpu, value: 2}
+```
+
+- `memory` is a whole number of `Mi` or `Gi`, from `64Mi` to `1024Gi`. The Job
+  requests that memory and may use no more.
+- `cpu` is a number of cores (`2`, `0.5`) or thousandths of a core (`500m`), from
+  `50m` to 64 cores. The Job requests that CPU and may use more when the machine
+  has some free.
+
+Both are optional, and each is taken on its own. Any other value fails
+`validate`, `pack` and `hash`. An admin of continuo sets the most a project may
+ask for, and a release that asks for more is rejected. Like `timeoutMinutes`,
+they never change the node's `content_hash`.
+
+The first continuo release after 0.28.0 applies them.
+
 ## Write modes
 
 The `modeType` property chooses how the harness writes a node's table on each

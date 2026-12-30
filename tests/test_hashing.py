@@ -102,7 +102,8 @@ def test_code_projection_and_config_hash_match_the_expected_projection(raw, proj
 @pytest.mark.parametrize(
     ("field", "value"),
     [("owner", "team-b"), ("description", "other words"), ("criticality", "CORE"),
-     ("schedule", "hourly"), ("timeout_minutes", 30)],
+     ("schedule", "hourly"), ("timeout_minutes", 30),
+     ("memory", "8Gi"), ("cpu", 2)],
 )
 def test_contract_only_fields_leave_the_config_hash_alone(field, value):
     assert config_hash(_node({**PY_DAILY_KPIS, field: value})) == config_hash(_node(PY_DAILY_KPIS))

@@ -714,43 +714,118 @@ def test_a_reader_that_holds_the_table_and_queues_for_an_owned_view_behind_the_l
     assert (rows, results) == ([[(1,), (2,)]], [None])
 
 
-@pytest.mark.parametrize("query,relations,spared", [
-    ("SELECT count(*), pg_sleep(0.5)::text FROM {}", ["t", "t", "t", "v", "v", "v"], True),
-    ("SELECT count(*), pg_sleep(0.2)::text FROM {0} JOIN {1} USING (id)", ["v t", "t v", "v t", "t v"], False),
-], ids=["one relation each", "both in either order"])
-def test_a_load_gets_its_turn_among_readers_that_never_pause(
-    world, load, in_background, monkeypatch, query, relations, spared
+@pytest.mark.parametrize("by_hand", [
+    "MATERIALIZED VIEW {desk}.notes AS SELECT id FROM {s}.t",
+    "TABLE {desk}.notes (id bigint REFERENCES {s}.t (id))",
+], ids=["a copy", "a table with a foreign key"])
+def test_a_reader_of_what_the_drop_locks_that_queues_for_an_owned_view_gets_its_rows(
+    world, load, in_background, monkeypatch, by_hand
 ):
-    """No reader of one relation gets an error. When some lock both in the other order, one always waits for the load."""
-    if not spared:
-        monkeypatch.setattr(swap, "_PATIENCE", 1)
-    s = world.s
-    load(FIRST)
+    """It has waited for the view for most of deadlock_timeout when the drop wants what it holds."""
+    s, desk = world.s, world.desk
+    layout = {"indexes": [{"columns": ["id"], "unique": True}]}
+    load(FIRST, config=layout)
     view = _view(s, "v", f"SELECT id FROM {s}.t")
     world.as_node(f"CREATE VIEW {s}.v AS {view.sql}")
-    world.as_node(f"GRANT SELECT ON {s}.t, {s}.v TO {world.reader}")
-    stop, errors, reads = threading.Event(), [], []
+    world.as_node(f"GRANT SELECT ON {s}.t, {s}.v TO {world.person}")
+    world.as_node(f"GRANT REFERENCES ON {s}.t TO {world.person}")
+    world.as_person("CREATE " + by_hand.format(s=s, desk=desk))
+    world.as_person("BEGIN")
+    world.as_person(f"SELECT * FROM {desk}.notes")
+    reads, read_the_parts = [], swap._parts_deleted
 
-    def read(names):
-        session = _Session(world.reader)
+    def and_then_a_read(*args):
+        parts = read_the_parts(*args)
+        if not reads:
+            reads.append(in_background(lambda: world.as_person(f"SELECT id FROM {s}.v ORDER BY 1")))
+            time.sleep(0.6)
+        return parts
+
+    monkeypatch.setattr(swap, "_parts_deleted", and_then_a_read)
+    monkeypatch.setattr(swap, "_DROP_SHARE", 0.8)  # so the reader's deadlock_timeout surely ends during the drop
+    results, loading = in_background(lambda: load(views=[view], config=layout))
+    _wait_until(lambda: reads and reads[0][0])
+    world.as_person("COMMIT")
+    loading.join(20)
+    assert (reads[0][0], results) == ([[(1,), (2,)]], [None])
+
+
+def test_a_session_that_grants_a_right_and_then_reads_the_table_gets_its_rows(
+    world, load, waiting_load, in_background
+):
+    """It has not committed the right, and has waited for the table for most of deadlock_timeout when the load gets it."""
+    s, reader = world.s, world.reader
+    load(FIRST)
+    world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
+    results, loading = waiting_load(f"{s}.t")
+    time.sleep(1)
+    world.as_node("BEGIN")
+    world.as_node(f"GRANT SELECT ON {s}.t TO {reader}")
+    rows, reading = in_background(lambda: world.as_node(f"SELECT id FROM {s}.t ORDER BY 1"))
+    time.sleep(0.6)
+    world.as_person("COMMIT")
+    reading.join(20)
+    world.as_node("COMMIT")
+    loading.join(20)
+    assert (rows, results) == ([[(1,), (2,)]], [None])
+    assert world.admin(f"SELECT has_table_privilege('{reader}', '{s}.t', 'SELECT')") == [(True,)]
+
+
+@contextlib.contextmanager
+def _readers_that_never_pause(login, queries, start_every):
+    """One session of *login* for each query, which sends it again and again; yields the reads and the errors."""
+    stop, reads, errors = threading.Event(), [], []
+
+    def read(query):
+        session = _Session(login)
         try:
             while not stop.is_set():
-                reads.append(session(query.format(*(f"{s}.{name}" for name in names.split())))[0][0])
+                reads.append(session(query)[0][0])
         except Exception as exc:
             errors.append(exc)
         finally:
             session.connection.close()
 
-    readers = [threading.Thread(target=read, args=(names,)) for names in relations]
-    for thread in readers:
-        thread.start()
-        time.sleep(0.07)
-    results, loading = in_background(lambda: load(SECOND, views=[view]))
-    loading.join(12)
-    in_time = list(results)
-    stop.set()
-    for thread in readers:
-        thread.join(20)
+    readers = [threading.Thread(target=read, args=(query,)) for query in queries]
+    try:
+        for thread in readers:
+            thread.start()
+            time.sleep(start_every)
+        yield reads, errors
+    finally:
+        stop.set()
+        for thread in readers:
+            thread.join(20)
+
+
+@pytest.mark.parametrize("query,relations,patience,spared", [
+    ("SELECT count(*), pg_sleep(0.5)::text FROM {}", ["t", "t", "t", "v", "v", "v"], None, True),
+    ("SELECT count(*), pg_sleep(1.5)::text FROM {}", ["t", "t", "t"], None, True),
+    ("SELECT count(*), pg_sleep(1.5)::text FROM {}", ["t", "t", "t", "v", "v", "v"], 1, True),
+    ("SELECT count(*), pg_sleep(0.2)::text FROM {0} JOIN {1} USING (id)", ["v t", "t v", "v t", "t v"], 1, False),
+], ids=["one relation each", "long queries of the table", "long queries of each", "both in either order"])
+def test_a_load_gets_its_turn_among_readers_that_never_pause(
+    world, load, in_background, monkeypatch, query, relations, patience, spared
+):
+    """No reader of one relation gets an error. When some lock both in the other order, one always waits for the load.
+
+    A long query runs for longer than a load waits while it holds a lock. The
+    login's lock_timeout is for one wait, not for all of them.
+    """
+    if patience:
+        monkeypatch.setattr(swap, "_PATIENCE", patience)
+        monkeypatch.setattr(swap, "_PATIENT_TRIES", 2)
+    s = world.s
+    load(FIRST)
+    view = _view(s, "v", f"SELECT id FROM {s}.t")
+    world.as_node(f"CREATE VIEW {s}.v AS {view.sql}")
+    world.as_node(f"GRANT SELECT ON {s}.t, {s}.v TO {world.reader}")
+    world.adapter.fetch("SELECT set_config('lock_timeout', '4s', false)")
+    queries = [query.format(*(f"{s}.{name}" for name in names.split())) for names in relations]
+    with _readers_that_never_pause(world.reader, queries, start_every=1.5 / len(queries)) as (reads, errors):
+        results, loading = in_background(lambda: load(SECOND, views=[view]))
+        loading.join(12)
+        in_time = list(results)
     assert in_time == [None] and set(reads) == {2}
     assert [error for error in errors if spared or not isinstance(error, psycopg2.errors.DeadlockDetected)] == []
 
@@ -758,30 +833,18 @@ def test_a_load_gets_its_turn_among_readers_that_never_pause(
 def test_a_load_gets_its_turn_among_readers_of_a_copy_that_never_pause(world, load, in_background, monkeypatch):
     """Each reads a person's copy for longer than a patient load waits, and one always reads."""
     monkeypatch.setattr(swap, "_PATIENCE", 0.5)
+    monkeypatch.setattr(swap, "_PATIENT_TRIES", 2)
     s, desk = world.s, world.desk
     load(FIRST)
     world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
     world.as_person(f"CREATE MATERIALIZED VIEW {desk}.my_copy AS SELECT id FROM {s}.t")
-    stop = threading.Event()
-
-    def read():
-        session = _Session(world.person)
-        with contextlib.suppress(psycopg2.errors.UndefinedTable):  # the load deletes the copy
-            while not stop.is_set():
-                session(f"SELECT count(*), pg_sleep(1.5) FROM {desk}.my_copy")
-        session.connection.close()
-
-    readers = [threading.Thread(target=read) for _ in range(3)]
-    for thread in readers:
-        thread.start()
-        time.sleep(0.5)
-    results, loading = in_background(load)
-    loading.join(12)
-    in_time = list(results)
-    stop.set()
-    for thread in readers:
-        thread.join(20)
+    query = f"SELECT count(*), pg_sleep(1.5) FROM {desk}.my_copy"
+    with _readers_that_never_pause(world.person, [query] * 3, start_every=0.5) as (_, errors):
+        results, loading = in_background(load)
+        loading.join(12)
+        in_time = list(results)
     assert in_time == [None]
+    assert {type(error) for error in errors} == {psycopg2.errors.UndefinedTable}  # the load deleted the copy
 
 
 def test_loads_of_two_tables_below_one_owned_view_both_succeed(world, in_background):
@@ -824,7 +887,9 @@ def test_a_right_revoked_while_a_load_waits_stays_revoked(world, load, waiting_l
         assert world.admin(f"SELECT has_table_privilege('{world.person}', '{s}.{name}', 'SELECT')") == [(True,)]
 
 
-def test_a_revoke_that_is_not_committed_yet_is_waited_for(world, load, in_background):
+@pytest.mark.parametrize("share", [0.8, 5], ids=["patient", "no longer patient"])
+def test_a_revoke_that_is_not_committed_yet_is_waited_for(world, load, in_background, monkeypatch, share):
+    monkeypatch.setattr(swap, "_LOCK_SHARE", share)
     s, reader = world.s, world.reader
     load(FIRST)
     world.as_node(f"GRANT SELECT ON {s}.t TO {reader}")
@@ -860,7 +925,7 @@ def test_a_login_with_a_lock_timeout_of_its_own_gives_up_after_it(world, load, r
     load(FIRST)
     world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
     world.as_person(f"CREATE MATERIALIZED VIEW {desk}.my_copy AS SELECT id FROM {s}.t")
-    world.adapter.fetch("SELECT set_config('lock_timeout', '300', false)")
+    world.adapter.fetch("SELECT set_config('lock_timeout', '1000', false)")
     world.as_person("BEGIN")
     world.as_person(f"SELECT * FROM {held.format(s=s, desk=desk)}")
     started = time.monotonic()
@@ -868,8 +933,28 @@ def test_a_login_with_a_lock_timeout_of_its_own_gives_up_after_it(world, load, r
     took = time.monotonic() - started
     world.as_person("COMMIT")
     assert f"another session uses {named.format(s=s)}" in message and "lock_timeout" in message
-    assert 0.3 < took < 2
+    assert 1 < took < 1.9
     load(SECOND)
+
+
+def test_a_lock_timeout_of_the_login_is_for_one_wait_not_for_all(world, load, in_background):
+    """The load waits a second for a right to be committed, then half a second for a reader of a copy."""
+    s, desk = world.s, world.desk
+    load(FIRST)
+    world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
+    world.as_person(f"CREATE MATERIALIZED VIEW {desk}.my_copy AS SELECT id FROM {s}.t")
+    world.adapter.fetch("SELECT set_config('lock_timeout', '1300', false)")
+    world.as_person("BEGIN")
+    world.as_person(f"SELECT * FROM {desk}.my_copy")
+    world.as_node("BEGIN")
+    world.as_node(f"GRANT SELECT ON {s}.t TO {world.reader}")
+    results, loading = in_background(load)
+    time.sleep(1)
+    world.as_node("COMMIT")
+    time.sleep(1)
+    world.as_person("COMMIT")
+    loading.join(20)
+    assert results == [None]
 
 
 def test_a_revoke_during_the_swap_is_refused_and_not_undone_in_silence(world, load, in_background, monkeypatch):

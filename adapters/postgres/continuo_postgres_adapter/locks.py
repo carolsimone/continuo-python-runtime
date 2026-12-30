@@ -2,20 +2,22 @@
 
 A reader keeps the lock of every relation it reads until its transaction ends.
 When it asks for one that the load holds while the load waits for one that it
-holds, postgres ends the session that has waited longest: the reader. Two things
-prevent that:
+holds, neither can go on, and postgres ends one of the two: the reader, when it
+has just waited for ``deadlock_timeout``. So a load waits as long as it takes only
+while it holds no lock that a reader wants. From its first lock on:
 
-- A wait that begins while the load holds a lock is shorter than
-  ``deadlock_timeout`` (:func:`limit_waits`).
-- A reader can have waited in line behind the load already when the load gets the
-  lock, so before the next wait the load looks for one
-  (:func:`a_reader_waits_for_this_load`).
+- it waits for less than ``deadlock_timeout`` (:func:`limit_waits`), so no reader
+  that asks for a lock during the wait has waited that long;
+- before it waits, it looks for a session that waits for it already
+  (:func:`somebody_waits_for_this_load`), because that one began earlier.
 
 In both cases the load lets go of its locks and tries again (:class:`TryAgain`).
 """
 from __future__ import annotations
 
+import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import psycopg2  # type: ignore[import-untyped]
@@ -31,16 +33,25 @@ FROM pg_settings own, pg_settings deadlock
 WHERE own.name = 'lock_timeout' AND deadlock.name = 'deadlock_timeout'
 """
 
-# Every session that holds the relation, and whatever those sessions wait for.
-_WAITING_READER_SQL = """
+# Every session that holds one of the relations, and whatever those sessions wait for.
+_WAITING_SQL = """
 WITH RECURSIVE session(pid) AS (
     SELECT pid FROM pg_locks
-    WHERE locktype = 'relation' AND granted AND pid <> pg_backend_pid() AND relation = %s
+    WHERE locktype = 'relation' AND granted AND pid <> pg_backend_pid() AND relation = ANY(%s)
       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
   UNION
     SELECT unnest(pg_blocking_pids(session.pid)) FROM session
 )
 SELECT 1 FROM session WHERE pid = pg_backend_pid()
+"""
+
+# GRANT and REVOKE lock no relation. They write its row in pg_class, or the ones of its columns, and until
+# they commit the old row carries their transaction as xmax.
+_RIGHTS_CHANGING_SQL = """
+SELECT 1 FROM pg_locks
+WHERE locktype = 'transactionid' AND granted AND pid IS DISTINCT FROM pg_backend_pid()
+  AND transactionid IN (SELECT xmax FROM pg_class WHERE oid = %(oid)s
+                        UNION ALL SELECT xmax FROM pg_attribute WHERE attrelid = %(oid)s)
 """
 
 
@@ -62,13 +73,15 @@ class TryAgain(Exception):
     """The swap cannot go on beside another session now, for *reason*.
 
     *wait_for* is the relation that the other session holds, when the load can
-    wait for it.
+    wait in line for it. *since* is when the load began to wait, now by default
+    (``time.monotonic``).
     """
 
-    def __init__(self, reason: str, wait_for: Relation | None = None) -> None:
+    def __init__(self, reason: str, wait_for: Relation | None = None, since: float | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.wait_for = wait_for
+        self.since = time.monotonic() if since is None else since
 
 
 def limit_waits(cur: Cursor, share: float) -> None:
@@ -79,38 +92,51 @@ def limit_waits(cur: Cursor, share: float) -> None:
     cur.ask(_LIMIT_SQL, (share,))
 
 
-def a_reader_waits_for_this_load(cur: Cursor, relation: Relation) -> bool:
-    """Whether a session that holds *relation* waits for this one, also through others."""
-    return bool(cur.ask(_WAITING_READER_SQL, (relation.oid,)))
+def somebody_waits_for_this_load(cur: Cursor, relations: Sequence[int]) -> bool:
+    """Whether a session that holds one of *relations* (oids) waits for this one, also through others."""
+    return bool(cur.ask(_WAITING_SQL, (list(relations),)))
 
 
-def lock(cur: Cursor, relation: Relation) -> None:
+def take(cur: Cursor, relation: Relation) -> None:
     """Take *relation* from every reader until the transaction ends, or raise :class:`TryAgain`.
 
-    A relation that is *replaced* is held against ``GRANT`` and ``REVOKE`` too.
-    Those take no lock on it, they only write its row in ``pg_class``. A rename
-    locks the relation and writes that row, so one that is not committed yet is
-    waited for, and one that comes later waits for this transaction. A second
-    rename gives the name back.
+    The statements lock the relation and write nothing, so what this waits for
+    is that lock alone. ``LOCK TABLE`` would lock what a view reads as well; a
+    move of the view to the schema it is in locks only the view.
     """
-    if relation.replaced:
-        away = f"__continuo_lock_{uuid.uuid4().hex}"
-        statements = [
-            pg_sql.SQL("ALTER {} {} RENAME TO {}").format(
-                pg_sql.SQL(relation.kind), pg_sql.Identifier(relation.schema, old), pg_sql.Identifier(name)
-            )
-            for old, name in ((relation.name, away), (away, relation.name))
-        ]
-    else:
-        statements = [pg_sql.SQL("LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE").format(
-            pg_sql.Identifier(relation.schema, relation.name)
-        )]
+    statement = "LOCK TABLE ONLY {}.{} IN ACCESS EXCLUSIVE MODE"
+    if relation.kind == "VIEW":
+        statement = "ALTER VIEW {}.{} SET SCHEMA {}"
+    names = [relation.schema, relation.name, relation.schema][:statement.count("{}")]
+    began = time.monotonic()
     try:
-        for statement in statements:
-            cur.execute(statement)
+        cur.execute(pg_sql.SQL(statement).format(*map(pg_sql.Identifier, names)))
     except pg_errors.UndefinedTable as exc:  # dropped while this waited for it
         raise TryAgain(f"{relation} is gone") from exc
     except psycopg2.Error as exc:
         if not held_by_another(exc):
             raise
-        raise TryAgain(f"another session uses {relation}", relation) from exc
+        raise TryAgain(f"another session uses {relation}", relation, began) from exc
+
+
+def keep_rights(cur: Cursor, relation: Relation, *, patient: bool) -> None:
+    """Hold the rights of *relation*, which this load has locked, against ``GRANT`` and ``REVOKE`` too.
+
+    Two renames, there and back, write its row in ``pg_class``, so a right on the
+    whole relation cannot change before this transaction ends. (A right on one
+    column can: it is not in that row.) A right that is not committed yet makes a
+    *patient* load try again at once, because its session may wait for the load.
+    """
+    changing = TryAgain(f"another session changes the rights of {relation}")
+    if patient and cur.ask(_RIGHTS_CHANGING_SQL, {"oid": relation.oid}):
+        raise changing
+    away = f"__continuo_lock_{uuid.uuid4().hex}"
+    try:
+        for old, new in ((relation.name, away), (away, relation.name)):
+            cur.execute(pg_sql.SQL("ALTER {} {} RENAME TO {}").format(
+                pg_sql.SQL(relation.kind), pg_sql.Identifier(relation.schema, old), pg_sql.Identifier(new)
+            ))
+    except psycopg2.Error as exc:
+        if not held_by_another(exc):
+            raise
+        raise changing from exc

@@ -59,25 +59,30 @@ A transaction that has already read the table makes the load wait until it ends,
 new readers queue behind the load for that time, as they do behind a `TRUNCATE`. The
 rows are in the new table by then, so only the swap is done again.
 
-Postgres ends a session with `deadlock detected` when it waits for a lock that the
-load holds while the load waits for one of its locks. So that this never hits a reader,
-the load gives way:
+A load often needs more than one lock: the table, the owned views, and what people made
+by hand on the table. When a reader holds one of them and asks for another that the load
+holds, neither can go on, and postgres ends one of the two with `deadlock detected`. So
+that this is not the reader, the load gives way:
 
+- It waits without a limit only for its first lock, when it holds none.
 - While it holds a lock, it waits for the next one for less than `deadlock_timeout`,
-  and not at all when a reader that has it already waits for the load.
-- When it gives way it lets go of every lock, logs a WARNING (`another session uses
-  sales.orders, so the swap of the new table sales.orders waits (attempt 1)`), waits
-  until the relation is free, and tries again. It cannot wait for an object of another
-  login, such as a materialized view somebody made on the table, so it pauses for up to 5 s.
-- After a minute of tries it waits longer each time, so that it gets its turn among
-  readers that never pause. Only then can postgres end a reader, one that has read one
-  of these relations and asks for another in the same transaction.
-- A login with a `lock_timeout` of its own gives up after it, and the old table stays.
+  and not at all when a session that holds the next one already waits for the load. A
+  session with a `GRANT` or `REVOKE` on the table that is not committed yet counts too.
+- When it gives way it lets go of every lock and logs a WARNING (`another session uses
+  sales.orders, so the swap of the new table sales.orders waits (attempt 1)`). The next
+  try starts with the lock that was busy. It cannot wait in line for what a person made by
+  hand or for a right, so it pauses before the next try, for 0.1 s up to 5 s.
+- After a minute and ten tries it waits twice as long in each new try, so that it gets its
+  turn among readers that never pause. Only then can postgres end a reader: one that holds
+  one of these locks and asks for another.
+- A login with a `lock_timeout` of its own fails the load when it has waited that long for
+  one thing, and the old table stays.
 
-What another session does in the milliseconds between the read and the drop, steps 3 and
-4, can go unseen: a `REVOKE` of a right on one column is not carried over, and a view made
-then on a view made by hand is deleted and not logged. A `REVOKE` on the whole table
-or view is never lost: it counts, or it fails with an error.
+What another session does between the read of step 3 and the end of the drop, some
+milliseconds later, can go unseen: a `REVOKE` of a right on one column is not carried
+over, and a view made then on a view made by hand is deleted and not logged. After the
+minute above the drop can wait for a reader for seconds, and this gap is as long. A
+`REVOKE` on the whole table or view is never lost: it counts, or it fails with an error.
 
 What the new table keeps of the old one:
 
@@ -178,8 +183,8 @@ validation DDL) is verified against a live postgres:16 engine in
 `tests/test_integration_postgres_validation.py`.
 
 The code: `adapter.py` holds the adapter, `swap.py` the swap of a load (steps 2
-to 5 above), `rights.py` the rights and policies it carries over, and
-`dependents.py` the walk over `pg_depend`.
+to 5 above), `locks.py` the locks it takes beside readers, `rights.py` the rights and
+policies it carries over, and `dependents.py` the walk over `pg_depend`.
 
 ## Query times
 

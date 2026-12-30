@@ -42,8 +42,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a policy on a column the contract no longer has. The node's login must own the
   table (or be a member of the role that does) and be allowed to create tables in the
   schema; until now the rights to truncate and insert were enough. Readers no longer
-  wait for the whole load, only for the swap. While others read the table without a
-  pause, a load logs a WARNING for each time it gives way to them.
+  wait for the whole load, only for the swap. When another session holds a lock that the
+  swap needs, the run lets it go first, logs a WARNING and does the swap again. A
+  login with a `lock_timeout` fails the run after it has waited that long for one thing.
 - On Trino a table property set by hand no longer survives a run, and a run that died
   between the two renames is repaired by the next one, which puts the old table back
   before it loads.

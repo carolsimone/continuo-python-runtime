@@ -1023,8 +1023,9 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         The old table goes with ``DROP TABLE ... CASCADE``. The *views* below it
         and the policies of other tables that read it are created again, the
         views with their rights. Every other object that reads the table, and
-        what somebody added to it, is deleted for good, and a WARNING names each
-        one (a comment has no name, and gets none). The new table gets the old
+        what somebody added to it, is deleted for good, except a table with a
+        column of this table's row type, which loses that column. A WARNING names
+        each one (a comment has no name, and gets none). The new table gets the old
         one's owner, grants and row-level security policies, and a load that
         cannot give it one of them fails with the old table in place.
 

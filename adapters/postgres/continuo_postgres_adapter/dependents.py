@@ -92,7 +92,8 @@ SELECT found.catalog,
        found.objid,
        ARRAY(SELECT att.attname::text FROM pg_attribute att
              WHERE found.catalog = 'pg_class' AND att.attrelid = found.objid AND att.attnum = ANY(found.lost)
-             ORDER BY att.attnum)
+             ORDER BY att.attnum),
+       NULLIF(COALESCE(c.oid, k.conrelid, pol.polrelid, rw.ev_class, tg.tgrelid, ad.adrelid), 0)
 FROM (
     SELECT classid, objid, classid::regclass::text AS catalog, min(depth) AS depth, max(depth) AS longest,
            CASE WHEN min(subid) = 0 THEN '{}' ELSE array_agg(subid) END AS lost
@@ -137,7 +138,9 @@ class CatalogDependent:
     object always has a larger one than everything it reads. *lost_columns* are
     the columns that a drop of the table takes from a dependent that itself
     stays: another table, or a composite type, with a column of the table's row
-    type. They are empty for a dependent that is deleted whole.
+    type. They are empty for a dependent that is deleted whole. *relation* is the
+    oid of the relation that it is or is part of, such as the other table of a
+    foreign key; a function or a type has none.
     """
 
     dependent: Dependent
@@ -145,6 +148,7 @@ class CatalogDependent:
     oid: int
     longest: int
     lost_columns: tuple[str, ...]
+    relation: int | None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -167,9 +171,9 @@ def _listed(cur: Cursor, anchor: str, values: dict[str, Any]) -> list[CatalogDep
     return [
         CatalogDependent(
             Dependent(schema, name, dependent_kind(catalog, subkind), owner or "", depth),
-            catalog, oid, longest, tuple(lost_columns),
+            catalog, oid, longest, tuple(lost_columns), relation,
         )
-        for catalog, subkind, schema, name, owner, depth, longest, oid, lost_columns in rows
+        for catalog, subkind, schema, name, owner, depth, longest, oid, lost_columns, relation in rows
     ]
 
 

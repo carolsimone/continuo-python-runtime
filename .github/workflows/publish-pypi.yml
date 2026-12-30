@@ -367,9 +367,18 @@ jobs:
           else
             echo "::error::cannot tell whether ${IMAGE_NAME}:${TAG} exists:"; cat "$RUNNER_TEMP/inspect.err"; exit 1
           fi
-          # Trust nothing: read the tag back and check what it contains.
-          docker buildx imagetools inspect --raw "${IMAGE_NAME}:${TAG}" | jq -e --arg a "$amd" --arg b "$arm" '
+          # Trust nothing: read the tag back and check what it contains. The registry
+          # can take some seconds until it shows a tag it just took.
+          read_back() {
+            for attempt in $(seq 1 20); do
+              docker buildx imagetools inspect "${IMAGE_NAME}:${TAG}" "$@" 2>"$RUNNER_TEMP/inspect.err" && return
+              echo "attempt ${attempt}: cannot read ${IMAGE_NAME}:${TAG} yet" >&2; sleep 3
+            done
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            return 1
+          }
+          read_back --raw | jq -e --arg a "$amd" --arg b "$arm" '
             ([.manifests[].digest] | sort) == ([$a, $b] | sort)
             and ([.manifests[].platform | "\(.os)/\(.architecture)"] | sort) == ["linux/amd64", "linux/arm64"]' >/dev/null
-          index="$(docker buildx imagetools inspect "${IMAGE_NAME}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
+          index="$(read_back --format '{{json .Manifest}}' | jq -r .digest)"
           echo "${IMAGE_NAME}:${TAG}@${index}  (amd64 ${amd}, arm64 ${arm})" | tee -a "$GITHUB_STEP_SUMMARY"

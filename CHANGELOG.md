@@ -7,6 +7,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `boto3` is pinned at 1.45.8 (was 1.45.3) in the runtime and in the duckdb
+  adapter's tests. The runtime uses S3 as before.
 - `pyarrow` is pinned at 27.0.0 (was 26.0.1) in the runtime, the three adapters
   and the engine contract's `testing` extra. The runtime reads, casts and
   refuses values as before. A node's own code can meet these changes of

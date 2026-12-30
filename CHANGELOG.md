@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-30
+
+**TL;DR**
+
+- All packages and engine images move to `pyarrow` 27.0.0, which fixes
+  CVE-2026-149324 and CVE-2026-124607. `boto3` moves to 1.45.8.
+- The runtime behaves as before. A project needs a change only if its own node
+  code uses an API that pyarrow removed, or relies on pyarrow's old defaults for
+  the Parquet files and datasets it writes; "Changed" below lists them.
+
+Versions: runtime 0.24.0 (pins continuo-contracts 0.5.0), engine contract 0.16.1, postgres adapter 0.7.2, trino adapter 0.9.2, duckdb adapter 0.8.2.
+
 ### Changed
 
 - `boto3` is pinned at 1.45.8 (was 1.45.3) in the runtime and in the duckdb

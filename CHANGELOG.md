@@ -5,6 +5,30 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `boto3` is pinned at 1.45.8 (was 1.45.3) in the runtime and in the duckdb
+  adapter's tests. The runtime uses S3 as before.
+- `pyarrow` is pinned at 27.0.0 (was 26.0.1) in the runtime, the three adapters
+  and the engine contract's `testing` extra. The runtime reads, casts and
+  refuses values as before. A node's own code can meet these changes of
+  pyarrow 27:
+  - APIs that pyarrow deprecated before 15.0.0 are gone, such as
+    `concat_tables(promote=...)` (use `promote_options`),
+    `Schema.field_by_name()` and `Schema.add_metadata()`.
+  - A Parquet file that a node writes with pyarrow has V2 data pages. For a
+    reader that knows only V1, pass `data_page_version="1.0"`.
+  - A dataset that a node partitions into folders without a `key=` part
+    (`DirectoryPartitioning`) has URI-encoded folder names, as `key=value`
+    folders already had. `segment_encoding="none"` writes the plain value, and
+    pyarrow then refuses one that is no valid folder name.
+
+### Fixed
+
+- `pyarrow` 27.0.0 fixes CVE-2026-149324 (a memory write outside bounds when a
+  crafted table is converted to pandas) and CVE-2026-124607 (a dataset partition
+  value that writes files outside the dataset's folder).
+
 ## [0.23.0] - 2026-12-28
 
 **TL;DR**

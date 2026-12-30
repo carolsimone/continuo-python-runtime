@@ -9,8 +9,8 @@ from continuo_contracts.python import PythonNode
 # Module-level constants
 KINDS = frozenset({"python-node", "python-csv", "python-api"})
 DEFAULT_KIND = "python-node"
-# How the harness writes a node's table on each run: replace empties it first,
-# append keeps the rows of earlier runs, upsert overwrites rows whose
+# How the harness writes a node's table on each run: replace builds it new from
+# the contract, append keeps the rows of earlier runs, upsert overwrites rows whose
 # primary_key exists and keeps the rest.
 MODE_TYPES = frozenset({"append", "upsert", "replace"})
 DEFAULT_MODE_TYPE = "replace"

@@ -14,10 +14,10 @@ a name up in a second schema (duckdb: ``main``), that schema. It reads SQL text,
 so a listing built on it is ``best_effort``: it misses a view that builds its
 SQL dynamically and a view in another catalog.
 
-A load builds a new table, and its caller gives the SQL of the views it owns
+A load builds a new table, and its caller gives the SQL of the owned views
 (:meth:`continuo_engine_contract.port.WarehouseAdapter.load`).
 :func:`ensure_view_queries` checks that SQL before anything reaches the engine,
-and :func:`views_to_create_again` picks the given views that are below the table
+and :func:`views_to_create_again` picks the owned views that are below the table
 now and puts each after the views it reads.
 """
 from __future__ import annotations
@@ -51,6 +51,11 @@ class ViewDefinition:
     schema: str
     name: str
     sql: str
+
+    @property
+    def query(self) -> str:
+        """*sql* as it goes after ``AS``: without surrounding whitespace or a trailing terminator."""
+        return self.sql.strip().rstrip(";").strip()
 
 
 @dataclass(frozen=True)
@@ -150,11 +155,11 @@ def views_to_create_again(
     fold_case: bool = False,
     fallback_schema: str | None = None,
 ) -> tuple[ViewDefinition, ...]:
-    """The given *views* that are among *below*, the table's live dependents, in the order to create them.
+    """The owned *views* that are among *below*, the table's live dependents, in the order to create them.
 
-    A given view matches a live dependent of kind ``view`` with the same schema
+    An owned view matches a live dependent of kind ``view`` with the same schema
     and name, compared in lower case with *fold_case*; the result carries the
-    warehouse's own spelling of the name and the given SQL. A given view that
+    warehouse's own spelling of the name and the given SQL. An owned view that
     matches none is left out: it does not exist, does not read the table, or is
     no plain view.
 
@@ -163,7 +168,7 @@ def views_to_create_again(
     because each seems to read another, come last in the order given.
 
     Raises:
-        ValueError: If two given views match the same live one.
+        ValueError: If two owned views match the same live one.
     """
     def key(schema: str, name: str) -> tuple[str, str]:
         return (schema.lower(), name.lower()) if fold_case else (schema, name)

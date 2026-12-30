@@ -10,6 +10,8 @@ from typing import Any
 
 from continuo_engine_contract.port import Dependent  # type: ignore[import-untyped]
 
+from continuo_postgres_adapter.cursor import Cursor
+
 # Every object that depends on a table, found by following pg_depend's normal
 # dependencies (deptype 'n'), the ones DROP ... CASCADE follows. The walk's
 # nodes are (class, object, subid): subid 0 is the whole object, a positive
@@ -87,9 +89,13 @@ SELECT found.catalog,
        COALESCE(pg_get_userbyid(COALESCE(c.relowner, p.proowner, t.relowner)), ''),
        found.depth,
        found.longest,
-       found.objid
+       found.objid,
+       ARRAY(SELECT att.attname::text FROM pg_attribute att
+             WHERE found.catalog = 'pg_class' AND att.attrelid = found.objid AND att.attnum = ANY(found.lost)
+             ORDER BY att.attnum)
 FROM (
-    SELECT classid, objid, classid::regclass::text AS catalog, min(depth) AS depth, max(depth) AS longest
+    SELECT classid, objid, classid::regclass::text AS catalog, min(depth) AS depth, max(depth) AS longest,
+           CASE WHEN min(subid) = 0 THEN '{}' ELSE array_agg(subid) END AS lost
     FROM walk
     GROUP BY classid, objid
     HAVING min(depth) > 0
@@ -128,33 +134,42 @@ class CatalogDependent:
     """A dependent with its place in the catalog: *oid* is its row in *catalog* (``pg_class``, ``pg_policy``, ...).
 
     *longest* is the length of the longest path to it from the table, so an
-    object always has a larger one than everything it reads.
+    object always has a larger one than everything it reads. *lost_columns* are
+    the columns that a drop of the table takes from a dependent that itself
+    stays: another table, or a composite type, with a column of the table's row
+    type. They are empty for a dependent that is deleted whole.
     """
 
     dependent: Dependent
     catalog: str
     oid: int
     longest: int
+    lost_columns: tuple[str, ...]
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """Its schema and name."""
+        return (self.dependent.schema, self.dependent.name)
 
 
-def dependents_named(cur: Any, schema: str, table: str) -> list[CatalogDependent]:
+def dependents_named(cur: Cursor, schema: str, table: str) -> list[CatalogDependent]:
     """The dependents of ``schema.table`` in any letter case, nearest first; none when it does not exist."""
     return _listed(cur, _BY_NAME, {"schema": schema, "table": table})
 
 
-def dependents_of(cur: Any, oid: int) -> list[CatalogDependent]:
+def dependents_of(cur: Cursor, oid: int) -> list[CatalogDependent]:
     """The dependents of the table *oid*, nearest first."""
     return _listed(cur, _BY_OID, {"oid": oid})
 
 
-def _listed(cur: Any, anchor: str, values: dict[str, Any]) -> list[CatalogDependent]:
+def _listed(cur: Cursor, anchor: str, values: dict[str, Any]) -> list[CatalogDependent]:
     rows = cur.ask(_SQL.replace("<anchor>", anchor), values)
     return [
         CatalogDependent(
             Dependent(schema, name, dependent_kind(catalog, subkind), owner or "", depth),
-            catalog, oid, longest,
+            catalog, oid, longest, tuple(lost_columns),
         )
-        for catalog, subkind, schema, name, owner, depth, longest, oid in rows
+        for catalog, subkind, schema, name, owner, depth, longest, oid, lost_columns in rows
     ]
 
 

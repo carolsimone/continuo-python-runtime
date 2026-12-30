@@ -42,16 +42,24 @@ dangling.
    (and an index built after the rows takes half the time);
 2. take a transaction advisory lock on the table's name, so two loads of one table
    never swap at once;
-3. read what depends on the old table, and its rights and policies;
-4. drop the caller's views below it, outermost first, then the old table with
-   `DROP TABLE ... CASCADE`;
+3. lock the owned views below the old table and the table itself, then read what
+   depends on it, and its rights and policies, so a right revoked, a policy set or
+   a view made while the load waited for a reader counts;
+4. drop the old table with `DROP TABLE ... CASCADE`;
 5. rename the new table and its indexes, give the table its rights, and create
-   the caller's views and the policies again.
+   the owned views and the policies again.
 
-Readers use the old table until step 4, which takes a few milliseconds, and wait
-from there to the commit. A swap that deadlocks with a reader is rolled back to a savepoint
-and tried again, up to 5 times, each retry logged; the rows are not loaded again. A
-load that stops leaves nothing behind.
+Readers use the old table until step 3 and wait from there to the commit, which is a
+few milliseconds. The load waits for a reader that already has the table as long as
+it takes, as `TRUNCATE` does, or until the login's own `lock_timeout`. It never waits long
+while it holds a lock, because postgres would end the reader with a deadlock: it gives
+up its locks, logs a WARNING (`another session uses desk.copy, so the swap ... waits for
+it`) and does the swap again. The rows are not loaded again. A load that stops leaves nothing
+behind.
+
+A `REVOKE` of a right on one column that commits in the milliseconds between step 3
+and step 4 is missed: the new table still has that right. A revoked right on
+the whole table or view is never missed.
 
 What the new table keeps of the old one:
 
@@ -59,22 +67,32 @@ What the new table keeps of the old one:
   others: the schema's default privileges add none;
 - row-level security, forced or not, and every policy, also a policy of another
   table that reads this one;
-- for each of the caller's views its owner, rights and options, such as
+- for each owned view its owner, rights and options, such as
   `security_barrier`.
 
-One of these that cannot be carried over, such as a policy on a column that is
-gone, fails the load by name, and the old table stays.
+One of these that cannot be carried over fails the load by name, and the old table
+stays: a policy or a right on a column that is gone, a policy that reads this table on
+a table of another login (only that login can create it; drop it, or make the node's login
+a member of its role), or an owner that may not create tables in the schema.
 
 What it does not keep: comments, statistics, storage parameters, and indexes,
 constraints or triggers the contract does not name. Every object that reads the
-table and is no given view goes with the `CASCADE`, whoever owns it. The load logs one
-WARNING for each deleted object, index and trigger (`deleted view desk.totals (owner
-ana), and did not create it again: ...`).
+table and is no owned view goes with the `CASCADE`, whoever owns it. Another table, or a
+composite type, that has a column of this table's row type loses that column and stays.
+The load logs one WARNING for each deleted object or column (`deleted view desk.totals
+(owner ana), and did not create it again: ...`), and for each part that somebody added to the
+table or to an owned view: an index, constraint, trigger, rule, default or statistics
+object, and the table's place in a publication or under a parent table.
 
-The login must own the table and the given views, or be a member of the role that
-does, and have `CREATE` on the schema. A transaction with an older snapshot
-(`REPEATABLE READ`) that reads the table for the first time after the load finds
-the new table empty, as after a `TRUNCATE`.
+An owned view that reads a view made by hand on the table cannot be created, because that view
+is gone, so the load fails and names it. An index `name` that another table of the schema
+has fails the load too: such names are unique in a schema.
+
+The login must own the table and the owned views below it, or be a member of the role that
+does, and have `CREATE` on the schema. A query with an older snapshot that reaches the
+table only after the load finds it empty, as after a `TRUNCATE`: a
+`REPEATABLE READ` transaction that reads the table for the first time, or a `STABLE`
+function that waited for the swap.
 
 ## Dependents of a table
 

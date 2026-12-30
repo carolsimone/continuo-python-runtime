@@ -58,6 +58,7 @@ from continuo_engine_contract.port import (
     DEPENDENT_KINDS,
     DROP_SEMANTICS,
     Dependents,
+    DependentsIntrospection,
 )
 from continuo_engine_contract.queries import (
     OTHER,
@@ -567,6 +568,14 @@ class LoadConformance(ConformanceBase):
         )
         return sorted(row["name"] for row in listed.to_pylist())
 
+    def catalog_of(self, adapter: Any, schema: str) -> str:
+        """The catalog, or database, that holds *schema*, as a three-part name spells it."""
+        listed = adapter.fetch(
+            f"SELECT DISTINCT table_catalog AS name FROM information_schema.tables WHERE table_schema = '{schema}'"
+        )
+        (row,) = listed.to_pylist()
+        return row["name"]
+
     def create_view_from(self, adapter: Any, view: ViewDefinition) -> None:
         """Create *view* from its own SQL."""
         adapter.fetch(f"CREATE VIEW {quote(view.schema)}.{quote(view.name)} AS {view.sql}")
@@ -652,7 +661,7 @@ class LoadConformance(ConformanceBase):
             adapter.load(schema, table, table_of(AWKWARD_ARROW, [row]), columns=AWKWARD_COLUMNS, config={})
             self.expect_rows(adapter, schema, table, AWKWARD_NAMES, [row])
 
-    def test_a_given_view_shows_the_new_columns_and_so_does_a_view_on_it(self, adapter, schema):
+    def test_an_owned_view_shows_the_new_columns_and_so_does_a_view_on_it(self, adapter, schema):
         """The views are given outermost first, and one is in another schema."""
         table = f"conf_{uuid.uuid4().hex[:12]}"
         other = f"conf_other_{uuid.uuid4().hex[:8]}"
@@ -673,7 +682,25 @@ class LoadConformance(ConformanceBase):
         finally:
             adapter.drop_schema(other)
 
-    def test_a_given_view_that_is_not_below_the_table_is_left_alone(self, adapter, schema):
+    def test_owned_views_that_name_the_catalog_are_created_in_their_order(self, adapter, schema):
+        """dbt writes every name with its catalog; the views are given outermost first."""
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        within = f"{quote(self.catalog_of(adapter, schema))}.{quote(schema)}"
+        sources = [table, *(f"{table}_{n}" for n in range(3))]
+        views = [
+            ViewDefinition(schema, name, f"SELECT * FROM {within}.{quote(source)}")
+            for source, name in zip(sources, sources[1:])
+        ]
+        for view in views:
+            self.create_view_from(adapter, view)
+        adapter.load(
+            schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={}, views=views[::-1]
+        )
+        for view in views:
+            self.expect_rows(adapter, schema, view.name, NAMES, [(2, "b", 20)])
+
+    def test_an_owned_view_that_is_not_below_the_table_is_left_alone(self, adapter, schema):
         """One reads another table, and one does not exist: neither is created."""
         table, elsewhere = f"conf_{uuid.uuid4().hex[:12]}", self.new_table(adapter, schema, COLUMNS)
         adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
@@ -690,18 +717,46 @@ class LoadConformance(ConformanceBase):
         if f"{table}_absent" in self.relations_of(adapter, schema):
             raise AssertionError(f"load created {schema}.{table}_absent, which did not exist")
 
-    def test_a_view_nobody_gave_goes_with_the_table_only_where_a_drop_cascades(self, adapter, schema):
+    def test_a_view_that_is_not_owned_goes_with_the_table_only_where_a_drop_cascades(
+        self, adapter, schema, caplog
+    ):
+        """And where it goes, the log says so: whoever made it learns it from nothing else."""
         table = f"conf_{uuid.uuid4().hex[:12]}"
         adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
         view = self._view(schema, f"{table}_hand", schema, table)
         self.create_view_from(adapter, view)
-        adapter.load(schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={})
+        owners = [found.owner for found in adapter.dependents(schema, table).objects] if isinstance(
+            adapter, DependentsIntrospection) else []
+        with caplog.at_level("INFO"):
+            adapter.load(schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={})
         if type(adapter).drop_semantics == "late_binding":
             self.expect_rows(adapter, schema, view.name, NAMES, [(2, "b", 20)])
-        elif view.name in self.relations_of(adapter, schema):
+            return
+        if view.name in self.relations_of(adapter, schema):
             raise AssertionError(f"{schema}.{view.name} is still there after the table it reads was dropped")
+        logged = [record.getMessage() for record in caplog.records]
+        said = ("view", schema, view.name, *owners)
+        if not any(all(word in line for word in said) for line in logged):
+            raise AssertionError(f"load deleted {schema}.{view.name}, and no log line holds all of {said}: {logged}")
 
-    def test_a_given_view_that_cannot_be_created_fails_the_load_by_name(self, adapter, schema):
+    @pytest.mark.parametrize("column_type,config", [
+        ("BIGINT) --", {}), ("NOSUCHTYPE", {}), ("BIGINT", {"no_such_key": 1}),
+    ])
+    def test_a_type_or_config_the_engine_does_not_know_is_refused_before_anything_changes(
+        self, adapter, schema, column_type, config
+    ):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        with pytest.raises(ValueError):
+            adapter.load(
+                schema, table, pa.table({"id": [2]}),
+                columns=[{**_ID, "type": column_type}], config=config,
+            )
+        self.expect_rows(adapter, schema, table, NAMES, [(1, "a", 10)])
+        if self.relations_of(adapter, schema) != [table]:
+            raise AssertionError(f"a refused load left {self.relations_of(adapter, schema)} in {schema}")
+
+    def test_an_owned_view_that_cannot_be_created_fails_the_load_by_name(self, adapter, schema):
         table = f"conf_{uuid.uuid4().hex[:12]}"
         adapter.load(schema, table, pa.table({"id": [1], "v": [10]}), columns=[_ID, _column("v", "BIGINT")], config={})
         view = ViewDefinition(
@@ -711,7 +766,7 @@ class LoadConformance(ConformanceBase):
         with pytest.raises(Exception, match=view.name):
             adapter.load(schema, table, pa.table({"id": [2]}), columns=[_ID], config={}, views=[view])
 
-    def test_a_given_view_that_is_not_one_read_is_refused_before_anything_changes(self, adapter, schema):
+    def test_an_owned_view_that_is_not_one_read_is_refused_before_anything_changes(self, adapter, schema):
         table = f"conf_{uuid.uuid4().hex[:12]}"
         adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
         ref = f"{quote(schema)}.{quote(table)}"

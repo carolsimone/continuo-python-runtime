@@ -8,7 +8,6 @@ class ``LoadConformance`` holds the cases that are the same on every engine.
 Run the stack first:
     docker compose -f tests/smoke/postgres-stack/docker-compose.yml up -d --wait
 """
-import contextlib
 import logging
 import os
 import threading
@@ -47,10 +46,15 @@ SECOND = _rows((3, "north", 30), (4, "south", 40))
 
 
 class _Session:
-    """One login's own connection, each statement its own transaction unless the test opens one."""
+    """One login's own connection, each statement its own transaction unless the test opens one.
+
+    The server ends a statement or an open transaction after 15 s, so a test
+    that fails while a load waits for its reader ends instead of hanging.
+    """
 
     def __init__(self, user):
-        self.connection = psycopg2.connect(**dict(ADMIN, user=user, password=user if user != "continuo" else "continuo"))
+        limits = "-c statement_timeout=15s -c idle_in_transaction_session_timeout=15s"
+        self.connection = psycopg2.connect(**dict(ADMIN, user=user, password=user, options=limits))
         self.connection.autocommit = True
 
     def __call__(self, statement):
@@ -475,6 +479,76 @@ def test_objects_made_by_hand_are_deleted_and_the_log_names_each(world, load, ca
     )
 
 
+def test_a_table_that_only_loses_a_column_is_not_logged_as_deleted(world, load, caplog):
+    """A column of the table's row type goes with the table; the table it is in stays, a child table does not."""
+    s, desk, person = world.s, world.desk, world.person
+    load(FIRST)
+    world.as_node(f"CREATE TABLE {s}.child () INHERITS ({s}.t)")
+    world.as_person(f'CREATE TABLE {desk}.notes (id bigint, "The row" {s}.t, "all" {s}.t[])')
+    world.as_person(f"INSERT INTO {desk}.notes (id) VALUES (7)")
+    world.as_person(f"CREATE TYPE {desk}.pair AS (n int, line {s}.t)")
+    with caplog.at_level(logging.WARNING, logger="continuo_postgres_adapter"):
+        load(SECOND)
+    assert world.as_person(f"SELECT * FROM {desk}.notes") == [(7,)]
+    assert world.admin(f"SELECT to_regclass('{s}.child')") == [(None,)]
+    assert _deletions(caplog) == sorted(
+        f"deleted {what}, and did not create it again: a load of {s}.t builds a new table" for what in (
+            f"table {s}.child (owner {world.node})",
+            f"column The row of table {desk}.notes (owner {person})",
+            f"column all of table {desk}.notes (owner {person})",
+            f"column line of composite type {desk}.pair (owner {person})",
+        )
+    )
+
+
+def test_what_a_person_added_to_the_table_or_an_owned_view_is_logged_when_it_goes(world, load, caplog):
+    s, node = world.s, world.node
+    load(FIRST)
+    view = _view(s, "v", f"SELECT id, amount FROM {s}.t")
+    world.as_node(f"CREATE VIEW {s}.v AS {view.sql}")
+    world.as_node(f"CREATE TABLE {s}.regions (name varchar(10) PRIMARY KEY)")
+    world.as_node(f"INSERT INTO {s}.regions VALUES ('north'), ('south')")
+    world.as_node(f"CREATE TABLE {s}.parent (id bigint NOT NULL, region varchar(10), amount bigint)")
+    world.as_node(f"ALTER TABLE {s}.t INHERIT {s}.parent")
+    world.as_node(f"ALTER TABLE {s}.t ADD CONSTRAINT positive CHECK (amount > 0)")
+    world.as_node(f"ALTER TABLE {s}.t ADD CONSTRAINT known FOREIGN KEY (region) REFERENCES {s}.regions")
+    world.as_node(f"ALTER TABLE {s}.t ADD CONSTRAINT one_id UNIQUE (id)")
+    world.as_node(f"ALTER TABLE {s}.t ALTER COLUMN amount SET DEFAULT 1")
+    world.as_node(f"CREATE STATISTICS {s}.id_amount ON id, amount FROM {s}.t")
+    world.as_node(f"CREATE RULE keep AS ON DELETE TO {s}.t DO INSTEAD NOTHING")
+    world.as_node(f"CREATE FUNCTION {s}.noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'")
+    world.as_node(f"CREATE TRIGGER audit AFTER INSERT ON {s}.t EXECUTE FUNCTION {s}.noop()")
+    world.as_node(f"CREATE TRIGGER write_v INSTEAD OF INSERT ON {s}.v FOR EACH ROW EXECUTE FUNCTION {s}.noop()")
+    world.admin(f"CREATE PUBLICATION pub_{s} FOR TABLE {s}.t")
+    try:
+        with caplog.at_level(logging.WARNING, logger="continuo_postgres_adapter"):
+            load(SECOND, views=[view])
+    finally:
+        world.admin(f"DROP PUBLICATION pub_{s}")
+    assert _deletions(caplog) == sorted(
+        f"deleted {what}, and did not create it again: a load of {s}.t builds a new table" for what in (
+            f"table constraint positive on {s}.t (owner {node})",
+            f"table constraint known on {s}.t (owner {node})",
+            f"table constraint one_id on {s}.t (owner {node})",
+            f"default value for {s}.t.amount (owner {node})",
+            f"statistics object {s}.id_amount (owner {node})",
+            f"rule keep on {s}.t (owner {node})",
+            f"trigger audit on {s}.t (owner {node})",
+            f"trigger write_v on {s}.v (owner {node})",
+            f"publication relation {s}.t in publication pub_{s} (owner continuo)",
+            f"membership of {s}.t in the table {s}.parent (owner {node})",
+        )
+    )
+
+
+def test_an_index_name_another_table_has_fails_the_run_by_name(world, load, refused):
+    config = {"indexes": [{"name": "ix_shared", "columns": ["id"]}]}
+    load(FIRST)
+    world.adapter.load(world.s, "other", FIRST, columns=COLUMNS, config=config)
+    message = refused(config=config)
+    assert f"the index ix_shared of {world.s}.t" in message and "already exists" in message
+
+
 def test_a_failed_run_deletes_and_logs_nothing(world, load, refused, caplog):
     load(FIRST)
     world.as_node(f"GRANT SELECT ON {world.s}.t TO {world.person}")
@@ -541,22 +615,178 @@ def test_a_reader_sees_the_whole_old_table_or_the_whole_new_one(world, load):
         assert [low for _, low, _ in reads] == sorted(low for _, low, _ in reads)
 
 
-def test_a_deadlock_with_a_reader_is_tried_again_without_loading_the_rows_again(world, load, in_background, caplog):
-    """A person's transaction reads their copy of the table, then the table: the drop needs both the other way round."""
+@pytest.fixture
+def waiting_load(world, load, in_background):
+    """Start a load while a transaction of ``person`` has read a relation; returns once the load waits for a lock."""
+    def start(relation, **options):
+        world.as_person("BEGIN")
+        world.as_person(f"SELECT * FROM {relation}")
+        results, loading = in_background(lambda: load(**options))
+        _wait_until(lambda: world.admin(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            f"AND usename = '{world.node}'"
+        ) == [(1,)])
+        return results, loading
+
+    return start
+
+
+def test_a_reader_that_holds_the_table_and_then_reads_an_owned_view_gets_its_rows(world, load, waiting_load, caplog):
+    """A load that waits for the table while it holds the view would end the reader with a deadlock.
+
+    It lets go of the view once, then waits for the table alone.
+    """
+    s = world.s
+    load(FIRST)
+    view = _view(s, "v", f"SELECT id FROM {s}.t")
+    world.as_node(f"CREATE VIEW {s}.v AS {view.sql}")
+    world.as_node(f"GRANT SELECT ON {s}.t, {s}.v TO {world.person}")
+    caplog.set_level(logging.WARNING, logger="continuo_postgres_adapter")
+    results, loading = waiting_load(f"{s}.t", views=[view])
+    time.sleep(1.3)  # longer than deadlock_timeout: the reader, not the load, would be the one that ends
+    assert world.as_person(f"SELECT id FROM {s}.v ORDER BY 1") == [(1,), (2,)]
+    world.as_person("COMMIT")
+    loading.join(20)
+    assert results == [None]
+    assert world.as_person(f"SELECT id FROM {s}.v ORDER BY 1") == [(3,), (4,)]
+    waits = [record.getMessage() for record in caplog.records if "waits for it" in record.getMessage()]
+    assert waits == [f"another session uses {s}.t, so the swap of the new table {s}.t waits for it (attempt 1)"]
+
+
+def test_a_reader_that_holds_a_copy_and_then_reads_the_table_gets_its_rows(world, load, waiting_load, caplog):
+    """The drop needs both the other way round, and the copy belongs to a person. The rows are loaded once."""
     s, desk = world.s, world.desk
     load(FIRST)
     world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
     world.as_person(f"CREATE MATERIALIZED VIEW {desk}.my_copy AS SELECT id FROM {s}.t")
-    world.as_person("BEGIN")
-    world.as_person(f"SELECT * FROM {desk}.my_copy")
-    results, loading = in_background(load)
-    _wait_until(lambda: world.admin(
-        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-        f"AND usename = '{world.node}'"
-    ) == [(1,)])
-    with contextlib.suppress(psycopg2.errors.DeadlockDetected):  # postgres picks either side
-        world.as_person(f"SELECT * FROM {s}.t")
-    world.as_person("ROLLBACK")
+    caplog.set_level(logging.INFO, logger="continuo_postgres_adapter")
+    results, loading = waiting_load(f"{desk}.my_copy")
+    time.sleep(1.3)  # longer than deadlock_timeout, as above
+    assert world.as_person(f"SELECT id FROM {s}.t ORDER BY 1") == [(1,), (2,)]
+    world.as_person("COMMIT")
     loading.join(20)
     assert results == [None]
     assert world.as_node(f"SELECT id FROM {s}.t ORDER BY 1") == [(3,), (4,)]
+    assert sum("row(s) into a new table" in record.getMessage() for record in caplog.records) == 1
+
+
+def test_loads_of_two_tables_below_one_owned_view_both_succeed(world, in_background):
+    s = world.s
+    both = _view(s, "both", f"SELECT a.id, b.amount FROM {s}.a JOIN {s}.b ON a.id = b.id")
+    for table in "ab":
+        world.adapter.load(s, table, FIRST, columns=COLUMNS, config={})
+    world.as_node(f"CREATE VIEW {s}.both AS {both.sql}")
+    loaders = {table: PostgresAdapter(_Session(world.node).connection) for table in "ab"}
+
+    def loads(table):
+        for _ in range(12):
+            loaders[table].load(s, table, SECOND, columns=COLUMNS, config={}, views=[both])
+
+    started = [in_background(lambda table=table: loads(table)) for table in loaders]
+    for _, thread in started:
+        thread.join(30)
+    for adapter in loaders.values():
+        adapter.close()
+    assert [results for results, _ in started] == [[None], [None]]
+    assert world.as_node(f"SELECT id, amount FROM {s}.both ORDER BY 1") == [(3, 30), (4, 40)]
+
+
+# --- what changes while a load waits for a reader ---------------------------
+
+
+def test_a_right_revoked_while_a_load_waits_stays_revoked(world, load, waiting_load):
+    s, reader = world.s, world.reader
+    load(FIRST)
+    view = _view(s, "v", f"SELECT id FROM {s}.t")
+    world.as_node(f"CREATE VIEW {s}.v AS {view.sql}")
+    world.as_node(f"GRANT SELECT ON {s}.t, {s}.v TO {world.person}, {reader}")
+    results, loading = waiting_load(f"{s}.t", views=[view])
+    world.as_node(f"REVOKE SELECT ON {s}.t, {s}.v FROM {reader}")
+    world.as_person("COMMIT")
+    loading.join(20)
+    assert results == [None]
+    for name in ("t", "v"):
+        assert world.admin(f"SELECT has_table_privilege('{reader}', '{s}.{name}', 'SELECT')") == [(False,)]
+        assert world.admin(f"SELECT has_table_privilege('{world.person}', '{s}.{name}', 'SELECT')") == [(True,)]
+
+
+def test_a_revoke_that_is_not_committed_yet_is_waited_for(world, load, in_background):
+    s, reader = world.s, world.reader
+    load(FIRST)
+    world.as_node(f"GRANT SELECT ON {s}.t TO {reader}")
+    world.as_node("BEGIN")
+    world.as_node(f"REVOKE SELECT ON {s}.t FROM {reader}")
+    results, loading = in_background(load)
+    time.sleep(0.5)
+    world.as_node("COMMIT")
+    loading.join(20)
+    assert results == [None]
+    assert world.admin(f"SELECT has_table_privilege('{reader}', '{s}.t', 'SELECT')") == [(False,)]
+
+
+def test_an_owned_view_dropped_while_a_load_waits_for_it_stays_away(world, load, in_background):
+    s = world.s
+    load(FIRST)
+    view = _view(s, "v", f"SELECT id FROM {s}.t")
+    world.as_node(f"CREATE VIEW {s}.v AS {view.sql}")
+    world.as_node("BEGIN")
+    world.as_node(f"DROP VIEW {s}.v")
+    results, loading = in_background(lambda: load(views=[view]))
+    _wait_until(lambda: world.admin(
+        f"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND usename = '{world.node}'"
+    ) == [(1,)])
+    world.as_node("COMMIT")
+    loading.join(20)
+    assert results == [None]
+    assert _relations(world) == ["t"]
+    assert world.as_node(f"SELECT id FROM {s}.t ORDER BY 1") == [(3,), (4,)]
+
+
+def test_a_login_with_a_lock_timeout_of_its_own_gives_up_after_it(world, load, refused):
+    s = world.s
+    load(FIRST)
+    world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
+    world.adapter.fetch("SELECT set_config('lock_timeout', '200', false)")
+    world.as_person("BEGIN")
+    world.as_person(f"SELECT * FROM {s}.t")
+    message = refused()
+    world.as_person("COMMIT")
+    assert f"{s}.t stayed in use by another session" in message
+    load(SECOND)
+
+
+def test_a_policy_set_just_before_a_load_is_there_after_it(world, load, in_background):
+    s, reader = world.s, world.reader
+    load(FIRST)
+    world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}, {reader}")
+    world.as_person("BEGIN")
+    world.as_person(f"SELECT * FROM {s}.t")
+    waiting = f"SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND usename = '{world.node}'"
+    secured, securing = in_background(lambda: world.as_node(
+        f"BEGIN; ALTER TABLE {s}.t ENABLE ROW LEVEL SECURITY; "
+        f"CREATE POLICY north_only ON {s}.t USING (region = 'north'); COMMIT"
+    ))
+    _wait_until(lambda: world.admin(waiting) == [(1,)])
+    results, loading = in_background(load)
+    _wait_until(lambda: world.admin(waiting) == [(2,)])
+    world.as_person("COMMIT")
+    securing.join(20)
+    loading.join(20)
+    assert (secured, results) == ([[]], [None])
+    assert world.as_reader(f"SELECT id FROM {s}.t") == [(3,)]
+
+
+def test_a_view_made_while_a_load_waits_is_logged_when_it_is_deleted(world, load, waiting_load, caplog):
+    s, desk = world.s, world.desk
+    load(FIRST)
+    world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
+    with caplog.at_level(logging.WARNING, logger="continuo_postgres_adapter"):
+        results, loading = waiting_load(f"{s}.t")
+        world.as_person(f"CREATE VIEW {desk}.late AS SELECT id FROM {s}.t")
+        world.as_person("COMMIT")
+        loading.join(20)
+    assert results == [None]
+    assert _deletions(caplog) == [
+        f"deleted view {desk}.late (owner {world.person}), and did not create it again: "
+        f"a load of {s}.t builds a new table"
+    ]

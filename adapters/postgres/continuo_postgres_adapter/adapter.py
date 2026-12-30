@@ -340,8 +340,8 @@ def _index_ddl(
 
     *if_not_exists* is True on the ``ensure_table`` path, which creates a table
     that may already exist and already carry its indexes, and False on the
-    ``build_empty_from_columns`` path, which has just dropped and recreated the
-    table so no index of that name can survive.
+    ``build_empty_from_columns`` and ``load`` paths, which index a table they
+    have just created, so no index of that name can exist.
     """
     return pg_sql.SQL("CREATE {}INDEX {}{} ON {}.{} USING {} ({})").format(
         pg_sql.SQL("UNIQUE ") if index["unique"] else pg_sql.SQL(""),
@@ -357,10 +357,10 @@ def _index_ddl(
 def _column_ddl(columns: list[dict[str, Any]]) -> "pg_sql.Composed":
     """Compile declared typed *columns* into a CREATE TABLE column list.
 
-    The single typed-DDL compiler behind both build paths — the validation
-    rebuild (:meth:`PostgresAdapter.build_empty_from_columns`) and the runtime
-    create (:meth:`PostgresAdapter.ensure_table`) — so the two cannot drift into
-    emitting different shapes for the same declared columns. Callers must have
+    The single typed-DDL compiler behind every build path — the validation
+    rebuild (:meth:`PostgresAdapter.build_empty_from_columns`), a load
+    (:meth:`PostgresAdapter.load`) and :meth:`PostgresAdapter.ensure_table` — so
+    they cannot drift into emitting different shapes for the same declared columns. Callers must have
     run :func:`~continuo_engine_contract.types.validate_column_type` over every
     ``type`` first: the type text is interpolated as SQL, only the name is
     identifier-quoted. ``nullable`` absent means True, i.e. no constraint.
@@ -894,10 +894,10 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         malformed ``config`` — a singular ``index:`` typo, an index on an
         undeclared column — fails in the first second of the run instead of
         after the script has already computed its whole result. It is a
-        tripwire, not the enforcement point: ``ensure_table`` runs the very
-        same check again, unchanged, and remains the thing that guarantees no
-        DDL is emitted for a bad config. Both go through
-        :func:`_validated_indexes`, so the two cannot drift apart.
+        tripwire, not the enforcement point: ``load`` and ``ensure_table`` run
+        the very same check again, unchanged, and remain the thing that
+        guarantees no DDL is emitted for a bad config. All go through
+        :func:`_validated_indexes`, so they cannot drift apart.
 
         The index name derived here is thrown away, so a placeholder table
         name is passed: nothing about naming is being validated (any string
@@ -1022,8 +1022,8 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
 
         The old table goes with ``DROP TABLE ... CASCADE``. The *views* below it
         are created again, with their rights; every other object that reads the
-        table, and an index or trigger the contract does not name, is deleted
-        for good, and a WARNING names each one. The new table gets the old
+        table, and whatever somebody added to it, is deleted for good, and a
+        WARNING names each one. The new table gets the old
         one's owner, grants and row-level security policies, and a load that
         cannot give it one of them fails with the old table in place.
 

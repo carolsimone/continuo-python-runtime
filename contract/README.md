@@ -40,14 +40,16 @@ the table that has the name now is replaced, never changed. What an adapter owes
   `views.ensure_view_queries`).
 - A load that fails before the new table has the name leaves the old table, its
   rows and its views as they were, and the next load removes what it left. An
-  engine with multi-statement transactions does the swap, the drop of the old
+  engine that swaps with two statements (trino) can be killed between them, with no
+  table of that name left; its next load puts the old one back first. An engine with multi-statement transactions does the swap, the drop of the old
   table and the views in one.
-- `views` are the views the caller owns, each a `ViewDefinition` with the SQL to
+- `views` are the owned views, each a `ViewDefinition` with the SQL to
   create it from. `views.views_to_create_again` picks the ones below the table now
   and orders them; a caller may give more. One that cannot be created fails the
   load, and the error names it.
 - On a `cascade` engine every other dependent is deleted with the old table, and
-  the load logs the kind, schema, name and owner of each. On a `late_binding`
+  the load logs the kind, schema, name and owner of each; only what the adapter can
+  create again by itself (postgres: a policy of another table) is kept. On a `late_binding`
   engine nothing is deleted.
 - Rights the engine keeps on a table or a view are carried over; when one cannot
   be, the load fails and the old table stays.
@@ -108,7 +110,7 @@ reached through the single `continuo_engine.adapters` entry-point group that
 implementations are required to run rather than reinvent:
 `types.validate_column_type` before interpolating a type into DDL,
 `sql.ensure_single_read` before letting a declared read reach an engine,
-`views.ensure_view_queries` before a given view's SQL goes into a `CREATE VIEW`, and
+`views.ensure_view_queries` before an owned view's SQL goes into a `CREATE VIEW`, and
 `config.ensure_known_keys` before building any DDL from a node's
 physical-layout `config` block, to reject keys this engine doesn't recognize.
 Every adapter also declares the class attribute `drop_semantics`, with no

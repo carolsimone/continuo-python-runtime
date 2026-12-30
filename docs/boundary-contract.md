@@ -667,11 +667,12 @@ executor runs it as a Kubernetes Job:
     `WarehouseAdapter.load(schema, table, data, *, columns, config, views=())`.
     It creates the schema when it is missing, builds the table from `columns` and
     `config` (§13.1) with exactly the rows of `data`, and gives it the name;
-    the harness neither creates nor inspects the table. `views` are the views the
-    caller owns, from the file `OWNED_VIEWS_PATH` names (below): each one that
+    the harness neither creates nor inspects the table. `views` are the owned
+    views, from the file `OWNED_VIEWS_PATH` names (below): each one that
     is below the table is created again from the SQL given. On a `cascade`
     engine (postgres) every other object that reads the table is deleted with the
-    old table and named in the log; on a `late_binding` engine nothing is.
+    old table and named in the log, except a policy of another table, which is
+    created again; on a `late_binding` engine nothing is.
   - `append` and `upsert` need the adapter to declare `AppendCapable` /
     `UpsertCapable`; the harness checks that right after selecting the node and
     fails with `LoadError` otherwise. It calls
@@ -765,7 +766,7 @@ verbatim; the python dispatch path injects the names below instead:
 | `CONTRACT_DIR` | optional | The folder of the node contracts baked into the image, one `*.odcs.yaml` file per node. Defaults to `/app/contracts`. |
 | `APP_ROOT` | optional | Repository root the node's `script` path is resolved against. Defaults to `CONTRACT_DIR`'s parent directory. |
 | `CONTINUO_NODE_TELEMETRY_FOLDER` | optional | An existing folder the harness writes node telemetry into (the **Node telemetry** bullet above). Absent or empty: no telemetry. |
-| `OWNED_VIEWS_PATH` | optional | A local JSON file with the views the caller owns, read only for a `replace` node: an array with one object per view, in any order, each with the non-empty strings `schema`, `name` (as the warehouse spells them) and `sql` (the view's query, one read). A key the runtime does not know is ignored. Each view that is below the node's table now, directly or through other views, is created again from its `sql`; one that is not is left alone, so a caller may pass every view it owns. Give the SQL of the live release. A file that is missing or not such an array fails the node with `ContractError` before its script runs, and a view that cannot be created fails it with `LoadError` naming the view. Absent or empty means no views: on postgres every view on the table is then deleted with the old table. |
+| `OWNED_VIEWS_PATH` | optional | A local JSON file with the owned views (the ones the caller manages), read only for a `replace` node: an array with one object per view, in any order, each with the non-empty strings `schema`, `name` (as the warehouse spells them) and `sql` (the view's query, one read). A key the runtime does not know is ignored. Each view that is below the node's table now, directly or through other views, is created again from its `sql`; one that is not is left alone, so a caller may pass every view it owns. Give the SQL of the live release. A file that is missing or not such an array fails the node with `ContractError` before its script runs, and a view that cannot be created fails it with `LoadError` naming the view. Absent or empty means no views: on postgres every view on the table is then deleted with the old table. |
 | engine-native vars | **required**, per adapter | Whatever the installed `WarehouseAdapter.required_env()` declares (e.g. `POSTGRES_HOST`/`POSTGRES_DB`/`POSTGRES_USER`, optionally `POSTGRES_PORT`/`POSTGRES_PASSWORD`) — missing any of these is a `LoadError`. |
 
 The executor's python dispatch injects `NODE_ID`/`TABLE_NAME`/`TARGET_SCHEMA`

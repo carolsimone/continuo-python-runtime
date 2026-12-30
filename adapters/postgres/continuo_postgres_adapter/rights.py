@@ -11,11 +11,11 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 import psycopg2  # type: ignore[import-untyped]
-from psycopg2 import errors as pg_errors  # type: ignore[import-untyped]
 from psycopg2 import sql as pg_sql  # type: ignore[import-untyped]
+
+from continuo_postgres_adapter.cursor import Cursor, held_by_another
 
 
 class CannotCarryOver(RuntimeError):
@@ -23,16 +23,17 @@ class CannotCarryOver(RuntimeError):
 
 
 @contextlib.contextmanager
-def carrying(what: str) -> Iterator[None]:
-    """Name *what* in the error when postgres refuses it. A deadlock is no refusal: the swap is tried again."""
+def naming(failure: str) -> Iterator[None]:
+    """Turn postgres's refusal into a :class:`CannotCarryOver` that begins with *failure*.
+
+    A lock that another session holds is no refusal: the swap is tried again.
+    """
     try:
         yield
-    except pg_errors.DeadlockDetected:
-        raise
     except psycopg2.Error as exc:
-        raise CannotCarryOver(
-            f"{what} cannot be created on the new table, so the old table stays: {str(exc).strip()}"
-        ) from exc
+        if held_by_another(exc):
+            raise
+        raise CannotCarryOver(f"{failure}, so the old table stays: {str(exc).strip()}") from exc
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,7 @@ ORDER BY 1, 2, 3
 """
 
 
-def read_rights(cur: Any, schema: str, name: str) -> Rights:
+def read_rights(cur: Cursor, schema: str, name: str) -> Rights:
     """The rights of the table or view ``schema.name``."""
     ((owner, row_security, force_row_security, options, grants),) = cur.ask(
         _RIGHTS_SQL, {"schema": schema, "name": name}
@@ -112,7 +113,7 @@ def read_rights(cur: Any, schema: str, name: str) -> Rights:
     )
 
 
-def restore_rights(cur: Any, schema: str, name: str, rights: Rights, *, view: bool = False) -> None:
+def restore_rights(cur: Cursor, schema: str, name: str, rights: Rights, *, view: bool = False) -> None:
     """Give the new table or view ``schema.name`` exactly *rights*, no more and no less.
 
     A new relation can have rights the old one lacks, from ``ALTER DEFAULT
@@ -123,7 +124,7 @@ def restore_rights(cur: Any, schema: str, name: str, rights: Rights, *, view: bo
     kind = pg_sql.SQL("VIEW" if view else "TABLE")
     has = read_rights(cur, schema, name)
     if has.owner != rights.owner:
-        with carrying(f"the owner {rights.owner} of {schema}.{name}"):
+        with naming(f"the owner {rights.owner} of {schema}.{name} cannot be kept"):
             cur.execute(pg_sql.SQL("ALTER {} {} OWNER TO {}").format(
                 kind, target, pg_sql.Identifier(rights.owner)
             ))
@@ -133,7 +134,7 @@ def restore_rights(cur: Any, schema: str, name: str, rights: Rights, *, view: bo
             _privilege(grant), target, _role(grant.grantee)
         ))
     for grant in sorted(rights.grants - has.grants, key=str):
-        with carrying(f"{grant} of {schema}.{name}"):
+        with naming(f"{grant} on {schema}.{name} cannot be kept"):
             cur.execute(pg_sql.SQL("GRANT {} ON TABLE {} TO {}{}").format(
                 _privilege(grant), target, _role(grant.grantee),
                 pg_sql.SQL(" WITH GRANT OPTION" if grant.grantable else ""),
@@ -144,7 +145,7 @@ def restore_rights(cur: Any, schema: str, name: str, rights: Rights, *, view: bo
         cur.execute(pg_sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(target))
 
 
-def read_policies(cur: Any, table: int, others: Sequence[int]) -> list[Policy]:
+def read_policies(cur: Cursor, table: int, others: Sequence[int]) -> list[Policy]:
     """The policies of the table *table* (its oid), and the ones of other tables whose oids are *others*.
 
     Postgres prints a name in an expression without its schema when the search
@@ -157,7 +158,7 @@ def read_policies(cur: Any, table: int, others: Sequence[int]) -> list[Policy]:
     ]
 
 
-def create_policy(cur: Any, policy: Policy) -> None:
+def create_policy(cur: Cursor, policy: Policy) -> None:
     """Create *policy* on the table that has its table's name now."""
     statement = pg_sql.SQL("CREATE POLICY {} ON {} AS {} FOR {} TO {}").format(
         pg_sql.Identifier(policy.name),
@@ -170,7 +171,7 @@ def create_policy(cur: Any, policy: Policy) -> None:
         statement += pg_sql.SQL(" USING (") + pg_sql.SQL(policy.using) + pg_sql.SQL(")")
     if policy.check is not None:
         statement += pg_sql.SQL(" WITH CHECK (") + pg_sql.SQL(policy.check) + pg_sql.SQL(")")
-    with carrying(f"the policy {policy.name} of {policy.schema}.{policy.table}"):
+    with naming(f"the policy {policy.name} of {policy.schema}.{policy.table} cannot be kept"):
         cur.execute(statement)
 
 

@@ -90,11 +90,11 @@ on any address among them, surfaces immediately.
 ## A load builds a new table
 
 `load()` is one DuckLake transaction: drop the old table, create the new one from the
-contract with its layout, insert the rows, and create the caller's views below it again
+contract with its layout, insert the rows, and create the owned views below it again
 (`CREATE OR REPLACE VIEW`). Other connections read the old table until the commit, and
 a load that stops leaves nothing behind. Two loads of one table at once make one
 of them fail with a snapshot conflict; it runs its whole transaction again, up to
-5 times. A view that cannot be created fails the load by name, and the old table stays.
+5 attempts in all. A view that cannot be created fails the load by name, and the old table stays.
 
 DuckLake keeps every replaced table in its catalog, with its files, until its
 snapshot expires: a row in `ducklake_table`, rows in `ducklake_column` and, for a
@@ -165,7 +165,7 @@ and never dropped.
 | `check_binds` | `EXPLAIN` in `BEGIN READ ONLY` | `EXPLAIN (TYPE VALIDATE)` | `EXPLAIN` in `BEGIN TRANSACTION READ ONLY`, always rolled back |
 | `ensure_table` | creates if absent, layout on create | same | same, in one transaction with the existence check |
 | `load` (a new table) | one transaction | two renames (no multi-statement transactions) | one transaction |
-| views nobody gave to `load` | deleted and logged | stay | stay |
+| views below the table that are not owned views | deleted and logged | stay | stay |
 | Physical layout keys | `indexes` | `partitioning`, `sorted_by`, `format`, `format_version` | `partitioned_by`, `sorted_by` |
 | `dependents` | `pg_depend` walk, every kind, `exact` | views through views, parsed SQL, `best_effort` | same as trino |
 | `drop_dependents` | not declared (`DROP ... CASCADE` removes them) | `DROP VIEW`, deepest first | same as trino |

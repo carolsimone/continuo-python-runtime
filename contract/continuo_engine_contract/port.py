@@ -236,25 +236,29 @@ class WarehouseAdapter(ABC):
 
         A load that fails before the new table has the name leaves the old
         table, its rows and the views on it as they were, and what it leaves
-        behind is removed by the next load. An engine with multi-statement
+        behind is removed by the next load. An engine that needs two statements
+        to swap the tables (trino: two renames) can be killed between them,
+        with no table of that name left; its next load puts the old one back
+        first. An engine with multi-statement
         transactions swaps the tables, drops the old one and creates the views
         in one of them, so a reader sees the old table or the new one, never an
         error, an empty table or part of the rows.
 
-        *views* are the views the caller owns, each with the SQL to create it
-        from (one read query; see
+        *views* are the owned views: the ones the caller manages, each with the
+        SQL to create it from (one read query; see
         :func:`continuo_engine_contract.views.ensure_view_queries`), in any
-        order. A given view that is below the table now, directly or through
+        order. An owned view that is below the table now, directly or through
         other views, is created again from that SQL and so shows the new
         columns; one that is not is ignored
-        (:func:`continuo_engine_contract.views.views_to_create_again`). A given
+        (:func:`continuo_engine_contract.views.views_to_create_again`). An owned
         view that cannot be created fails the load, and the error names it.
 
         On a ``cascade`` engine every other object that reads the table is
         deleted with the old table, and the load logs the kind, schema, name
-        and owner of each one. On a ``late_binding`` engine nothing is deleted.
+        and owner of each one; only what the adapter can create again by itself
+        (postgres: a policy of another table) is kept. On a ``late_binding`` engine nothing is deleted.
         Where the engine keeps rights on a table or view itself (postgres:
-        grants, column grants, row-level security), the new table and the given
+        grants, column grants, row-level security), the new table and the owned
         views get those of the old ones; when one cannot be carried over, the
         load fails and the old table stays.
         """

@@ -1,8 +1,8 @@
 """Time a `replace` load on a real warehouse, at two table sizes.
 
 Each sample replaces every row of a table that already holds as many. For
-postgres a second connection reads the table all the while, and the longest time
-one read took is reported beside the load's own time.
+postgres a second round of samples follows, in which another connection reads the
+table all the while and the longest time one read took is reported.
 
 Start the engine's stack (tests/smoke/<engine>-stack), then:
 
@@ -11,7 +11,9 @@ Start the engine's stack (tests/smoke/<engine>-stack), then:
     python scripts/bench_load.py duckdb --port 15599 --out before.txt
 
 Run it alone on the machine, on the old code and then on the new code, with the
-same arguments. --out holds the commit, the command and every sample.
+same arguments. --out holds the commit of the current folder, the command, the
+file the adapter was imported from (which says whose code was timed) and every
+sample.
 """
 from __future__ import annotations
 
@@ -78,7 +80,7 @@ def connect(engine: str, port: int) -> Any:
 
 
 def replace(adapter: Any, schema: str, table: str, data: pa.Table, config: dict[str, Any]) -> None:
-    """One replace run's write, as the harness of this commit asks for it."""
+    """One replace run's write, as the harness asks for it: before contract 0.17.0 in two calls."""
     if "columns" in inspect.signature(adapter.load).parameters:
         adapter.load(schema, table, data, columns=COLUMNS, config=config)
     else:
@@ -130,8 +132,10 @@ def main() -> None:
     args = parser.parse_args()
 
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    lines = [f"commit {commit}", f"command python {shlex.join(sys.argv)}"]
     adapter, schema = connect(args.engine, args.port), f"bench_{uuid.uuid4().hex[:8]}"
+    lines = [
+        f"commit {commit}", f"command python {shlex.join(sys.argv)}", f"code {inspect.getfile(type(adapter))}",
+    ]
     layouts = {"no index": {}, "two indexes": TWO_INDEXES} if args.engine == "postgres" else {"no layout": {}}
     try:
         for rows in SIZES[args.engine]:

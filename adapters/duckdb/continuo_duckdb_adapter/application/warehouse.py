@@ -178,8 +178,8 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         The harness calls this right after selecting the node so a malformed
         ``config`` fails in the first second, not after the script has run. It
         only knows column names, so the DATE/TIMESTAMP check for time transforms
-        is deferred; ``ensure_table`` runs the complete check and remains the
-        enforcement point (the harness skips adapters without this method; see
+        is deferred; ``load`` and ``ensure_table`` run the complete check and
+        remain the enforcement point (the harness skips adapters without this method; see
         docs/boundary-contract.md section 13.4).
         """
         TableLayout.from_config(config, {name: None for name in column_names})
@@ -294,7 +294,7 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
     def _views_below(
         self, target: QualifiedTable, views: Sequence[ViewDefinition]
     ) -> tuple[ViewDefinition, ...]:
-        """The given *views* that read *target* now, in the order to create them."""
+        """The owned *views* that read *target* now, in the order to create them."""
         return tuple(views_to_create_again(
             views,
             self.dependents(target.schema.name, target.table.name).objects,
@@ -308,7 +308,7 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         logger.info("creating view %s.%s again", view.schema, view.name)
         try:
             self._gateway.create_or_replace_view(
-                QualifiedTable.of(view.schema, view.name), _bare_read(view.sql)
+                QualifiedTable.of(view.schema, view.name), view.query
             )
         except LakeConflictError:
             raise

@@ -7,8 +7,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- A run of a `replace` node takes the views its caller owns, with their SQL, in
-  the JSON file that the new variable `OWNED_VIEWS_PATH` names. The ones below the
+- A run of a `replace` node takes the owned views (the ones its caller manages), with
+  their SQL, in the JSON file that the new variable `OWNED_VIEWS_PATH` names. The ones below the
   node's table are created again with it, so they show its new columns, a view on
   a view too. On Postgres they keep their owner and rights, and on Trino their
   comment and security mode. A view that cannot be created fails the run and is
@@ -16,7 +16,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The engine contract's `views` module has `ensure_view_queries` and
   `views_to_create_again`, and its conformance suite has `LoadConformance`, which
   every adapter runs: ten kinds of contract change, a load that fails, repeated
-  loads and the caller's views.
+  loads, a refused contract, the owned views and the log of deleted ones.
 
 ### Changed
 
@@ -24,7 +24,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its table.** Until now such a view survived, because the run kept the table. The run
   now drops the old table with `DROP TABLE ... CASCADE`, as dbt does, which deletes every
   object that reads it: views, materialized views, functions and foreign keys, in any
-  schema, whoever owns them, and indexes and triggers added to the table by hand. A
+  schema, whoever owns them, and what was added to the table by hand: indexes, constraints,
+  triggers, rules, defaults and its place in a publication. Another
+  table with a column of this table's row type loses that column. A
   WARNING names each one with its owner. Only the views passed in
   `OWNED_VIEWS_PATH` are created again. continuo 0.28.0 passes none, so a dbt view
   on such a table is gone after each run of the node until the view's own node runs again.

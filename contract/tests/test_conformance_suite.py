@@ -5,11 +5,14 @@ shows a bring-your-own adapter how to use it, and checks with broken adapters
 that the suite really catches what it is there for: a load that keeps the old
 columns, a non-atomic append, an upsert that loses rows.
 """
+import logging
+
 import pyarrow as pa
 import pytest
 import sqlglot
 from sqlglot import exp
 
+from continuo_engine_contract.config import ensure_known_keys
 from continuo_engine_contract.port import (
     AppendCapable,
     Dependent,
@@ -33,6 +36,7 @@ from continuo_engine_contract.testing.conformance import (
     UpsertConformance,
     canonical,
 )
+from continuo_engine_contract.types import validate_column_type
 from continuo_engine_contract.views import ensure_view_queries, views_to_create_again
 
 
@@ -105,6 +109,9 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
         )
 
     def load(self, schema, table, data, *, columns, config, views=()):
+        ensure_known_keys(config, (), "memory")
+        for column in columns:
+            validate_column_type(column["type"])
         ensure_view_queries(views, dialect="postgres")
         new = {"columns": [dict(c) for c in columns]}
         new["rows"] = self._rows_of(new["columns"], data.to_pylist())
@@ -205,6 +212,9 @@ class _ReadsMemory:
 
     def relations_of(self, adapter, schema):
         return sorted(name for owner, name in [*adapter.tables, *adapter.views] if owner == schema)
+
+    def catalog_of(self, adapter, schema):
+        return "memory"
 
     def create_view_from(self, adapter, view):
         adapter.create_view_from(view)
@@ -407,6 +417,29 @@ class _ViewForgettingLoadWarehouse(_MemoryWarehouse):
         super().load(schema, table, data, columns=columns, config=config)
 
 
+class _CascadeWarehouse(_MemoryWarehouse):
+    """Deletes the views on the old table with it, as postgres does, and logs each one."""
+
+    drop_semantics = "cascade"
+
+    def load(self, schema, table, data, **contract):
+        below = self.dependents(schema, table).objects
+        super().load(schema, table, data, **contract)
+        for view in below:
+            del self.views[(view.schema, view.name)]
+            self.log_deleted(view)
+
+    def log_deleted(self, view):
+        logging.getLogger("memory").warning("deleted %s %s.%s (owner %s)", view.kind, view.schema, view.name, view.owner)
+
+
+class _SilentCascadeWarehouse(_CascadeWarehouse):
+    """Deletes the views and tells nobody."""
+
+    def log_deleted(self, view):
+        pass
+
+
 class _MemoryLoadCase(_ReadsMemory, LoadConformance):
     pass
 
@@ -486,8 +519,26 @@ def test_the_suite_catches_a_load_that_keeps_the_old_columns(change):
 @pytest.mark.parametrize("broken,case", [
     (_EmptyFirstLoadWarehouse, "test_a_load_that_fails_leaves_the_old_table_and_the_next_one_succeeds"),
     (_StageLeavingLoadWarehouse, "test_repeated_loads_leave_the_same_columns_and_no_other_table"),
-    (_ViewForgettingLoadWarehouse, "test_a_given_view_shows_the_new_columns_and_so_does_a_view_on_it"),
+    (_ViewForgettingLoadWarehouse, "test_an_owned_view_shows_the_new_columns_and_so_does_a_view_on_it"),
 ])
 def test_the_suite_catches_a_load_that_breaks_the_contract(broken, case):
     with pytest.raises((AssertionError, KeyError)):
         getattr(_MemoryLoadCase(), case)(broken(), "conf")
+
+
+def test_the_suite_catches_a_load_that_deletes_a_view_and_does_not_log_it(caplog):
+    case = _MemoryLoadCase().test_a_view_that_is_not_owned_goes_with_the_table_only_where_a_drop_cascades
+    case(_CascadeWarehouse(), "conf", caplog)
+    caplog.clear()
+    with pytest.raises(AssertionError, match="no log line"):
+        case(_SilentCascadeWarehouse(), "conf", caplog)
+
+
+@pytest.mark.parametrize("column_type,config", [("NOSUCHTYPE", {}), ("BIGINT", {"no_such_key": 1})])
+def test_the_suite_catches_a_load_that_does_not_check_the_contract(monkeypatch, column_type, config):
+    monkeypatch.setattr(f"{__name__}.validate_column_type", lambda type_str: None)
+    monkeypatch.setattr(f"{__name__}.ensure_known_keys", lambda *args: None)
+    with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
+        _MemoryLoadCase().test_a_type_or_config_the_engine_does_not_know_is_refused_before_anything_changes(
+            _MemoryWarehouse(), "conf", column_type, config
+        )

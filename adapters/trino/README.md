@@ -39,7 +39,7 @@ with two renames:
 2. create a stage from the contract's columns and `config`, and insert every
    row into it;
 3. rename the old table to a private name, then the stage to the table's name;
-4. create the caller's views below the table again, and drop the old table.
+4. create the owned views below the table again, and drop the old table.
 
 So the table always has the columns, types, NOT NULL constraints and table
 properties of an empty table of the same contract, in a fresh location. A property
@@ -64,7 +64,7 @@ of the table knows what a run that died left behind:
 If no table has the name and more than one old table is there, which no run makes by
 itself, the load fails and names them: rename the right one back by hand.
 
-A caller's view is created with `CREATE OR REPLACE VIEW` and keeps its comment and its
+An owned view is created with `CREATE OR REPLACE VIEW` and keeps its comment and its
 security mode (`SECURITY DEFINER` or `INVOKER`), read from `SHOW CREATE VIEW` before the
 swap; comments on its columns are not kept, and the adapter's user owns it afterwards. A
 view that cannot be created fails the load by name, and the table holds the new

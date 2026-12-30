@@ -270,7 +270,7 @@ _PRODUCERS: dict[
 class _Write:
     """One run's rows and the table they go to: ``schema.table``, as *node*'s contract describes it.
 
-    *views* are the views the run's caller owns, for a mode that builds the table again.
+    *views* are the owned views, for a mode that builds the table again.
     """
 
     adapter: Any
@@ -318,7 +318,7 @@ class _Writer:
     ``capability`` is the engine-contract interface the adapter must declare
     (``None``: every ``WarehouseAdapter`` can, through ``load``).
     ``builds_table`` says that every run builds the table again, and with it the
-    views on it the caller owns; the other modes keep the table and its rows, so
+    owned views on it; the other modes keep the table and its rows, so
     they create it when it is missing and check its shape before they write.
     """
 

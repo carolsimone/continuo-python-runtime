@@ -16,7 +16,7 @@ an opaque bare name. Trino has no advisory locks, so ``ensure_schema`` relies on
 ``load`` builds a new table on every call. It creates a stage table from the
 contract's columns and ``config``, inserts every row into it, renames the table
 that has the name now away and renames the stage into its place, then creates
-the caller's views again and drops the old table. So the result always has the
+the owned views again and drops the old table. So the result always has the
 columns, types, NOT NULL constraints and table properties of an empty table
 built from the same contract, in a fresh location; a property set by hand on
 the old table is not kept. (``CREATE OR REPLACE TABLE ... AS SELECT`` would be
@@ -242,10 +242,10 @@ def _column_def(col: dict[str, Any]) -> str:
 def _column_ddl(columns: list[dict[str, Any]]) -> str:
     """Compile declared typed *columns* into a CREATE TABLE column list.
 
-    The single typed-DDL compiler behind both build paths — the validation
-    rebuild (:meth:`TrinoAdapter.build_empty_from_columns`) and the runtime
-    create (:meth:`TrinoAdapter.ensure_table`) — so the two cannot drift into
-    emitting different shapes for the same declared columns. Callers must have
+    The single typed-DDL compiler behind every build path — the validation
+    rebuild (:meth:`TrinoAdapter.build_empty_from_columns`), a load
+    (:meth:`TrinoAdapter.load`) and :meth:`TrinoAdapter.ensure_table` — so they
+    cannot drift into emitting different shapes for the same declared columns. Callers must have
     run :func:`~continuo_engine_contract.types.validate_column_type` over every
     ``type`` first.
     """
@@ -743,9 +743,9 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         spelling, a ``format`` outside the allowlist — fails in the first
         second of the run instead of after the script has already computed its
         whole result. It is a tripwire, not the enforcement point:
-        ``ensure_table`` runs the very same check again, unchanged, and remains
-        the thing that guarantees no DDL is emitted for a bad config. Both go
-        through :func:`_table_properties`, so the two cannot drift apart.
+        ``load`` and ``ensure_table`` run the very same check again, unchanged,
+        and remain the thing that guarantees no DDL is emitted for a bad config.
+        All go through :func:`_table_properties`, so they cannot drift apart.
 
         ``column_names`` is part of the signature the harness calls uniformly
         across engines (postgres needs it to reject an index on an undeclared
@@ -983,7 +983,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
     def _view_statements(
         self, schema: str, table: str, views: Sequence[ViewDefinition]
     ) -> list[tuple[ViewDefinition, str]]:
-        """The given *views* that read ``schema.table`` now, each with the statement that creates it again.
+        """The owned *views* that read ``schema.table`` now, each with the statement that creates it again.
 
         A view's comment and security mode are read from the live view: without
         its ``SECURITY`` clause, a view that reads as its caller would come back
@@ -1000,8 +1000,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
             clauses = _VIEW_CLAUSES.match(live)
             if clauses is None:
                 raise RuntimeError(f"cannot read the security mode of the view {view.schema}.{view.name}")
-            query = view.sql.strip().rstrip(";")
-            statements.append((view, f"CREATE OR REPLACE VIEW {ref}{clauses['clauses']} AS\n{query}"))
+            statements.append((view, f"CREATE OR REPLACE VIEW {ref}{clauses['clauses']} AS\n{view.query}"))
         return statements
 
     def _create_view(self, view: ViewDefinition, statement: str, qualified_name: str) -> None:

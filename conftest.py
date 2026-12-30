@@ -66,7 +66,7 @@ def run_contract(write_contract, tmp_path) -> Callable[..., tuple[int, str]]:
     contract of a node with *columns*, whose rows are the Arrow table *data*,
     and runs it as its image would. *kind* is the node kind: a script node's
     script returns *data*, a csv node reads it from a csv file. *views* are the
-    views the caller owns, handed over as the file `OWNED_VIEWS_PATH` names, and
+    owned views, handed over as the file `OWNED_VIEWS_PATH` names, and
     *fields* are further fields of the contract (`config`, `mode_type`, ...).
     """
     def run(adapter, schema, table, columns, data, *, kind="python-api", views=(), **fields):

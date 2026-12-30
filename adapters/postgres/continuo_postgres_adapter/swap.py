@@ -7,21 +7,18 @@ Then the owned views are created again on the new table, and the rights and
 policies of the old table and views are set on the new ones. Everything is one
 transaction: a reader sees the old table or the new one.
 
-Two rules keep the swap safe beside other sessions:
-
-- What the swap copies or logs is read after the old table and the owned views
-  are locked, so a right revoked, a policy set or a view made while the load
-  waited for a reader counts.
-- While the swap holds a lock it waits for another one only for a short time,
-  then lets go of all and tries again. A reader that has the table and asks for
-  a view, or the other way round, would otherwise be ended by postgres with a
-  deadlock.
+What the swap copies or logs is read after everything it depends on is locked,
+so a right revoked, a policy set or a view made while the load waited for a
+reader counts. The locks are taken in the order in which a reader takes them, a
+view before what it reads, and :mod:`continuo_postgres_adapter.locks` says how the
+load lets a reader go first when that is not enough.
 """
 from __future__ import annotations
 
+import contextlib
+import itertools
 import logging
 import time
-import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -30,12 +27,19 @@ from continuo_engine_contract.views import (  # type: ignore[import-untyped]
     ViewDefinition,
     views_to_create_again,
 )
-from psycopg2 import errors as pg_errors  # type: ignore[import-untyped]
 from psycopg2 import sql as pg_sql  # type: ignore[import-untyped]
 
 from continuo_postgres_adapter.cursor import Cursor, held_by_another
 from continuo_postgres_adapter.dependents import CatalogDependent, dependents_of
+from continuo_postgres_adapter.locks import (
+    Relation,
+    TryAgain,
+    a_reader_waits_for_this_load,
+    limit_waits,
+    lock,
+)
 from continuo_postgres_adapter.rights import (
+    Policy,
     Rights,
     create_policy,
     naming,
@@ -83,14 +87,16 @@ WHERE inh.inhrelid = ANY(%(oids)s)
 ORDER BY 1, 2
 """
 
-# After deadlock_timeout, in milliseconds, postgres looks for a deadlock and ends
-# the session that looks, which would be the reader. All waits of one try that
-# begin while it holds a lock share half of that.
-_LIMIT_WAITS_SQL = """
-SELECT set_config('lock_timeout', GREATEST(1, setting::int / 2 / %s)::text, true)
-FROM pg_settings WHERE name = 'deadlock_timeout'
-"""
-_LONGEST_PAUSE = 5.0
+# For so many seconds of tries and pauses a load gives way to every reader. Later
+# tries wait twice as long each time, so it gets its turn among readers that never
+# pause, and postgres may end one of them then.
+_PATIENCE = 60.0
+# How long a patient try waits for a lock, as shares of deadlock_timeout. The drop
+# locks what this login may not lock before, and that can change unseen while it
+# waits, so the drop gets its locks almost at once or gives way.
+_LOCK_SHARE = 0.8
+_DROP_SHARE = 0.01
+_LONGEST_PAUSE = 5.0  # seconds
 
 
 @dataclass(frozen=True)
@@ -102,23 +108,22 @@ class NewTable:
 
 
 @dataclass(frozen=True)
-class _Relation:
-    """The table of a load, or an owned view."""
+class _Around:
+    """What stands around the old table: every dependent, the *owned* views, and other tables' *policies* that read it."""
 
-    kind: str
-    schema: str
-    name: str
+    below: list[CatalogDependent]
+    owned: tuple[ViewDefinition, ...]
+    policies: list[Policy]
 
-    def __str__(self) -> str:
-        return f"{self.schema}.{self.name}"
-
-
-class _Busy(Exception):
-    """Another session holds *relation*, while this one holds a lock. None: what the swap read has changed since."""
-
-    def __init__(self, relation: _Relation | None = None) -> None:
-        super().__init__(relation)
-        self.relation = relation
+    def relations(self, table: Relation) -> list[Relation]:
+        """What the swap locks, in the order in which a reader locks it, *table* last."""
+        oids = {entry.key: entry.oid for entry in self.below if entry.catalog == "pg_class"}
+        views = [Relation(oids[view.schema, view.name], "VIEW", view.schema, view.name) for view in self.owned]
+        secured = {
+            policy.table_oid: Relation(policy.table_oid, "TABLE", policy.schema, policy.table, replaced=False)
+            for policy in self.policies
+        }
+        return [*secured.values(), *reversed(views), table]
 
 
 def swap_in(
@@ -130,36 +135,56 @@ def swap_in(
     (owner login)``. Another load of the same table waits here until this one's
     transaction ends, so two loads never swap at once.
 
-    Waits for readers as long as they take, as ``TRUNCATE`` does; the rows are
-    in the new table already, so only the swap is done again.
+    Waits for readers as long as they take, as ``TRUNCATE`` does, or until the
+    login's own ``lock_timeout``. The rows are in the new table already, so only
+    the swap is done again.
     """
     cur.ask("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"continuo load {schema}.{table}",))
     cur.execute("SAVEPOINT continuo_swap")
-    first, attempt = None, 0
-    while True:
-        attempt += 1
+    started = time.monotonic()
+    tried, growth = 0.0, 0
+    for attempt in itertools.count(1):
+        began = time.monotonic()
+        if tried >= _PATIENCE:
+            growth = 2 * growth or 1
         try:
-            return _swap(cur, schema, table, new, views, first)
-        except _Busy as busy:
-            first = busy.relation
+            return _swap(cur, schema, table, new, views, growth)
+        except TryAgain as exc:
+            again = exc
         except psycopg2.Error as exc:
             if not held_by_another(exc):
                 raise
-            first = None
+            again = TryAgain(f"another session uses what depends on {schema}.{table}")
         cur.execute("ROLLBACK TO SAVEPOINT continuo_swap")
+        ((own_limit,),) = cur.ask("SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout'")
+        if own_limit and time.monotonic() - started >= own_limit / 1000:
+            raise TimeoutError(f"{again.reason}, for longer than the login's lock_timeout of {own_limit} ms")
         logger.warning(
-            "another session uses %s, so the swap of the new table %s.%s waits for it (attempt %d)",
-            first or f"what depends on {schema}.{table}", schema, table, attempt,
+            "%s, so the swap of the new table %s.%s waits (attempt %d)", again.reason, schema, table, attempt
         )
-        if first is None:  # nothing to wait on, so leave the readers alone for a while
-            time.sleep(min(0.1 * 2 ** min(attempt, 10), _LONGEST_PAUSE))
+        if again.wait_for is None:
+            time.sleep(min(0.05 * 2 ** attempt, _LONGEST_PAUSE))
+        tried += time.monotonic() - began
+        if again.wait_for is not None:
+            _wait_for(cur, again.wait_for)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _wait_for(cur: Cursor, relation: Relation) -> None:
+    """Wait until no session uses *relation*, holding nothing meanwhile, and let go of it at once."""
+    with contextlib.suppress(TryAgain):
+        lock(cur, relation)
+    cur.execute("ROLLBACK TO SAVEPOINT continuo_swap")
 
 
 def _swap(
-    cur: Cursor, schema: str, table: str, new: NewTable, views: Sequence[ViewDefinition],
-    first: _Relation | None,
+    cur: Cursor, schema: str, table: str, new: NewTable, views: Sequence[ViewDefinition], growth: int
 ) -> list[str]:
-    """Try the swap once; *first* is the relation to wait for before any other is locked."""
+    """Do the swap once, or raise :class:`TryAgain` when another session is in the way.
+
+    With a *growth* of 0 it gives way to every reader; otherwise it waits so
+    many times ``deadlock_timeout`` for each lock.
+    """
     found = cur.ask(_FIND_SQL, (schema, table))
     if not found:
         _rename(cur, schema, table, new)
@@ -170,32 +195,50 @@ def _swap(
             f"{schema}.{table} is {_RELATION_KINDS.get(relkind, 'something else')}, not a table: "
             "drop it, or give the node another name"
         )
+    target = Relation(oid, "TABLE", schema, table)
+    patient = growth == 0
 
-    owned = _owned_below(dependents_of(cur, oid), views, database) if views else ()
-    order = [_Relation("VIEW", view.schema, view.name) for view in reversed(owned)]
-    order.append(_Relation("TABLE", schema, table))
-    order.sort(key=lambda relation: relation != first)
-    _lock(cur, order)
+    around = _around(cur, oid, views, database)
+    limit_waits(cur, growth or _LOCK_SHARE)
+    for position, relation in enumerate(around.relations(target)):
+        if position and patient and a_reader_waits_for_this_load(cur, relation):
+            raise TryAgain(f"a reader of {relation} waits for the load", relation)
+        if relation.replaced:
+            lock(cur, relation)
+        else:
+            with naming(f"the policies of {relation} that read {target} cannot be kept"):
+                lock(cur, relation)
 
-    # Nothing changes any more, and readers wait from here to the commit.
-    below = dependents_of(cur, oid)
-    if cur.ask(_FIND_SQL, (schema, table)) != found or _owned_below(below, views, database) != owned:
-        raise _Busy
-    kept = {(view.schema, view.name): read_rights(cur, view.schema, view.name) for view in owned}
-    policies = read_policies(cur, oid, [entry.oid for entry in below if entry.catalog == "pg_policy"])
-    deleted = _deleted(below, kept) + _parts_deleted(
-        cur, [oid, *(entry.oid for entry in below if entry.catalog == "pg_class" and entry.key in kept)], new
+    # From here to the commit, readers of the table and of the owned views wait.
+    if cur.ask(_FIND_SQL, (schema, table)) != found or _around(cur, oid, views, database) != around:
+        raise TryAgain(f"what depends on {target} has changed")
+    kept = {(view.schema, view.name): read_rights(cur, view.schema, view.name) for view in around.owned}
+    policies = [*read_policies(cur, table=oid), *around.policies]
+    deleted = _deleted(around.below, kept) + _parts_deleted(
+        cur, [relation.oid for relation in around.relations(target) if relation.replaced], new
     )
-    # Last, right before the drop: a REVOKE of a column right writes no row that _lock holds.
+    if patient:
+        limit_waits(cur, _DROP_SHARE)
+    # Last, right before the drop: a REVOKE of a column right writes no row that a lock holds.
     rights = read_rights(cur, schema, table)
     cur.execute(pg_sql.SQL("DROP TABLE {} CASCADE").format(pg_sql.Identifier(schema, table)))
     _rename(cur, schema, table, new)
     restore_rights(cur, schema, table, rights)
-    for view in owned:
+    for view in around.owned:
         _create_view(cur, view, kept[(view.schema, view.name)])
     for policy in policies:  # after the views: a policy can read one
         create_policy(cur, policy)
     return deleted
+
+
+def _around(cur: Cursor, oid: int, views: Sequence[ViewDefinition], database: str) -> _Around:
+    below = dependents_of(cur, oid)
+    others = [entry.oid for entry in below if entry.catalog == "pg_policy"]
+    return _Around(
+        below=below,
+        owned=_owned_below(below, views, database) if views else (),
+        policies=read_policies(cur, policies=others) if others else [],
+    )
 
 
 def _owned_below(
@@ -205,37 +248,6 @@ def _owned_below(
     return tuple(views_to_create_again(
         views, [entry.dependent for entry in below], catalog=database, dialect="postgres"
     ))
-
-
-def _lock(cur: Cursor, relations: Sequence[_Relation]) -> None:
-    """Lock every one of *relations* against readers, and against ``GRANT`` and ``REVOKE``.
-
-    Those two take no lock on a relation, they only write its row in
-    ``pg_class``. A rename locks the relation and writes that row too, so one
-    that is not committed yet is waited for, and one that comes later waits for
-    this transaction. A second rename gives the name back.
-
-    The first of *relations* is waited for without a limit, because nothing is
-    locked yet. Every later wait of the transaction, for another relation or
-    for what the drop needs, is short.
-    """
-    away = f"__continuo_lock_{uuid.uuid4().hex}"
-    for position, relation in enumerate(relations):
-        try:
-            for old, name in ((relation.name, away), (away, relation.name)):
-                cur.execute(pg_sql.SQL("ALTER {} {} RENAME TO {}").format(
-                    pg_sql.SQL(relation.kind), pg_sql.Identifier(relation.schema, old), pg_sql.Identifier(name)
-                ))
-        except pg_errors.UndefinedTable as exc:  # dropped while this waited for it
-            raise _Busy from exc
-        except psycopg2.Error as exc:
-            if not held_by_another(exc):
-                raise
-            if position == 0 and isinstance(exc, pg_errors.LockNotAvailable):  # the login's own lock_timeout
-                raise TimeoutError(f"{relation} stayed in use by another session: {str(exc).strip()}") from exc
-            raise _Busy(relation) from exc
-        if position == 0:
-            cur.ask(_LIMIT_WAITS_SQL, (len(relations) + 1,))
 
 
 def _rename(cur: Cursor, schema: str, table: str, new: NewTable) -> None:

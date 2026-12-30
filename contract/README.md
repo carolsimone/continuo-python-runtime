@@ -9,11 +9,11 @@ validation runner alike — and every engine adapter library. Nine modules:
 | `continuo_engine_contract.keys` | `ensure_unique_key` and `DuplicateKeyError`: the primary-key check `UpsertCapable.upsert` runs before any engine sees the rows |
 | `continuo_engine_contract.types` | The SQL column-type grammar that DDL-emitting methods validate against |
 | `continuo_engine_contract.sql` | `ensure_single_read`, the parse-backed gate `check_binds` runs before it lets a declared read near an engine |
-| `continuo_engine_contract.views` | `dependent_views` and `ViewDefinition`: the walk a `late_binding` adapter lists a table's dependents with, from its catalog's view SQL (views through views, each once at its smallest depth). `ensure_view_queries` and `views_to_create_again`, for `load`: the check of the views the caller gives, and which of them to create again, in what order |
+| `continuo_engine_contract.views` | `dependent_views` and `ViewDefinition`: the walk a `late_binding` adapter lists a table's dependents with, from its catalog's view SQL (views through views, each once at its smallest depth). `ensure_view_queries` and `views_to_create_again`, for `load`: the check of the owned views' SQL, and which of them to create again, in what order |
 | `continuo_engine_contract.config` | `ensure_known_keys`, the fail-closed gate `build_empty_from_columns` runs before it lets a node's physical-layout `config` block reach DDL |
 | `continuo_engine_contract.queries` | `timed_query`, the context manager an adapter wraps each query in, and `listening_to_queries`, through which the runtime hears each one twice: as a `SentQuery` (id, system, kind, table, when it was sent) and, once it ended, as a `TimedQuery` (the same, with when it was answered, rows, failed) |
 | `continuo_engine_contract.result` | The sentinel-framed result-block wire format the runner emits and the k8s-controller parses |
-| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the caller's views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
+| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the owned views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of`, `catalog_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
 
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
@@ -48,8 +48,10 @@ the table that has the name now is replaced, never changed. What an adapter owes
   and orders them; a caller may give more. One that cannot be created fails the
   load, and the error names it.
 - On a `cascade` engine every other dependent is deleted with the old table, and
-  the load logs the kind, schema, name and owner of each; only what the adapter can
-  create again by itself (postgres: a policy of another table) is kept. On a `late_binding`
+  the load logs the kind, schema, name and owner of each. Two kinds stay: what the
+  adapter can create again by itself (postgres: a policy of another table), and what
+  loses only a column (postgres: a table with a column of this table's row type), which
+  the load logs. On a `late_binding`
   engine nothing is deleted.
 - Rights the engine keeps on a table or a view are carried over; when one cannot
   be, the load fails and the old table stays.

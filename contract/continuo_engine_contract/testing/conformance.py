@@ -546,7 +546,8 @@ class LoadConformance(ConformanceBase):
     The shape of a table is read by :meth:`shape_of`, from ``table_columns``; an
     adapter that is no ``TableIntrospection`` overrides it. The tables of a
     schema are read by :meth:`relations_of`, from ``information_schema.tables``.
-    Views are created through :meth:`create_view_from`.
+    Views are created through :meth:`create_view_from`, and :meth:`catalog_of`
+    gives the first part of a three-part name.
 
     What differs between engines is not checked here and belongs in the
     adapter's own suite: the layout ``config`` gives the table, and what a

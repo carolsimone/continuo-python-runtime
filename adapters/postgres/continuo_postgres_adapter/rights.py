@@ -63,8 +63,9 @@ class Rights:
 
 @dataclass(frozen=True)
 class Policy:
-    """A row-level security policy, its expressions with every name schema-qualified."""
+    """A row-level security policy of the table ``schema.table``, its expressions as postgres prints them."""
 
+    table_oid: int
     schema: str
     table: str
     name: str
@@ -93,13 +94,13 @@ WHERE c.oid = to_regclass(format('%%I.%%I', %(schema)s::text, %(name)s::text))
 _COMMANDS = {"*": "ALL", "r": "SELECT", "a": "INSERT", "w": "UPDATE", "d": "DELETE"}
 
 _POLICIES_SQL = """
-SELECT n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd::text,
+SELECT c.oid, n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd::text,
        ARRAY(SELECT CASE WHEN role = 0 THEN NULL ELSE pg_get_userbyid(role)::text END
              FROM unnest(p.polroles) role),
        pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
 FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE p.polrelid = %(table)s OR p.oid = ANY(%(others)s)
-ORDER BY 1, 2, 3
+WHERE p.polrelid = %(table)s OR p.oid = ANY(%(policies)s)
+ORDER BY 2, 3, 4
 """
 
 
@@ -145,16 +146,16 @@ def restore_rights(cur: Cursor, schema: str, name: str, rights: Rights, *, view:
         cur.execute(pg_sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(target))
 
 
-def read_policies(cur: Cursor, table: int, others: Sequence[int]) -> list[Policy]:
-    """The policies of the table *table* (its oid), and the ones of other tables whose oids are *others*.
+def read_policies(cur: Cursor, *, table: int | None = None, policies: Sequence[int] = ()) -> list[Policy]:
+    """The policies of the table with the oid *table*, and the ones with the oids *policies*.
 
     Postgres prints a name in an expression without its schema when the search
     path finds it, so *cur* must create them again with the same search path.
     """
     return [
-        Policy(schema, name, policy, permissive, _COMMANDS[command], tuple(roles), using, check)
-        for schema, name, policy, permissive, command, roles, using, check
-        in cur.ask(_POLICIES_SQL, {"table": table, "others": list(others)})
+        Policy(oid, schema, name, policy, permissive, _COMMANDS[command], tuple(roles), using, check)
+        for oid, schema, name, policy, permissive, command, roles, using, check
+        in cur.ask(_POLICIES_SQL, {"table": table, "policies": list(policies)})
     ]
 
 

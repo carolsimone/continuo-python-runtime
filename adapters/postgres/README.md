@@ -34,7 +34,7 @@ dangling.
 
 ## A load builds a new table
 
-`load()` replaces the table of a `replace` node in one transaction:
+`load()` replaces the table of a `replace` node in one transaction, always `READ COMMITTED`:
 
 1. create the new table from the contract under a private name
    (`__continuo_new_<token>`), insert every row, then create the `indexes` of
@@ -42,24 +42,42 @@ dangling.
    (and an index built after the rows takes half the time);
 2. take a transaction advisory lock on the table's name, so two loads of one table
    never swap at once;
-3. lock the owned views below the old table and the table itself, then read what
-   depends on it, and its rights and policies, so a right revoked, a policy set or
-   a view made while the load waited for a reader counts;
+3. lock the other tables with a policy that reads the old table, the owned views below
+   it, outermost first, and the table itself, then read what depends on it, and the
+   rights and policies, so a right revoked, a policy set or a view made while the load
+   waited for a reader counts;
 4. drop the old table with `DROP TABLE ... CASCADE`;
 5. rename the new table and its indexes, give the table its rights, and create
    the owned views and the policies again.
 
-Readers use the old table until step 3 and wait from there to the commit, which is a
-few milliseconds. The load waits for a reader that already has the table as long as
-it takes, as `TRUNCATE` does, or until the login's own `lock_timeout`. It never waits long
-while it holds a lock, because postgres would end the reader with a deadlock: it gives
-up its locks, logs a WARNING (`another session uses desk.copy, so the swap ... waits for
-it`) and does the swap again. The rows are not loaded again. A load that stops leaves nothing
-behind.
+Readers use the old table until step 3 and wait from there to the commit: about ten
+milliseconds, and more with many owned views (0.3 s with 40).
 
-A `REVOKE` of a right on one column that commits in the milliseconds between step 3
-and step 4 is missed: the new table still has that right. A revoked right on
-the whole table or view is never missed.
+### Beside readers
+
+A transaction that has already read the table makes the load wait until it ends, and
+new readers queue behind the load for that time, as they do behind a `TRUNCATE`. The
+rows are in the new table by then, so only the swap is done again.
+
+Postgres ends a session with `deadlock detected` when it waits for a lock that the
+load holds while the load waits for one of its locks. So that this never hits a reader,
+the load gives way:
+
+- While it holds a lock, it waits for the next one for less than `deadlock_timeout`,
+  and not at all when a reader that has it already waits for the load.
+- When it gives way it lets go of every lock, logs a WARNING (`another session uses
+  sales.orders, so the swap of the new table sales.orders waits (attempt 1)`), waits
+  until the relation is free, and tries again. It cannot wait for an object of another
+  login, such as a materialized view somebody made on the table, so it pauses for up to 5 s.
+- After a minute of tries it waits longer each time, so that it gets its turn among
+  readers that never pause. Only then can postgres end a reader, one that has read one
+  of these relations and asks for another in the same transaction.
+- A login with a `lock_timeout` of its own gives up after it, and the old table stays.
+
+What another session does in the milliseconds between the read and the drop, steps 3 and
+4, can go unseen: a `REVOKE` of a right on one column is not carried over, and a view made
+then on a view made by hand is deleted and not logged. A `REVOKE` on the whole table
+or view is never lost: it counts, or it fails with an error.
 
 What the new table keeps of the old one:
 

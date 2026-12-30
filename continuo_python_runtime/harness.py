@@ -384,7 +384,7 @@ def run_node(
     ``reader`` is threaded into the python-csv producer instead of letting
     it pick a reader via ``reader_for``; the script producer ignores it.
 
-    ``OWNED_VIEWS_PATH`` names a local file with the views the caller owns, which
+    ``OWNED_VIEWS_PATH`` names a local file with the owned views, which
     a ``replace`` node's load creates again on the new table
     (:mod:`continuo_python_runtime.owned_views`); the other modes ignore it.
 

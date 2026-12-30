@@ -672,7 +672,8 @@ executor runs it as a Kubernetes Job:
     is below the table is created again from the SQL given. On a `cascade`
     engine (postgres) every other object that reads the table is deleted with the
     old table and named in the log, except a policy of another table, which is
-    created again; on a `late_binding` engine nothing is.
+    created again, and a table with a column of this table's row type, which loses
+    only that column; on a `late_binding` engine nothing is.
   - `append` and `upsert` need the adapter to declare `AppendCapable` /
     `UpsertCapable`; the harness checks that right after selecting the node and
     fails with `LoadError` otherwise. It calls

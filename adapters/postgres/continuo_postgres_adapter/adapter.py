@@ -981,15 +981,15 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
                 raise
 
     @contextlib.contextmanager
-    def _transaction(self, operation: str, table: str) -> Iterator[Any]:
-        """Run the body, about *table*, on one cursor inside an explicit ``BEGIN``/``COMMIT``.
+    def _transaction(self, operation: str, table: str, *, begin: str = "BEGIN") -> Iterator[Any]:
+        """Run the body, about *table*, on one cursor between *begin* and ``COMMIT``.
 
         Any error rolls back and re-raises. A rollback that fails as well is
         only logged, so the caller sees the original error and the session is
         never left in an aborted transaction.
         """
         with self._cursor(table) as cur:
-            cur.execute("BEGIN")
+            cur.execute(begin)
             try:
                 yield cur
                 cur.execute("COMMIT")
@@ -1021,9 +1021,10 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         theirs.
 
         The old table goes with ``DROP TABLE ... CASCADE``. The *views* below it
-        are created again, with their rights; every other object that reads the
-        table, and whatever somebody added to it, is deleted for good, and a
-        WARNING names each one. The new table gets the old
+        and the policies of other tables that read it are created again, the
+        views with their rights. Every other object that reads the table, and
+        what somebody added to it, is deleted for good, and a WARNING names each
+        one (a comment has no name, and gets none). The new table gets the old
         one's owner, grants and row-level security policies, and a load that
         cannot give it one of them fails with the old table in place.
 
@@ -1041,7 +1042,11 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
             name=f"__continuo_new_{token}",
             indexes=tuple((f"__continuo_ix_{token}_{n}", index["name"]) for n, index in enumerate(indexes)),
         )
-        with self._transaction("load", f"{schema}.{table}") as cur:
+        # Each statement sees what others committed before it, whatever the login's
+        # default is: the swap reads again what changed while it waited.
+        with self._transaction(
+            "load", f"{schema}.{table}", begin="BEGIN ISOLATION LEVEL READ COMMITTED"
+        ) as cur:
             cur.execute(pg_sql.SQL("CREATE TABLE {}.{} ({})").format(
                 pg_sql.Identifier(schema), pg_sql.Identifier(new.name), _column_ddl(columns)
             ))

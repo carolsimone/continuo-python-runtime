@@ -1,4 +1,4 @@
-"""The views a run's caller owns, from the local file ``OWNED_VIEWS_PATH``.
+"""The owned views, the ones the caller of a run manages, from the local file ``OWNED_VIEWS_PATH``.
 
 A ``replace`` node's table is built again on every run. The views below it show
 its new columns only when they are created again too, and an engine that cascades

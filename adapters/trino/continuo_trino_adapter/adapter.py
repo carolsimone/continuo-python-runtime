@@ -882,8 +882,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
 
         The *views* below the table are created again right after the renames,
         each with its own comment and security mode. One that cannot be created
-        fails the load, and the table then holds the new rows already. A view
-        nobody gave stays as it is: Trino keeps a view as SQL text.
+        fails the load, and the table then holds the new rows already. Every
+        other view stays as it is: Trino keeps a view as SQL text.
         """
         for col in columns:
             validate_column_type(col["type"])

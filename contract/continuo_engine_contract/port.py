@@ -255,8 +255,10 @@ class WarehouseAdapter(ABC):
 
         On a ``cascade`` engine every other object that reads the table is
         deleted with the old table, and the load logs the kind, schema, name
-        and owner of each one; only what the adapter can create again by itself
-        (postgres: a policy of another table) is kept. On a ``late_binding`` engine nothing is deleted.
+        and owner of each one. Two kinds stay: what the adapter can create
+        again by itself (postgres: a policy of another table), and what loses
+        only a column (postgres: a table with a column of this table's row
+        type), which the load logs. On a ``late_binding`` engine nothing is deleted.
         Where the engine keeps rights on a table or view itself (postgres:
         grants, column grants, row-level security), the new table and the owned
         views get those of the old ones; when one cannot be carried over, the

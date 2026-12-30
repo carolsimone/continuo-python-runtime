@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-30
+
+**TL;DR**
+
+- A contract can ask for more memory and CPU for its node's Jobs, with `memory`
+  and `cpu`. The first continuo release after 0.28.0 applies them; 0.28.0 itself
+  refuses a contract that has them.
+- Projects need no change.
+
+Versions: runtime 0.25.0 (pins continuo-contracts 0.6.0), engine contract 0.16.1, postgres adapter 0.7.2, trino adapter 0.9.2, duckdb adapter 0.8.2.
+
 ### Added
 
 - A contract can ask for the memory and the CPU of its node's Jobs, with the

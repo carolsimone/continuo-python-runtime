@@ -5,6 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A contract can ask for the memory and the CPU of its node's Jobs, with the
+  `continuo` properties `memory` (such as `8Gi`) and `cpu` (such as `2` or
+  `500m`). Both are optional, and neither changes a node's `content_hash`. The
+  first continuo release after 0.28.0 applies them.
+
+### Changed
+
+- The runtime pins `continuo-contracts` 0.6.0 (was 0.5.0), which knows both
+  properties. No hash of an existing node changes.
+
 ## [0.24.0] - 2026-12-30
 
 **TL;DR**

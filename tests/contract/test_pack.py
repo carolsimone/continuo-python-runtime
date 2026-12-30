@@ -83,7 +83,7 @@ def test_pack_keeps_the_bindings_in_the_bundle(tmp_path):
     assert "property: entity" in node["text"] and "value: Order.id" in node["text"]
     assert bundle["producer"] == {
         "continuo_python_runtime": metadata.version("continuo-python-runtime"),
-        "continuo_contracts": "0.5.0",
+        "continuo_contracts": "0.6.0",
     }
     (unbound,) = bundle_of(plain)["nodes"]
     assert (node["source_hash"], node["shared_code_hash"]) == (unbound["source_hash"], unbound["shared_code_hash"])

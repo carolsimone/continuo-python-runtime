@@ -215,6 +215,25 @@ def test_every_library_issue_is_listed(tmp_path):
     assert "`timeoutMinutes` is 0" in lines[1]
 
 
+@pytest.mark.parametrize(
+    ("memory", "cpu"), [("8Gi", 2), ("64Mi", "500m"), ("1024Gi", 0.5), ("2Gi", None), (None, "1")]
+)
+def test_a_node_may_ask_for_its_memory_and_its_cpu(tmp_path, memory, cpu):
+    write_contract(tmp_path, **{**FIELDS, "memory": memory, "cpu": cpu})
+    assert len(load_contract_dir(tmp_path)) == 1
+
+
+def test_a_memory_or_cpu_that_is_no_size_is_refused(tmp_path):
+    write_contract(tmp_path, **{**FIELDS, "memory": "lots", "cpu": 65})
+    with pytest.raises(ContractError) as exc:
+        load_contract_dir(tmp_path)
+    lines = str(exc.value).splitlines()
+    assert len(lines) == 2
+    assert "'lots'" in lines[0]
+    assert "from 64Mi to 1Ti (1024Gi), such as 8Gi" in lines[0]
+    assert "is 65" in lines[1]
+
+
 def test_a_strict_yaml_error_names_the_file_and_line(tmp_path):
     file = tmp_path / "t.odcs.yaml"
     file.write_text("apiVersion: v3.2.0\nkind: DataContract\nkind: DataContract\n")

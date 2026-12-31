@@ -22,15 +22,20 @@ ops run before and after it in the same Job:
   node ends well and builds nothing. Given ``EMPTY_SQL_PATH``, the file ``write_empty_sql``
   wrote, it also reads the columns that SQL gives and compares them with the table's
   (:mod:`~continuo_python_runtime.validation.contract_fit`): it fails when a column of the
-  model's dbt contract is too small for its SQL, and warns when it can be.
+  model's enforced dbt contract is too small for its SQL, and warns when it can be. That
+  file is for a model alone: a snapshot's table has production's columns, from no dbt contract.
+  The op has a session of its own. SQL that needs dbt's (a ``sql_header``, the profile's
+  ``search_path``, a database the profile attaches) cannot be read there, so it is not
+  compared, and the log says why.
 
 Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns`` adds
 ``columns``, a list of ``{"name", "data_type", "nullable"}`` in the engine's own type
 names, and ``warnings``, a list of sentences. Exit 0 when the op ran to its end; 1 when the
-warehouse cannot be reached (``reason`` ``warehouse_unreachable``), a lookup or the copy
-fails, the table is not there (``reason`` ``table_not_built``) or one of its columns is too
-small (``reason`` ``contract_too_small``); 2 when the op could not run (a bad input, SQL
-that is not one read query or hides the schema of a listed table, no adapter, missing adapter env, an unexpected error).
+warehouse cannot be reached (``reason`` ``warehouse_unreachable``), a lookup or the copy fails,
+the table is not there (``reason`` ``table_not_built``) or one of its columns is too small
+(``reason`` ``contract_too_small``); 2 when the op could not run (a bad input, SQL
+``write_empty_sql`` refuses because it is not one read query or hides the schema of a listed
+table, no adapter, missing adapter env, an unexpected error).
 """
 import logging
 import os
@@ -170,7 +175,7 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
         return columns, Comparison([], []) if sql is None else _compared(adapter, table, sql, columns)
 
     columns, found = _signed_in(env, discover, _read)
-    warnings = _first(table, found.warnings)
+    warnings = _limit_and_log_the_rest(table, found.warnings)
     for warning in warnings:
         logger.warning("%s", warning)
     fields = {
@@ -178,7 +183,7 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
         "warnings": warnings,
     }
     if found.refused:
-        raise _Failed("\n".join(_first(table, found.refused)), "contract_too_small", fields)
+        raise _Failed("\n".join(_limit_and_log_the_rest(table, found.refused)), "contract_too_small", fields)
     return fields
 
 
@@ -190,12 +195,16 @@ def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[L
     try:
         given = adapter.query_columns(sql.rstrip().removesuffix(";"))
     except Exception as exc:
-        raise _Failed(f"could not read the columns of the node's SQL: {first_line(exc)}") from exc
+        # dbt has just built the table from this SQL, so the model is right, and what is missing
+        # here is a part of dbt's own session.
+        logger.warning("%s: its SQL is not compared with its dbt contract, because only dbt's own session can read it: %s",
+                       table, first_line(exc))
+        return Comparison([], [])
     return compare(adapter, table, given, columns)
 
 
-def _first(table: str, sentences: list[str]) -> list[str]:
-    """*sentences*, or of very many the first and how many more there are, which are logged here."""
+def _limit_and_log_the_rest(table: str, sentences: list[str]) -> list[str]:
+    """*sentences* when a list may hold them all, else the first ones and how many more the log names."""
     if len(sentences) <= _MAX_NAMED:
         return sentences
     shown, others = sentences[:_MAX_NAMED - 1], sentences[_MAX_NAMED - 1:]

@@ -28,7 +28,7 @@ from continuo_engine_contract.port import (
     WarehouseAdapter,
 )
 from continuo_engine_contract.queries import timed_query
-from continuo_engine_contract.sizes import Kind, column_type
+from continuo_engine_contract.sizes import TypeKind, column_type
 from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
     CONTRACT_CHANGES,
@@ -305,9 +305,11 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
             value = value.this
         text = row[value.name] if isinstance(value.this, exp.Column) else value.this.name
         wanted = column_type(self.type_of(value))
-        if wanted.kind is Kind.INTEGER:
+        if wanted.kind is TypeKind.INTEGER:
             return int(text)
-        return Decimal(text) if wanted.kind is Kind.NUMBER else text[:wanted.size]
+        if wanted.kind is TypeKind.FLOAT:
+            return self.stored(float(text), wanted)
+        return Decimal(text) if wanted.kind is TypeKind.NUMBER else text[:wanted.size]
 
     def build_empty_from_sql(self, schema, table, compiled_sql):
         columns = [{"name": c.name, "type": c.data_type} for c in self.query_columns(compiled_sql)]
@@ -323,11 +325,13 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         """*value* as a column of type *held* keeps it; ValueError when it is too large."""
         if value is None or held.size is None:
             return value
-        if held.kind is Kind.NUMBER:
+        if held.kind is TypeKind.NUMBER:
             value = value.quantize(Decimal(1).scaleb(-held.decimals), rounding=ROUND_HALF_UP)
             fits = abs(value) < Decimal(10) ** (held.size - held.decimals)
+        elif held.kind is TypeKind.FLOAT:
+            fits = held.size == 64 or abs(value) < 2.0 ** 128
         else:
-            fits = (len(value) if held.kind is Kind.TEXT else value.bit_length() + 1) <= held.size
+            fits = (len(value) if held.kind is TypeKind.TEXT else value.bit_length() + 1) <= held.size
         if not fits:
             raise ValueError(f"{value} is too large for {held}")
         return value
@@ -362,6 +366,11 @@ def test_the_suite_catches_a_type_that_is_said_to_fit_and_does_not(broken, pair,
     case = TestMemoryTypeComparison().test_a_type_fits_in_a_column_when_its_largest_value_does
     with pytest.raises(AssertionError, match=message):
         case(broken(), "conf", TYPE_PAIRS[pair])
+
+
+def test_the_suite_catches_a_float_that_is_said_to_fit_in_a_shorter_one():
+    with pytest.raises(AssertionError, match="expected Fit.TOO_LARGE"):
+        TestMemoryTypeComparison().test_a_longer_float_does_not_fit_in_a_shorter_one(_SizeLosingWarehouse(), "conf")
 
 
 class _RowReadingWarehouse(_SizedWarehouse):

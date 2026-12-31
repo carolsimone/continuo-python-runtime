@@ -7,16 +7,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `read_columns` finds a dbt contract that is too small for its model's SQL. Given
+- `read_columns` finds an enforced dbt contract that is too small for its model's SQL. Given
   `EMPTY_SQL_PATH`, it compares the columns the SQL gives with the table that dbt created from
-  the contract. A size that is known and larger fails the op (`contract_too_small`):
-  `varchar(50)` in a `varchar(10)` column. A value with no known size gives a warning: `upper(code)` in a
-  `varchar(10)` column, or a `sum()` in any number smaller than `decimal(38,2)`. So does a
-  number that is rounded. The block has a new list, `warnings`. Each message names the column,
-  both types and what to do. Without `EMPTY_SQL_PATH` nothing is compared.
+  the types the dbt contract declares. A size that is known and larger fails the op
+  (`contract_too_small`): `varchar(50)` in a `varchar(10)` column. A value with no known size
+  gives a warning: `upper(code)` in a `varchar(10)` column, or a `sum()` of decimals in a number
+  with less than 38 digits. So does a number that is rounded, and a wider integer or float,
+  such as an `integer` in a `smallint` column. The block has a new list, `warnings`. Each
+  message names the column, both types and what to do. Without `EMPTY_SQL_PATH` nothing is
+  compared. SQL that only dbt's own session can read, such as SQL that needs a `sql_header`,
+  is not compared either, and the log says why.
 - For adapter authors: a new capability, `TypeComparison`. `query_columns` gives the columns of
   a query and reads no row, and `cast_cuts_text` says whether a cast cuts a long text. The rule
-  itself is the contract's (`continuo_engine_contract.sizes`). The conformance suite has
+  itself is in the engine contract (`continuo_engine_contract.sizes`). The conformance suite has
   `TypeComparisonConformance`, which checks the rule against what the warehouse does with
   the largest value of each type. All three adapters declare it.
 

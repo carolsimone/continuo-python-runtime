@@ -22,7 +22,7 @@ a drop of a table would destroy or leave reading a missing table.
 listed objects an operator acknowledged, which such an engine's drop leaves.
 ``TypeComparison`` tells which columns a query gives, and whether their values
 fit in the columns of a table: a release check compares a dbt model's SQL with
-the model's enforced contract through it.
+the model's enforced dbt contract through it.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
 the objects that read it. It decides the rules continuo applies to a seed's
@@ -334,10 +334,10 @@ class QueryColumn:
 class TypeComparison(TableIntrospection):
     """Tells which columns a query gives, and whether their values fit in the columns of a table.
 
-    dbt creates the table of a model with an enforced contract with the contract's types, then
-    loads the rows of the model's SQL into it. A release check builds that table with no row, so
-    it asks the adapter whether a row could be too large. Declare it by inheritance. An adapter
-    answers three questions:
+    dbt creates the table of a model with an enforced dbt contract with the types it declares,
+    then loads the rows of the model's SQL into it. A release check builds that table with no
+    row, so it asks the adapter whether a row could be too large. Declare it by inheritance. An
+    adapter answers three questions:
 
     * Which columns, types and sizes does this SQL give? :meth:`query_columns`.
     * Does every value of type A fit in type B? :meth:`column_type` reads each engine name,
@@ -354,8 +354,9 @@ class TypeComparison(TableIntrospection):
         """The columns *sql* gives, in their order, without reading a row.
 
         *sql* is a single read query, established as in :meth:`WarehouseAdapter.check_binds`,
-        and may end in a comment. No ``;`` ends it. Each type has the size a table built from
-        the query would have (``character varying(50)``, ``decimal(38, 2)``).
+        and may end in a comment. No ``;`` ends it. Each type has the size it has in the query
+        (``character varying(50)``, ``decimal(38, 2)``). A table built from the query has the same
+        types, except that a table format which keeps no text size, as Iceberg does, drops it.
         """
 
     def column_type(self, data_type: str) -> ColumnType | None:

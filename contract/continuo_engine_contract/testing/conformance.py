@@ -67,7 +67,7 @@ from continuo_engine_contract.queries import (
     TimedQuery,
     listening_to_queries,
 )
-from continuo_engine_contract.sizes import Fit, Kind
+from continuo_engine_contract.sizes import Fit, TypeKind
 from continuo_engine_contract.views import ViewDefinition
 
 # More rows than one insert statement carries in any shipped adapter (postgres
@@ -535,6 +535,7 @@ TYPE_PAIRS: dict[str, TypePair] = {
     "a sum, in the largest number": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(38,2)", Fit.FITS),
     "a shorter integer": TypePair("CAST(2147483647 AS INTEGER)", "BIGINT", Fit.FITS),
     "a longer integer": TypePair("CAST(9223372036854775807 AS BIGINT)", "INTEGER", Fit.TOO_LARGE),
+    "a shorter float": TypePair("CAST(1.5e38 AS REAL)", "DOUBLE PRECISION", Fit.FITS),
 }
 # What the engine does with the value of a pair, by the answer it must give for it.
 _STORED = {
@@ -567,7 +568,7 @@ class TypeComparisonConformance(ConformanceBase):
             if _folded(column.data_type) == _folded(types[column.name]):
                 continue
             held = adapter.column_type(types[column.name])
-            if held is None or held.kind is not Kind.TEXT or held.size is not None:
+            if held is None or held.kind is not TypeKind.TEXT or held.size is not None:
                 raise AssertionError(f"{column.name} is {column.data_type!r} in the query and "
                                      f"{types[column.name]!r} in a table built from it")
 
@@ -618,6 +619,21 @@ class TypeComparisonConformance(ConformanceBase):
         if done != _STORED[answer]:
             raise AssertionError(f"{given.data_type} in {held.data_type} is {answer}, "
                                  f"but the value {value!r} was {done}")
+
+    def test_a_longer_float_does_not_fit_in_a_shorter_one(self, adapter, schema):
+        # A data contract has no REAL, so no load can write one: the type comes from a query,
+        # and a cast shows that a real does not hold the value.
+        largest = "CAST(1.5e308 AS DOUBLE PRECISION)"
+        longer, shorter = adapter.query_columns(f"SELECT {largest} AS a, CAST(1.5 AS REAL) AS b")
+        answer = adapter.column_type(longer.data_type).fit_in(adapter.column_type(shorter.data_type))
+        if answer is not Fit.TOO_LARGE:
+            raise AssertionError(f"{longer.data_type} in {shorter.data_type} is {answer}, expected {Fit.TOO_LARGE}")
+        try:
+            (row,) = adapter.fetch(f"SELECT CAST({largest} AS REAL) AS v").to_pylist()
+        except Exception:  # each driver raises its own error
+            return
+        if row["v"] == 1.5e308:
+            raise AssertionError(f"{shorter.data_type} holds the largest value of {longer.data_type}")
 
     def test_cast_cuts_text_says_what_a_cast_does_with_a_text_that_is_too_long(self, adapter, schema):
         try:

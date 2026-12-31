@@ -94,7 +94,7 @@ unchanged.
 ## The columns a query gives
 
 `TrinoAdapter` is a `TypeComparison`: a release check compares the columns a dbt
-model's SQL gives with the table the model's contract created.
+model's SQL gives with the table its enforced dbt contract created.
 `query_columns(sql)` runs the query with `LIMIT 0`, so no row is read, and gives
 each type as Trino names it in a result: `varchar(50)`, `decimal(12, 2)`. A `sum()`
 of decimals has 38 digits, whatever it adds up. A table in Iceberg keeps no text

@@ -1,33 +1,33 @@
 """The one rule that says whether every value of a column type fits in another, by the names the engines report."""
 import pytest
 
-from continuo_engine_contract.sizes import Fit, Kind, column_type
+from continuo_engine_contract.sizes import Fit, TypeKind, column_type
 
 
 @pytest.mark.parametrize(("name", "kind", "size", "decimals", "shown"), [
     # postgres, as format_type writes them
-    ("character varying(50)", Kind.TEXT, 50, None, "varchar(50)"),
-    ("character varying", Kind.TEXT, None, None, "varchar"),
-    ("text", Kind.TEXT, None, None, "varchar"),
-    ("name", Kind.TEXT, None, None, "varchar"),
-    ("character(5)", Kind.TEXT, 5, None, "char(5)"),
-    ("bpchar", Kind.TEXT, None, None, "char"),
-    ("numeric(12,2)", Kind.NUMBER, 12, 2, "decimal(12,2)"),
-    ("numeric(3,-2)", Kind.NUMBER, 3, -2, "decimal(3,-2)"),
-    ("numeric", Kind.NUMBER, None, None, "decimal"),
-    ("smallint", Kind.INTEGER, 16, None, "smallint"),
-    ("double precision", Kind.FLOAT, 64, None, "double precision"),
+    ("character varying(50)", TypeKind.TEXT, 50, None, "varchar(50)"),
+    ("character varying", TypeKind.TEXT, None, None, "varchar"),
+    ("text", TypeKind.TEXT, None, None, "varchar"),
+    ("name", TypeKind.TEXT, None, None, "varchar"),
+    ("character(5)", TypeKind.TEXT, 5, None, "char(5)"),
+    ("bpchar", TypeKind.TEXT, None, None, "char"),
+    ("numeric(12,2)", TypeKind.NUMBER, 12, 2, "decimal(12,2)"),
+    ("numeric(3,-2)", TypeKind.NUMBER, 3, -2, "decimal(3,-2)"),
+    ("numeric", TypeKind.NUMBER, None, None, "decimal"),
+    ("smallint", TypeKind.INTEGER, 16, None, "smallint"),
+    ("double precision", TypeKind.FLOAT, 64, None, "double precision"),
     # trino, as a query's columns and information_schema write them
-    ("varchar(50)", Kind.TEXT, 50, None, "varchar(50)"),
-    ("char(5)", Kind.TEXT, 5, None, "char(5)"),
-    ("decimal(38, 2)", Kind.NUMBER, 38, 2, "decimal(38,2)"),
-    ("decimal(38,2)", Kind.NUMBER, 38, 2, "decimal(38,2)"),
-    ("real", Kind.FLOAT, 32, None, "real"),
+    ("varchar(50)", TypeKind.TEXT, 50, None, "varchar(50)"),
+    ("char(5)", TypeKind.TEXT, 5, None, "char(5)"),
+    ("decimal(38, 2)", TypeKind.NUMBER, 38, 2, "decimal(38,2)"),
+    ("decimal(38,2)", TypeKind.NUMBER, 38, 2, "decimal(38,2)"),
+    ("real", TypeKind.FLOAT, 32, None, "real"),
     # duckdb
-    ("VARCHAR", Kind.TEXT, None, None, "varchar"),
-    ("DECIMAL(12,2)", Kind.NUMBER, 12, 2, "decimal(12,2)"),
-    ("HUGEINT", Kind.INTEGER, 128, None, "hugeint"),
-    ("FLOAT", Kind.FLOAT, 32, None, "float"),
+    ("VARCHAR", TypeKind.TEXT, None, None, "varchar"),
+    ("DECIMAL(12,2)", TypeKind.NUMBER, 12, 2, "decimal(12,2)"),
+    ("HUGEINT", TypeKind.INTEGER, 128, None, "hugeint"),
+    ("FLOAT", TypeKind.FLOAT, 32, None, "float"),
 ])
 def test_it_reads_the_size_from_the_name_the_engine_gives(name, kind, size, decimals, shown):
     read = column_type(name)
@@ -76,7 +76,7 @@ def test_a_type_with_no_size_it_compares_is_not_read(name):
     ("integer", "bigint", Fit.FITS),
     ("integer", "smallint", Fit.TOO_LARGE),
     ("real", "double precision", Fit.FITS),
-    ("double precision", "real", Fit.ROUNDED),
+    ("double precision", "real", Fit.TOO_LARGE),
     # another kind of type is never compared
     ("integer", "numeric(12,2)", Fit.NOT_COMPARED),
     ("integer", "varchar(10)", Fit.NOT_COMPARED),

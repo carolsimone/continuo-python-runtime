@@ -132,9 +132,9 @@ most one; both raise `LookupError` for a missing table. continuo's seed check
 (`check_seed`) reads a changed seed's candidate table through both. `ensure_table` takes an optional
 keyword-only `primary_key`, passed only for upsert nodes. An adapter that
 inherits `TypeComparison` (`table_columns`, `has_rows`, `query_columns`, and the
-class attribute `cast_cuts_text`) lets a release check find a dbt contract that
-is too small for its model's SQL. `query_columns` gives the columns of a query,
-with the types a table built from it has, and reads no row. `column_type`, which
+class attribute `cast_cuts_text`) lets a release check find an enforced dbt contract
+that is too small for its model's SQL. `query_columns` gives the columns of a query,
+each with the type and the size it has in the query, and reads no row. `column_type`, which
 an adapter may override, reads the size in a type's name. `cast_cuts_text` says
 whether a cast of a text to a shorter size cuts it without an error: the check
 warns a team against a cast only where it does. An adapter that

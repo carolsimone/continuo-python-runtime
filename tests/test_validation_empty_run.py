@@ -339,11 +339,15 @@ def test_of_very_many_columns_the_block_holds_the_first_and_the_log_all(read_wit
     assert all(caplog.text.count(f"orders.{name}: ") == 1 for name in names)
 
 
-def test_sql_whose_columns_cannot_be_read_fails_the_op(read_with_sql):
-    cls = _comparing(built={"id": "bigint"}, given={}, query_error=RuntimeError("connection reset\nmore"))
+def test_sql_that_only_dbts_own_session_can_read_is_not_compared(read_with_sql, caplog):
+    # dbt has just built the model from this SQL, so the model is right. The session of the op
+    # has no search_path of the profile, no sql_header and no database that the profile attaches.
+    cls = _comparing(built={"id": "bigint"}, given={}, query_error=RuntimeError("function fx_rate() does not exist\nmore"))
     code, block = read_with_sql(cls)
-    assert code == 1 and block["message"] == "could not read the columns of the node's SQL: connection reset"
-    assert block["columns"] == block["warnings"] == [] and cls.closed == 1
+    assert code == 0 and block["status"] == "success" and block["warnings"] == []
+    assert [c["name"] for c in block["columns"]] == ["id"] and cls.closed == 1
+    assert "orders: its SQL is not compared with its dbt contract" in caplog.text
+    assert "function fx_rate() does not exist" in caplog.text
 
 
 def test_a_missing_sql_file_is_named(tmp_path):

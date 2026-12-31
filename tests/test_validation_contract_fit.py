@@ -1,4 +1,4 @@
-"""What a release check says of a column whose contract and SQL differ in size: one sentence, and what to do."""
+"""What a release check says of a column whose dbt contract and SQL differ in size: one sentence, and what to do."""
 import pytest
 
 from continuo_engine_contract.port import LiveColumn, QueryColumn, TypeComparison
@@ -37,7 +37,8 @@ def _compare(sql_type, table_type, *, cast_cuts=True):
      + CAST_CUTS),
     ("numeric(12,2)", "numeric(5,2)",
      "the SQL gives decimal(12,2), the contract allows decimal(5,2). Make the contract decimal(12,2)."),
-    ("integer", "smallint", "the SQL gives integer, the contract allows smallint. Make the contract integer."),
+    ("decimal(13, 4)", "decimal(10,2)",
+     "the SQL gives decimal(13,4), the contract allows decimal(10,2). Make the contract decimal(13,4)."),
 ])
 def test_a_known_size_that_is_larger_is_refused(sql_type, table_type, said):
     found = _compare(sql_type, table_type)
@@ -59,11 +60,16 @@ def test_a_known_size_that_is_larger_is_refused(sql_type, table_type, said):
     ("decimal(12, 4)", "decimal(12,2)",
      "the SQL gives decimal(12,4), the contract allows decimal(12,2). Each value is rounded, without an error. "
      "Make the contract decimal(12,4), or cast the column in the SQL to decimal(12,2)."),
+    # amount * 0.19 on Trino, in the amount's own size: only the largest amount gets one more digit.
+    ("decimal(14, 4)", "decimal(12,2)",
+     "the SQL gives decimal(14,4), the contract allows decimal(12,2). Each value is rounded, without an error. "
+     "Make the contract decimal(14,4), or cast the column in the SQL to decimal(12,2)."),
+    # The widths dbt takes on Postgres: a CASE of 0 and 1 in a smallint, the avg() of a real in a real.
+    ("integer", "smallint", "the SQL gives integer, the contract allows smallint. Make the contract integer."),
     ("double precision", "real",
-     "the SQL gives double precision, the contract allows real. Each value is rounded, without an error. "
-     "Make the contract double precision, or cast the column in the SQL to real."),
+     "the SQL gives double precision, the contract allows real. Make the contract double precision."),
 ])
-def test_a_size_that_is_not_known_and_a_rounded_value_only_warn(sql_type, table_type, said):
+def test_a_value_that_most_often_fits_only_warns(sql_type, table_type, said):
     found = _compare(sql_type, table_type)
     assert found.warnings == [f"payments.amount: {said}"] and found.refused == []
 

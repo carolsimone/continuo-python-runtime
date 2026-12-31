@@ -476,7 +476,8 @@ def _typmod(column: Any) -> int:
     """The size of a query's *column* as postgres keeps it (``atttypmod``); -1 for none.
 
     The driver takes it apart: a text's length is in ``internal_size``, a number's digits and
-    decimals in ``precision`` and ``scale``. It drops the one of every other type.
+    decimals in ``precision`` and ``scale``. Only these two are read, since no other type is
+    compared by its size.
     """
     if column.type_code in (_BPCHAR_OID, _VARCHAR_OID) and column.internal_size >= 0:
         return int(column.internal_size) + 4
@@ -871,8 +872,8 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
         """The columns *sql* gives, with the types :meth:`table_columns` gives a table built from it.
 
         Guarded as :meth:`check_binds` is. The driver tells each column's type and size, and
-        postgres writes the two as one name. A size of another type than a text or a number is
-        not told: ``timestamp(3)`` is given as ``timestamp without time zone``.
+        postgres writes the two as one name. Only a text and a number are named with their size:
+        ``timestamp(3)`` is given as ``timestamp without time zone``.
         """
         ensure_single_read(sql, dialect="postgres")
         with self._read_only() as cur:

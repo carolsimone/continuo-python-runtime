@@ -1,4 +1,4 @@
-"""``dependents_check``, ``probe_views`` and ``tables_exist`` against postgres:16 (tests/smoke/postgres-stack).
+"""``dependents_check``, ``probe_views``, ``tables_exist`` and the empty-run ops against postgres:16 (tests/smoke/postgres-stack).
 
 Run the stack first:
     docker compose -f tests/smoke/postgres-stack/docker-compose.yml up -d --wait
@@ -20,7 +20,7 @@ import pytest
 from continuo_engine_contract import result
 from continuo_postgres_adapter import adapter as adapter_module
 from continuo_postgres_adapter.adapter import PostgresAdapter
-from continuo_python_runtime.validation import check_seed, dependents_check, probe_views, tables_exist
+from continuo_python_runtime.validation import check_seed, dependents_check, empty_run, probe_views, tables_exist
 
 from .test_integration_postgres_conformance import PG
 
@@ -277,3 +277,129 @@ def test_check_seed_reads_the_tables_types_from_postgres(seed_table, tmp_path):
         "column code, line 2: 'EURO' is 4 characters long, longer than character varying(3) allows"
     )
     assert block["refused"] == 2
+
+
+def _empty_run(op: str, **env: str) -> tuple[int, dict]:
+    out = io.StringIO()
+    run = {
+        "write_empty_sql": empty_run.run_write_empty_sql,
+        "copy_if_exists": empty_run.run_copy_if_exists,
+        "read_columns": empty_run.run_read_columns,
+    }[op]
+    with contextlib.redirect_stdout(out):
+        code = run({**os.environ, **env}, discover=lambda: ("postgres", PostgresAdapter))
+    lines = out.getvalue().splitlines()
+    assert lines[-3] == result.SENTINEL_BEGIN and lines[-1] == result.SENTINEL_END
+    return code, json.loads(lines[-2])
+
+
+@pytest.fixture
+def empty_run_schemas(estate) -> Iterator[tuple[str, str, PostgresAdapter]]:
+    """A production schema, a candidate schema and an adapter signed in as the ops are."""
+    prod, _ = estate
+    candidate = f"_candidate_{prod}"
+    adapter = PostgresAdapter.from_env()
+    try:
+        adapter.ensure_schema(candidate)
+        yield prod, candidate, adapter
+    finally:
+        adapter.drop_schema(candidate)
+        adapter.close()
+
+
+def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_row(empty_run_schemas, tmp_path):
+    """The table the written SQL creates has the columns the node's own SQL gives production, and no row."""
+    prod, candidate, adapter = empty_run_schemas
+
+    def execute(sql):
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+        finally:
+            conn.close()
+
+    execute(f'CREATE TABLE "{prod}"."orders" (id bigint, country varchar(2), amount decimal(10,2))')
+    execute(f"INSERT INTO \"{prod}\".\"orders\" VALUES (1, 'IT', 9.50)")
+    sql = (
+        f'with o as (select * from "{prod}"."orders") '
+        "select id, country, cast(amount as decimal(12,3)) as amount, 'x' as mark from o "
+        "union all select id, country, amount, 'yy' from o order by id"
+    )
+    execute(f'CREATE TABLE "{prod}"."report" AS {sql}')
+    (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
+
+    code, block = _empty_run("copy_if_exists", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="orders")
+    assert code == 0 and block["copied"] is True
+    code, block = _empty_run("copy_if_exists", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="never_built")
+    assert code == 0 and block["copied"] is False
+    code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
+    assert code == 1 and block["reason"] == "table_not_built"
+
+    # The source is read where it is, with its row: the written SQL still gives none.
+    code, _ = _empty_run(
+        "write_empty_sql", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report", CANDIDATE_TABLES="[]",
+        CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), EMPTY_SQL_PATH=str(tmp_path / "empty.sql"),
+    )
+    assert code == 0
+    execute(f'CREATE TABLE "{candidate}"."report" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
+    assert adapter.has_rows(prod, "report") and not adapter.has_rows(candidate, "report")
+    code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
+    assert code == 0
+    assert block["columns"] == [
+        {"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in adapter.table_columns(prod, "report")
+    ]
+
+
+@pytest.mark.parametrize("kind", ["TABLE", "VIEW", "MATERIALIZED VIEW"])
+def test_read_columns_reports_every_kind_of_relation_dbt_builds(empty_run_schemas, kind):
+    """dbt builds a model as a table, a view or a materialized view; each reports its columns in order."""
+    _, candidate, _ = empty_run_schemas
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f'CREATE {kind} "{candidate}"."report" AS '
+                "SELECT 1::bigint AS id, 'IT'::varchar(2) AS country, 9.5::numeric(12,3) AS amount WHERE 1 = 0"
+            )
+    finally:
+        conn.close()
+
+    code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
+    assert code == 0
+    assert block["columns"] == [
+        {"name": "id", "data_type": "bigint", "nullable": True},
+        {"name": "country", "data_type": "character varying(2)", "nullable": True},
+        {"name": "amount", "data_type": "numeric(12,3)", "nullable": True},
+    ]
+
+
+def test_table_columns_lists_only_what_the_login_may_see(estate, monkeypatch):
+    """A login sees the columns it holds a right on; a table it holds none on is not there for it."""
+    schema, _ = estate
+    login = f"reader_{schema}"
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"CREATE ROLE \"{login}\" LOGIN PASSWORD 'reader-pw'")
+            cur.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO "{login}"')
+            cur.execute(f'CREATE DOMAIN "{schema}".code AS text NOT NULL')
+            cur.execute(f'CREATE TABLE "{schema}".shared (id int NOT NULL, gone int, code "{schema}".code, secret text)')
+            cur.execute(f'ALTER TABLE "{schema}".shared DROP COLUMN gone')
+            cur.execute(f'GRANT SELECT (id, code) ON "{schema}".shared TO "{login}"')
+            cur.execute(f'CREATE MATERIALIZED VIEW "{schema}".stored AS SELECT id FROM "{schema}".shared')
+        monkeypatch.setenv("POSTGRES_USER", login)
+        monkeypatch.setenv("POSTGRES_PASSWORD", "reader-pw")
+        adapter = PostgresAdapter.from_env()
+        try:
+            assert [(c.name, c.nullable) for c in adapter.table_columns(schema, "shared")] == [("id", False), ("code", False)]
+            for hidden in ("seed", "stored"):
+                with pytest.raises(LookupError):
+                    adapter.table_columns(schema, hidden)
+        finally:
+            adapter.close()
+    finally:
+        with conn.cursor() as cur:
+            cur.execute(f'DROP OWNED BY "{login}"')
+            cur.execute(f'DROP ROLE "{login}"')
+        conn.close()

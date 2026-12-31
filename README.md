@@ -95,7 +95,8 @@ sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
 `image_contract_mismatch`), and the op's own keys that the `warehouse_check`, `tables_exist`,
-`check_seed`, `dependents_check`, `probe_views` and `drop_dependents` ops write after `reason`; a
+`check_seed`, `write_empty_sql`, `copy_if_exists`, `read_columns`, `dependents_check`, `probe_views` and
+`drop_dependents` ops write after `reason`; a
 block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
 it; never change it from this side alone. A change here that
@@ -694,8 +695,9 @@ them.
 `continuo-runtime validation-op` creates, drops and builds only in a candidate
 schema. Every op that takes `DBT_TARGET_SCHEMA` (`ensure_schema`, `drop_schema`,
 `build_from_sql`, `build_from_prod`, `build_from_columns`, `check_binds`, which
-creates the schema before its EXPLAIN, and `check_seed`, which reads a seed's
-table there and writes nothing) refuses any other name, with exit 2 and an
+creates the schema before its EXPLAIN, `check_seed`, which reads a seed's
+table there and writes nothing, and the three
+[steps around a team's own dbt](#the-steps-around-a-teams-own-dbt)) refuses any other name, with exit 2 and an
 `error` block, before it reads any other input or looks for an adapter. A
 candidate schema's name is `_candidate_` followed by one or more ASCII letters,
 digits or underscores, the names continuo gives the schemas of a release check:
@@ -756,8 +758,8 @@ shape and which from their code. It needs no `DBT_TARGET_SCHEMA`.
 `TABLES` is a JSON array of `"<schema>.<name>"`, split on the first dot, each
 asked about once, in order; `NODE_ID` is optional (the block's `unique_id`,
 default `tables_exist`). Each table is looked up with the adapter's
-`table_columns`: a `LookupError` means it is not there, and a view counts as a
-table. A table the login has no right to see is not there for it. The block has
+`table_columns`: a `LookupError` means it is not there, and a view or a
+materialized view counts as a table. A table the login has no right to see is not there for it. The block has
 `op` (`tables_exist`) and `tables`, a list of `{schema, name, present}` in the
 order given.
 
@@ -843,6 +845,40 @@ The block has `op` (`check_seed`) and `refused`, how many values do not fit.
 
 A line is the CSV's line where the value's row starts, the header being line 1.
 `DBT_TARGET_SCHEMA` must name a candidate schema, as for every validation op.
+
+### The steps around a team's own dbt
+
+In continuo's release check the team's own dbt, in the team's own image, builds
+each changed dbt model and snapshot in the candidate schema, with no row, from
+the SQL that was compiled against production. Three ops run around it in the
+same Job. Each needs `DBT_TARGET_SCHEMA`, a candidate schema, and the two that
+sign in also `TABLE_NAME`, the node's table. `NODE_ID` is the block's `unique_id`,
+by default `<DBT_TARGET_SCHEMA>.<TABLE_NAME>`; set it for `write_empty_sql`, which
+needs no `TABLE_NAME`.
+
+| Op | Login | What it does |
+|---|---|---|
+| `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, and writes it to `EMPTY_SQL_PATH`, readable by every user |
+| `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when the login sees that table, and nothing when it does not: a table the login holds no right on counts as missing. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
+| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names |
+
+`write_empty_sql` never connects: it takes the engine from the adapter the image
+installs. The outer query is there for the tables the release check did not
+build, a source above all: the SQL still reads those where they are, and dbt
+would load their rows. Like every op that takes a node's SQL, it refuses
+anything but one read query.
+
+The block has `op`, and `copied` (`copy_if_exists`: whether it copied a
+table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
+
+| Situation | `reason` | exit | `message` |
+|---|---|---|---|
+| the op did its work, or `copy_if_exists` found nothing to copy | none | 0 | empty |
+| the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
+| a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
+| the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
+| `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
+| a missing or malformed input, SQL that is not one read query, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop
 

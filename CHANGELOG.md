@@ -5,6 +5,20 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Three validation ops let a team's own dbt build a changed model or snapshot, with no
+  row, in a release check. `write_empty_sql` writes the node's compiled SQL to a file,
+  read from the candidate tables and returning no row, and needs no login.
+  `copy_if_exists` gives a snapshot an empty copy of its production table.
+  `read_columns` reports the columns of the table dbt built, and fails when dbt built
+  none. The README's "The steps around a team's own dbt" describes them.
+
+### Fixed
+
+- On Postgres, `table_columns` also reads the columns of a materialized view. Until now
+  `tables_exist` answered that a materialized view was not there.
+
 ## [0.26.0] - 2026-12-31
 
 **TL;DR**

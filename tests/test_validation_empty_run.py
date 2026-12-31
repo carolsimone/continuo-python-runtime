@@ -1,0 +1,260 @@
+"""Unit tests for the ops around a team's own dbt run on no rows: a small working adapter, no warehouse."""
+import json
+import stat
+
+import pytest
+import sqlglot
+
+from continuo_engine_contract.port import AdapterDiscoveryError, LiveColumn, TableIntrospection
+from continuo_python_runtime.validation import empty_run
+from tests.warehouse_read_fakes import run_op, with_env
+
+SCHEMA = "_candidate_rel_1"
+ORDERS = [
+    LiveColumn(name="id", nullable=False, data_type="bigint"),
+    LiveColumn(name="country", nullable=True, data_type="character varying(2)"),
+]
+
+
+def _warehouse(tables=None, *, connect_error=None, lookup_error=None, build_error=None, required_env=()):
+    """An adapter class over *tables*, ``{(schema, table): columns}``, which its builds change.
+
+    ``cls.connected`` counts the connections. *lookup_error* and *build_error*, when
+    set, are raised by every lookup and every build.
+    """
+
+    class _Warehouse(TableIntrospection):
+        connected = 0
+        closed = 0
+
+        @classmethod
+        def required_env(cls):
+            return list(required_env)
+
+        @classmethod
+        def from_env(cls):
+            cls.connected += 1
+            if connect_error is not None:
+                raise connect_error
+            return cls()
+
+        def table_columns(self, schema, table):
+            if lookup_error is not None:
+                raise lookup_error
+            if (schema, table) not in type(self).tables:
+                raise LookupError(f"table {schema}.{table} does not exist")
+            return type(self).tables[(schema, table)]
+
+        def has_rows(self, schema, table):
+            raise AssertionError("no op here asks whether a table holds rows")
+
+        def build_empty_from_prod(self, candidate_schema, prod_schema, table):
+            if build_error is not None:
+                raise build_error
+            type(self).tables[(candidate_schema, table)] = type(self).tables[(prod_schema, table)]
+
+        def close(self):
+            type(self).closed += 1
+
+    _Warehouse.tables = dict(tables or {})
+    return _Warehouse
+
+
+# --------------------------------------------------------------------------
+# write_empty_sql
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def sql_env(tmp_path):
+    """The env of a write_empty_sql Job step, its SQL staged as the node's compiled SQL."""
+    def _env(sql, tables=(), **changes):
+        staged = tmp_path / "compiled.sql"
+        staged.write_text(sql, encoding="utf-8")
+        return with_env({
+            "VALIDATION_OP": "write_empty_sql", "DBT_TARGET_SCHEMA": SCHEMA, "TABLE_NAME": "orders",
+            "CANDIDATE_SQL_PATH": str(staged), "CANDIDATE_TABLES": json.dumps(list(tables)),
+            "EMPTY_SQL_PATH": str(tmp_path / "empty.sql"),
+        }, **changes)
+    return _env
+
+
+def _write(env, engine="postgres", cls=None):
+    # The adapter names an env var no Job step without a login has.
+    cls = cls or _warehouse(required_env=("POSTGRES_PASSWORD",))
+    code, block = run_op(empty_run.run_write_empty_sql, env, discover=lambda: (engine, cls))
+    assert cls.connected == 0
+    return code, block
+
+
+@pytest.mark.parametrize("engine", ["postgres", "trino", "duckdb"])
+def test_it_writes_the_sql_on_the_candidate_tables_and_with_no_rows(sql_env, tmp_path, engine):
+    env = sql_env('select o.id, s.name from "analytics"."stg_orders" o join "raw"."shops" s on s.id = o.shop_id',
+                  [["analytics", "stg_orders"]])
+    code, block = _write(env, engine)
+    assert code == 0 and block["status"] == "success" and block["op"] == "write_empty_sql"
+    written = (tmp_path / "empty.sql").read_text(encoding="utf-8")
+    parsed = sqlglot.parse_one(written, dialect=engine)
+    read = {f"{t.db}.{t.name}" for t in parsed.find_all(sqlglot.exp.Table)}
+    # The upstream the release check built is read there, and a source where it is.
+    assert read == {f"{SCHEMA}.stg_orders", "raw.shops"}
+    # No engine reads a row to answer it.
+    assert parsed.args["where"].this.sql() == "1 = 0"
+
+
+def test_the_sql_keeps_its_ctes_its_union_its_order_and_a_last_comment(sql_env, tmp_path):
+    code, _ = _write(sql_env("with a as (select 1 as id)\nselect id from a union all select 2 order by id -- the end"))
+    assert code == 0
+    parsed = sqlglot.parse_one((tmp_path / "empty.sql").read_text(encoding="utf-8"), dialect="postgres")
+    assert parsed.find(sqlglot.exp.Union) and parsed.find(sqlglot.exp.CTE) and parsed.find(sqlglot.exp.Order)
+    assert parsed.args["where"].this.sql() == "1 = 0"
+
+
+def test_the_team_image_user_can_read_the_file(sql_env, tmp_path):
+    _write(sql_env("select 1 as id"))
+    assert stat.S_IMODE((tmp_path / "empty.sql").stat().st_mode) == 0o644
+
+
+def test_text_outside_ascii_stays_as_it_is(sql_env, tmp_path):
+    _write(sql_env("select 'Zürich 🚀' as city"))
+    assert "'Zürich 🚀'" in (tmp_path / "empty.sql").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("sql", "said"), [
+    ("delete from analytics.orders", "DELETE"),
+    ("select 1; select 2", "2 statements"),
+    ("def model(dbt, session):\n    return 1", "does not parse"),
+])
+def test_sql_that_is_not_one_read_query_is_refused(sql_env, tmp_path, sql, said):
+    code, block = _write(sql_env(sql))
+    assert code == 2 and block["status"] == "error" and said in block["message"]
+    assert not (tmp_path / "empty.sql").exists()
+
+
+@pytest.mark.parametrize("name", ["CANDIDATE_SQL_PATH", "CANDIDATE_TABLES", "EMPTY_SQL_PATH"])
+def test_a_missing_input_of_the_sql_step_is_named(sql_env, name):
+    code, block = _write(sql_env("select 1 as id", **{name: None}))
+    assert code == 2 and block["status"] == "error" and name in block["message"]
+
+
+def test_a_folder_it_cannot_write_is_named(sql_env, tmp_path):
+    code, block = _write(sql_env("select 1 as id", EMPTY_SQL_PATH=str(tmp_path / "missing" / "empty.sql")))
+    assert code == 2 and block["status"] == "error" and "EMPTY_SQL_PATH" in block["message"]
+
+
+def test_an_image_with_no_adapter_is_named(sql_env):
+    def _none():
+        raise AdapterDiscoveryError("no engine adapter installed")
+    code, block = run_op(empty_run.run_write_empty_sql, sql_env("select 1 as id"), discover=_none)
+    assert code == 2 and block["message"] == "no engine adapter installed"
+
+
+# --------------------------------------------------------------------------
+# copy_if_exists
+# --------------------------------------------------------------------------
+
+COPY = {"VALIDATION_OP": "copy_if_exists", "DBT_TARGET_SCHEMA": SCHEMA, "PROD_SCHEMA": "analytics", "TABLE_NAME": "orders_snapshot"}
+
+
+def _copy(cls, **changes):
+    return run_op(empty_run.run_copy_if_exists, with_env(COPY, **changes), cls)
+
+
+def test_a_table_production_holds_is_copied_empty():
+    cls = _warehouse({("analytics", "orders_snapshot"): ORDERS})
+    code, block = _copy(cls)
+    assert code == 0 and block["status"] == "success" and block["copied"] is True
+    assert cls.tables[(SCHEMA, "orders_snapshot")] == ORDERS and cls.closed == 1
+
+
+def test_a_table_production_never_built_is_not_copied():
+    cls = _warehouse()
+    code, block = _copy(cls)
+    assert code == 0 and block["status"] == "success" and block["copied"] is False
+    assert cls.tables == {} and cls.closed == 1
+
+
+def test_a_copy_that_fails_fails_the_op():
+    cls = _warehouse({("analytics", "orders_snapshot"): ORDERS}, build_error=RuntimeError("permission denied\nmore"))
+    code, block = _copy(cls)
+    assert code == 1 and block["status"] == "error" and cls.closed == 1
+    assert block["message"] == "could not copy analytics.orders_snapshot: permission denied"
+
+
+def test_a_lookup_that_fails_is_no_missing_table():
+    code, block = _copy(_warehouse(lookup_error=RuntimeError("permission denied for schema analytics")))
+    assert code == 1 and block["status"] == "error" and block["copied"] is False
+    assert block["message"] == "could not look up analytics.orders_snapshot: permission denied for schema analytics"
+
+
+@pytest.mark.parametrize("name", ["PROD_SCHEMA", "TABLE_NAME"])
+def test_a_missing_input_of_the_copy_is_named(name):
+    code, block = _copy(_warehouse(), **{name: None})
+    assert code == 2 and block["message"] == f"missing required env var {name}"
+
+
+# --------------------------------------------------------------------------
+# read_columns
+# --------------------------------------------------------------------------
+
+READ = {"VALIDATION_OP": "read_columns", "DBT_TARGET_SCHEMA": SCHEMA, "TABLE_NAME": "orders", "NODE_ID": "analytics.orders"}
+
+
+def _read(cls, **changes):
+    return run_op(empty_run.run_read_columns, with_env(READ, **changes), cls)
+
+
+def test_it_reports_the_columns_of_the_table_dbt_built():
+    cls = _warehouse({(SCHEMA, "orders"): ORDERS})
+    code, block = _read(cls)
+    assert code == 0 and block["status"] == "success" and block["message"] == ""
+    assert block["op"] == "read_columns" and block["unique_id"] == "analytics.orders"
+    assert block["columns"] == [
+        {"name": "id", "data_type": "bigint", "nullable": False},
+        {"name": "country", "data_type": "character varying(2)", "nullable": True},
+    ]
+    assert cls.closed == 1
+
+
+def test_a_table_dbt_did_not_build_fails_the_op():
+    code, block = _read(_warehouse())
+    assert code == 1 and block["status"] == "error" and block["reason"] == "table_not_built"
+    assert block["message"] == (
+        "the project's dbt command ended well but built no table or view orders in the candidate schema "
+        f"{SCHEMA}: it selected no node, or gave the table another name or place"
+    )
+    assert block["columns"] == []
+
+
+def test_a_lookup_that_fails_fails_the_read():
+    code, block = _read(_warehouse(lookup_error=RuntimeError("connection reset")))
+    assert code == 1 and block["message"] == f"could not look up {SCHEMA}.orders: connection reset"
+
+
+def test_a_missing_table_name_is_named():
+    code, block = _read(_warehouse(), TABLE_NAME=None)
+    assert code == 2 and block["message"] == "missing required env var TABLE_NAME"
+
+
+# --------------------------------------------------------------------------
+# both ops that sign in
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("run", "env"), [(empty_run.run_copy_if_exists, COPY), (empty_run.run_read_columns, READ)])
+def test_a_warehouse_it_cannot_reach_fails_the_op(run, env):
+    code, block = run_op(run, env, _warehouse(connect_error=RuntimeError("connection refused\nmore")))
+    assert code == 1 and block["status"] == "error" and block["reason"] == "warehouse_unreachable"
+    assert block["message"] == "warehouse_unreachable: connection refused"
+
+
+@pytest.mark.parametrize(("run", "env"), [(empty_run.run_copy_if_exists, COPY), (empty_run.run_read_columns, READ)])
+def test_a_missing_login_and_an_adapter_that_reads_no_columns_are_input_errors(run, env):
+    code, block = run_op(run, env, _warehouse(required_env=("POSTGRES_HOST",)))
+    assert code == 2 and "POSTGRES_HOST" in block["message"]
+
+    class _NoIntrospection:
+        @staticmethod
+        def required_env():
+            return []
+
+    code, block = run_op(run, env, _NoIntrospection)
+    assert code == 2 and block["message"] == "the 'fake' adapter cannot read a table's columns (table_columns)"

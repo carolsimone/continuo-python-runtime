@@ -3,11 +3,13 @@
 The ops ``warehouse_check`` (:mod:`~continuo_python_runtime.validation.warehouse_check`),
 ``tables_exist`` (:mod:`~continuo_python_runtime.validation.tables_exist`),
 ``check_seed`` (:mod:`~continuo_python_runtime.validation.check_seed`),
+``read_columns`` (:mod:`~continuo_python_runtime.validation.empty_run`),
 ``dependents_check`` (:mod:`~continuo_python_runtime.validation.dependents_check`)
 and ``probe_views`` (:mod:`~continuo_python_runtime.validation.probe_views`) read the
-warehouse and change nothing; ``drop_dependents``
+warehouse and change nothing; ``copy_if_exists``, of the same module as
+``read_columns``, creates one empty table in a candidate schema; ``drop_dependents``
 (:mod:`~continuo_python_runtime.validation.drop_dependents`) drops the objects an
-operator acknowledged. Each prints exactly one structured result block as the
+operator acknowledged; ``write_empty_sql``, beside ``read_columns`` too, never signs in. Each prints exactly one structured result block as the
 last line on stdout (``continuo_engine_contract.result``) and returns the process
 exit code: 0 when the op ran to its conclusion, 1 when the warehouse check fails,
 a ``check`` stops, a seed check refuses or a drop fails, 2 when the op could not run (a bad input, no

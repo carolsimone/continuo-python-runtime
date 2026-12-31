@@ -423,6 +423,7 @@ def _refuse_discovery(monkeypatch):
 
 @pytest.mark.parametrize("op", [
     "ensure_schema", "drop_schema", "build_from_sql", "build_from_prod", "build_from_columns", "check_binds",
+    "write_empty_sql", "copy_if_exists", "read_columns",
 ])
 def test_main_refuses_a_production_schema_for_every_op_that_takes_one(monkeypatch, capsys, op):
     """A schema named ``analytics`` is refused before any adapter is found: exit 2, one error block."""
@@ -1403,3 +1404,19 @@ def test_main_refuses_check_seed_outside_a_candidate_schema(monkeypatch, capsys)
         runner.main()
     assert exc.value.code == 2
     assert "is not a candidate schema" in _only_block(capsys.readouterr().out)["message"]
+
+
+@pytest.mark.parametrize(("op", "missing"), [
+    ("write_empty_sql", "EMPTY_SQL_PATH"), ("copy_if_exists", "TABLE_NAME"), ("read_columns", "TABLE_NAME"),
+])
+def test_main_runs_the_steps_around_a_teams_own_dbt(monkeypatch, capsys, op, missing):
+    """Each step runs once DBT_TARGET_SCHEMA is a candidate schema, and names the input it lacks."""
+    monkeypatch.setenv("VALIDATION_OP", op)
+    monkeypatch.setenv("DBT_TARGET_SCHEMA", "_candidate_rel_1")
+    monkeypatch.delenv(missing, raising=False)
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    block = _only_block(capsys.readouterr().out)
+    assert block["op"] == op
+    assert block["message"] == f"missing required env var {missing}"

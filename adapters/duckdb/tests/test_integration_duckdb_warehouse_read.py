@@ -1,4 +1,4 @@
-"""``dependents_check``, ``drop_dependents``, ``probe_views`` and ``tables_exist`` against a real DuckLake (tests/smoke/duckdb-stack).
+"""``dependents_check``, ``drop_dependents``, ``probe_views``, ``tables_exist`` and the empty-run ops against a real DuckLake (tests/smoke/duckdb-stack).
 
 The ``lake_env`` and ``adapter_factory`` fixtures come from this directory's
 conftest.py. DuckDB declares ``drop_semantics = "late_binding"``, lists the views
@@ -22,7 +22,7 @@ import pytest
 from continuo_engine_contract import result
 from continuo_duckdb_adapter.adapter import DuckDBAdapter
 from continuo_duckdb_adapter.infrastructure import session as session_module
-from continuo_python_runtime.validation import dependents_check, drop_dependents, probe_views, tables_exist
+from continuo_python_runtime.validation import dependents_check, drop_dependents, empty_run, probe_views, tables_exist
 
 pytestmark = pytest.mark.integration
 
@@ -255,3 +255,57 @@ def test_tables_exist_answers_a_table_and_a_view_present_and_a_missing_table_not
 def test_tables_exist_fails_when_the_catalog_cannot_be_reached(refusing_catalog):
     code, block = _run("tables_exist", TABLES=json.dumps(["analytics.fx_rates"]))
     assert code == 1 and block["reason"] == "warehouse_unreachable" and block["tables"] == []
+
+
+def _empty_run(op: str, **env: str) -> tuple[int, dict]:
+    out = io.StringIO()
+    run = {
+        "write_empty_sql": empty_run.run_write_empty_sql,
+        "copy_if_exists": empty_run.run_copy_if_exists,
+        "read_columns": empty_run.run_read_columns,
+    }[op]
+    with contextlib.redirect_stdout(out):
+        code = run({**os.environ, **env}, discover=lambda: ("duckdb", DuckDBAdapter))
+    lines = out.getvalue().splitlines()
+    assert lines[-3] == result.SENTINEL_BEGIN and lines[-1] == result.SENTINEL_END
+    return code, json.loads(lines[-2])
+
+
+def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_row(lake, lake_env, monkeypatch, tmp_path, request):
+    """The table the written SQL creates has the columns the node's own SQL gives production, and no row."""
+    for key, value in lake_env.items():
+        monkeypatch.setenv(key, value)
+    adapter, prod = lake
+    candidate, execute = f"_candidate_{prod}", adapter.fetch
+    adapter.ensure_schema(candidate)
+    request.addfinalizer(lambda: adapter.drop_schema(candidate))
+    execute(f'CREATE TABLE "{prod}"."orders" (id bigint, country varchar, amount decimal(10,2))')
+    execute(f"INSERT INTO \"{prod}\".\"orders\" VALUES (1, 'IT', 9.50)")
+    sql = (
+        f'with o as (select * from "{prod}"."orders") '
+        "select id, country, cast(amount as decimal(12,3)) as amount, 'x' as mark from o "
+        "union all select id, country, amount, 'yy' from o order by id"
+    )
+    execute(f'CREATE TABLE "{prod}"."report" AS {sql}')
+    (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
+
+    code, block = _empty_run("copy_if_exists", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="orders")
+    assert code == 0 and block["copied"] is True
+    code, block = _empty_run("copy_if_exists", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="never_built")
+    assert code == 0 and block["copied"] is False
+    code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
+    assert code == 1 and block["reason"] == "table_not_built"
+
+    # The source is read where it is, with its row: the written SQL still gives none.
+    code, _ = _empty_run(
+        "write_empty_sql", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report", CANDIDATE_TABLES="[]",
+        CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), EMPTY_SQL_PATH=str(tmp_path / "empty.sql"),
+    )
+    assert code == 0
+    execute(f'CREATE TABLE "{candidate}"."report" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
+    assert adapter.has_rows(prod, "report") and not adapter.has_rows(candidate, "report")
+    code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
+    assert code == 0
+    assert block["columns"] == [
+        {"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in adapter.table_columns(prod, "report")
+    ]

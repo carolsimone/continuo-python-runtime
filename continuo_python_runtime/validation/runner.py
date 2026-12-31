@@ -43,6 +43,11 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   which the release check's seed build created with no rows: confirm it holds no row, and
   check each value of the seed's CSV (the seed check file ``SEED_CHECK_PATH``, optional)
   against its table type and its declared type. Creates and writes nothing.
+- ``write_empty_sql``, ``copy_if_exists`` and ``read_columns``: the steps around a team's own
+  dbt, which builds a changed model or snapshot in a release check
+  (:mod:`~continuo_python_runtime.validation.empty_run`): the node's SQL on the
+  candidate tables and with no rows, written to a file with no login; an empty copy of
+  a snapshot's production table; and the columns of the table dbt built.
 - ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
@@ -87,10 +92,12 @@ from continuo_python_runtime.validation import (
     check_seed,
     dependents_check,
     drop_dependents,
+    empty_run,
     probe_views,
     tables_exist,
     warehouse_check,
 )
+from continuo_python_runtime.validation.candidate_inputs import candidate_tables, read_local_file
 from continuo_python_runtime.validation.candidate_sql import (
     CandidateSqlRefused,
     move_to_candidate_schema,
@@ -125,28 +132,12 @@ def _require(name: str) -> str:
     return value
 
 
-def _read_local_file(env: str) -> str:
-    """The UTF-8 text of the local file the env var *env* names.
-
-    Raises ValueError, naming *env*, when it is unset or empty or the file cannot
-    be read: the Job always stages the file, so a missing one is bad config.
-    """
-    path = os.environ.get(env, "")
-    if not path:
-        raise ValueError(f"{env} is unset or empty")
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"{env} {path!r} cannot be read: {exc}") from exc
-
-
 def load_candidate_sql() -> str:
     """This node's compiled SQL, from the local file ``CANDIDATE_SQL_PATH``.
 
     Raises ValueError when the env var is unset or the file cannot be read.
     """
-    return _read_local_file("CANDIDATE_SQL_PATH")
+    return read_local_file(os.environ, "CANDIDATE_SQL_PATH")
 
 
 def load_candidate_spec() -> dict:
@@ -155,7 +146,7 @@ def load_candidate_spec() -> dict:
     Raises ValueError (``json.JSONDecodeError`` included) when the env var is
     unset, the file cannot be read, or it holds anything but a JSON object.
     """
-    spec = json.loads(_read_local_file("CANDIDATE_SPEC_PATH"))
+    spec = json.loads(read_local_file(os.environ, "CANDIDATE_SPEC_PATH"))
     if not isinstance(spec, dict):
         raise ValueError(
             f"candidate spec must be a JSON object, got {type(spec).__name__}"
@@ -169,19 +160,7 @@ def load_candidate_tables() -> list[tuple[str, str]]:
     Raises ValueError, naming the env var, when it is unset or is not a JSON
     array of ``[schema, table]`` pairs of strings.
     """
-    raw = os.environ.get("CANDIDATE_TABLES")
-    if raw is None:
-        raise ValueError("CANDIDATE_TABLES is unset")
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"CANDIDATE_TABLES is not JSON: {exc}") from exc
-    if not isinstance(value, list) or not all(
-        isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) for name in pair)
-        for pair in value
-    ):
-        raise ValueError("CANDIDATE_TABLES must be a JSON array of [schema, table] pairs of strings")
-    return [(schema, table) for schema, table in value]
+    return candidate_tables(os.environ)
 
 
 _NODE_OPS = ("build_from_sql", "build_from_prod", "build_from_columns", "check_binds")
@@ -202,9 +181,12 @@ _OPS_WITHOUT_A_CANDIDATE_SCHEMA = {
     "tables_exist": tables_exist.run_tables_exist,
 }
 # The ops that read their own inputs in a candidate schema the runner has checked:
-# the seed check.
+# the seed check and the ops around a team's own dbt run on no rows.
 _OPS_IN_A_CANDIDATE_SCHEMA = {
     "check_seed": check_seed.run_check_seed,
+    "write_empty_sql": empty_run.run_write_empty_sql,
+    "copy_if_exists": empty_run.run_copy_if_exists,
+    "read_columns": empty_run.run_read_columns,
 }
 
 
@@ -221,7 +203,9 @@ def main() -> None:
     the candidate-schema lifecycle without connecting to the warehouse itself —
     and take no table. The seed check (``check_seed``) reads its own inputs, a
     changed seed's table in the candidate schema and the seed check file, writes
-    nothing, and exits with the code its own module's function returns. The
+    nothing, and exits with the code its own module's function returns, as do the
+    steps around a team's own dbt (``write_empty_sql``, ``copy_if_exists``,
+    ``read_columns``). The
     warehouse check (``warehouse_check``), the question
     which tables the warehouse holds (``tables_exist``) and the ops on a seed's
     dependents (``dependents_check``, ``probe_views``,

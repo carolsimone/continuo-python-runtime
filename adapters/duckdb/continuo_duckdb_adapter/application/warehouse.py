@@ -1,8 +1,7 @@
 """The warehouse use cases: one class for both roles the port serves.
 
-Validation DDL (this task) and Python node data-plane I/O (next task) share one
-connection, so they are one implementation, as in the postgres and trino
-adapters. The class depends only on the LakeGateway port; ``required_env`` and
+Validation DDL and Python node data-plane I/O share one connection, so they are
+one implementation, as in the postgres and trino adapters. The class depends only on the LakeGateway port; ``required_env`` and
 ``from_env`` stay abstract and are supplied by the composition root
 (``continuo_duckdb_adapter.adapter.DuckDBAdapter``).
 """
@@ -23,7 +22,12 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     WarehouseAdapter,
 )
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
-from continuo_engine_contract.views import dependent_views  # type: ignore[import-untyped]
+from continuo_engine_contract.views import (  # type: ignore[import-untyped]
+    ViewDefinition,
+    dependent_views,
+    ensure_view_queries,
+    views_to_create_again,
+)
 
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition, column_types
 from continuo_duckdb_adapter.domain.identifiers import Identifier, QualifiedTable
@@ -126,9 +130,15 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         target = QualifiedTable.of(schema, table)
         with self._gateway.transaction():
             self._gateway.drop_table_if_exists(target)
-            self._gateway.create_table(target, defs)
-            if not layout.is_empty:
-                self._gateway.apply_layout(target, layout)
+            self._create(target, defs, layout)
+
+    def _create(
+        self, target: QualifiedTable, defs: list[ColumnDefinition], layout: TableLayout
+    ) -> None:
+        """Create *target* empty with its layout, inside the caller's transaction."""
+        self._gateway.create_table(target, defs)
+        if not layout.is_empty:
+            self._gateway.apply_layout(target, layout)
 
     def check_binds(self, sql: str) -> None:
         """Verify *sql* binds against current schema state; scans no data.
@@ -168,8 +178,8 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         The harness calls this right after selecting the node so a malformed
         ``config`` fails in the first second, not after the script has run. It
         only knows column names, so the DATE/TIMESTAMP check for time transforms
-        is deferred; ``ensure_table`` runs the complete check and remains the
-        enforcement point (the harness skips adapters without this method; see
+        is deferred; ``load`` and ``ensure_table`` run the complete check and
+        remain the enforcement point (the harness skips adapters without this method; see
         docs/boundary-contract.md section 13.4).
         """
         TableLayout.from_config(config, {name: None for name in column_names})
@@ -230,18 +240,80 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
             if self._gateway.table_exists(target):
                 return
             logger.info("creating table %s.%s", target.schema.name, target.table.name)
-            self._gateway.create_table(target, defs)
-            if not layout.is_empty:
-                self._gateway.apply_layout(target, layout)
+            self._create(target, defs, layout)
 
-    def load(self, schema: str, table: str, data: "pa.Table") -> None:
-        """Atomically replace the table's contents with *data* (one transaction)."""
+    def load(
+        self,
+        schema: str,
+        table: str,
+        data: "pa.Table",
+        *,
+        columns: list[dict[str, Any]],
+        config: dict[str, Any],
+        views: Sequence[ViewDefinition] = (),
+    ) -> None:
+        """Build ``schema.table`` from *columns* and *config* with exactly *data*'s rows.
+
+        One transaction drops the table that has the name, creates the new one
+        with its layout, inserts the rows and creates the *views* below it
+        again. Readers keep the old table until the commit, and a load that
+        stops leaves nothing behind. A concurrent load of the same table makes
+        one side fail with a conflict; it then runs its transaction again.
+
+        DuckLake keeps no dependency between a view and what it reads, so the
+        drop deletes no view: one that is not in *views* stays as it is.
+        """
+        defs = _columns(columns)
+        layout = TableLayout.from_config(config, column_types(defs))
+        ensure_view_queries(views, dialect="duckdb")
+        self.ensure_schema(schema)
         target = QualifiedTable.of(schema, table)
+        self._retrying(lambda: self._replace(target, defs, layout, data, views))
+
+    def _replace(
+        self,
+        target: QualifiedTable,
+        defs: list[ColumnDefinition],
+        layout: TableLayout,
+        data: "pa.Table",
+        views: Sequence[ViewDefinition],
+    ) -> None:
         with self._gateway.transaction():
-            self._gateway.delete_all(target)
+            again = self._views_below(target, views) if views else ()
+            self._gateway.drop_table_if_exists(target)
+            self._create(target, defs, layout)
             if data.num_rows:
-                logger.info("loading %d row(s) into %s.%s", data.num_rows, schema, table)
+                logger.info(
+                    "loading %d row(s) into a new table for %s.%s",
+                    data.num_rows, target.schema.name, target.table.name,
+                )
                 self._gateway.insert_arrow(target, data)
+            for view in again:
+                self._create_view(view)
+
+    def _views_below(
+        self, target: QualifiedTable, views: Sequence[ViewDefinition]
+    ) -> tuple[ViewDefinition, ...]:
+        """The owned *views* that read *target* now, in the order to create them."""
+        return tuple(views_to_create_again(
+            views,
+            self.dependents(target.schema.name, target.table.name).objects,
+            catalog=self._gateway.catalog_name,
+            dialect="duckdb",
+            fold_case=True,
+            fallback_schema=_FALLBACK_SCHEMA,
+        ))
+
+    def _create_view(self, view: ViewDefinition) -> None:
+        logger.info("creating view %s.%s again", view.schema, view.name)
+        try:
+            self._gateway.create_or_replace_view(
+                QualifiedTable.of(view.schema, view.name), view.query
+            )
+        except LakeConflictError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"cannot create the view {view.schema}.{view.name}: {exc}") from exc
 
     def append(self, schema: str, table: str, data: "pa.Table") -> None:
         """Atomically insert every row of *data*; earlier rows stay (one transaction).

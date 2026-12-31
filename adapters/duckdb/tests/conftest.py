@@ -102,9 +102,6 @@ class FakeLakeGateway(LakeGateway):
         self._do("fetch_arrow", sql)
         return self.fetch_result
 
-    def delete_all(self, table):
-        self._do("delete_all", table)
-
     def insert_arrow(self, table, data):
         self._do("insert_arrow", table, data)
 
@@ -114,6 +111,9 @@ class FakeLakeGateway(LakeGateway):
     def views(self):
         self._do("views")
         return list(self.lake_views)
+
+    def create_or_replace_view(self, view, select_sql):
+        self._do("create_or_replace_view", view, select_sql)
 
     def drop_view(self, view):
         self._do("drop_view", view)
@@ -231,13 +231,12 @@ def schema(adapter) -> str:
 def prod_table(adapter):
     """A seeded ``(schema, 'src_table')`` with two rows, dropped afterwards."""
     name = f"prod_{uuid.uuid4().hex[:10]}"
-    adapter.ensure_table(
-        name, "src_table",
-        [{"name": "id", "type": "INTEGER", "nullable": True},
-         {"name": "name", "type": "VARCHAR(20)", "nullable": True}],
+    adapter.load(
+        name, "src_table", pa.table({"id": pa.array([1, 2], pa.int32()), "name": ["a", "b"]}),
+        columns=[{"name": "id", "type": "INTEGER", "nullable": True},
+                 {"name": "name", "type": "VARCHAR(20)", "nullable": True}],
         config={},
     )
-    adapter.load(name, "src_table", pa.table({"id": pa.array([1, 2], pa.int32()), "name": ["a", "b"]}))
     yield name, "src_table"
     adapter.drop_schema(name)
 

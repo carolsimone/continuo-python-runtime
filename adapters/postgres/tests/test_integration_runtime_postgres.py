@@ -174,7 +174,7 @@ def test_fetch_round_trips_rows_into_arrow(clean_schema):
 
 @pytest.mark.integration
 def test_load_replaces_contents_atomically(clean_schema):
-    """load() truncates prior contents and inserts exactly the new rows."""
+    """load() ends with exactly the new rows."""
     _seed(
         clean_schema,
         "tgt",
@@ -183,7 +183,8 @@ def test_load_replaces_contents_atomically(clean_schema):
     )
     a = _adapter()
     data = pa.table({"id": pa.array([1, 2], type=pa.int64()), "name": pa.array(["x", "y"])})
-    a.load(clean_schema, "tgt", data)
+    columns = [{"name": "id", "type": "INTEGER"}, {"name": "name", "type": "TEXT"}]
+    a.load(clean_schema, "tgt", data, columns=columns, config={})
     a.close()
 
     assert _count(clean_schema, "tgt") == 2
@@ -204,6 +205,8 @@ def test_load_accepts_percent_in_quoted_identifier(clean_schema):
         clean_schema,
         "rates",
         pa.table({"rate%": pa.array([7], type=pa.int32())}),
+        columns=[{"name": "rate%", "type": "INTEGER"}],
+        config={},
     )
     a.close()
 
@@ -217,7 +220,7 @@ def test_load_accepts_percent_in_quoted_identifier(clean_schema):
 
 @pytest.mark.integration
 def test_load_rollback_on_failure_leaves_prior_contents_intact(clean_schema):
-    """A failing insert (VARCHAR overflow) rolls back the whole load, including the TRUNCATE."""
+    """A failing insert (VARCHAR overflow) leaves the old table, its columns included."""
     _seed(
         clean_schema,
         "tgt2",
@@ -225,10 +228,10 @@ def test_load_rollback_on_failure_leaves_prior_contents_intact(clean_schema):
         f'INSERT INTO "{clean_schema}"."tgt2" VALUES (1, \'a\')',
     )
     a = _adapter()
-    # "too-long" exceeds VARCHAR(1) and must fail the insert, rolling back the TRUNCATE too.
     data = pa.table({"id": pa.array([2], type=pa.int64()), "label": pa.array(["too-long"])})
-    with pytest.raises(Exception):
-        a.load(clean_schema, "tgt2", data)
+    columns = [{"name": "id", "type": "INTEGER"}, {"name": "label", "type": "VARCHAR(2)"}]
+    with pytest.raises(psycopg2.errors.StringDataRightTruncation):
+        a.load(clean_schema, "tgt2", data, columns=columns, config={})
     a.close()
 
     assert _count(clean_schema, "tgt2") == 1
@@ -242,8 +245,8 @@ def test_load_rollback_on_failure_leaves_prior_contents_intact(clean_schema):
 
 @pytest.mark.integration
 def test_failed_load_leaves_prior_contents_intact(clean_schema):
-    """load is TRUNCATE + inserts in ONE explicit transaction: a mid-load
-    failure must roll the TRUNCATE back, not leave an empty table.
+    """load is ONE explicit transaction: a mid-load failure must not leave an
+    empty table.
 
     Distinct from test_load_rollback_on_failure_leaves_prior_contents_intact
     above (which fails on a VARCHAR overflow): this drives the failure
@@ -260,16 +263,17 @@ def test_failed_load_leaves_prior_contents_intact(clean_schema):
         "id": pa.array([None], type=pa.int64()),
         "amount": pa.array([None], type=pa.int64()),
     })
-    with pytest.raises(Exception):
-        a.load(clean_schema, "tgt4", bad)
+    columns = [{"name": "id", "type": "INTEGER", "nullable": False}, {"name": "amount", "type": "INTEGER"}]
+    with pytest.raises(psycopg2.errors.NotNullViolation):
+        a.load(clean_schema, "tgt4", bad, columns=columns, config={})
     a.close()
 
     assert _count(clean_schema, "tgt4") == 2
 
 
 @pytest.mark.integration
-def test_load_zero_rows_just_truncates(clean_schema):
-    """load() with a 0-row Arrow table truncates without attempting an insert."""
+def test_load_of_zero_rows_leaves_an_empty_table(clean_schema):
+    """load() with a 0-row Arrow table builds the table without attempting an insert."""
     _seed(
         clean_schema,
         "tgt3",
@@ -277,7 +281,8 @@ def test_load_zero_rows_just_truncates(clean_schema):
         f'INSERT INTO "{clean_schema}"."tgt3" VALUES (1), (2)',
     )
     a = _adapter()
-    a.load(clean_schema, "tgt3", pa.table({"id": pa.array([], type=pa.int64())}))
+    empty = pa.table({"id": pa.array([], type=pa.int64())})
+    a.load(clean_schema, "tgt3", empty, columns=[{"name": "id", "type": "INTEGER"}], config={})
     a.close()
 
     assert _count(clean_schema, "tgt3") == 0
@@ -410,7 +415,7 @@ def test_run_node_csv_kind_loads_minio_csv_into_postgres(clean_schema, csv_minio
     dispatches on node.kind to csv_loader.produce_csv (no reader/adapter test
     doubles here -- the S3CsvSourceReader from csv_readers.reader_for talks
     to the real minio container, and PostgresAdapter writes to the real
-    postgres stack), then conform()/ensure_table()/load() proceed exactly as
+    postgres stack), then conform()/load() proceed exactly as
     for a python-node node.
     """
     monkeypatch.setenv("S3_ENDPOINT_URL", csv_minio)

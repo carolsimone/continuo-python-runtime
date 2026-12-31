@@ -2,7 +2,7 @@
 
 Producer for python-csv nodes: materialize the declared table from the csv
 source alone. Everything from conform() down (type coercion, extra_columns
-policy, ensure_table, transactional load) is the existing harness path —
+policy, the load that builds the table) is the existing harness path —
 this module only turns the contract entry into a pyarrow Table.
 """
 import logging

@@ -55,7 +55,10 @@ def _outage_operations():
     return {
         "ensure_schema": lambda a: a.ensure_schema(f"outage_{uuid.uuid4().hex[:8]}"),
         "fetch": lambda a: a.fetch("SELECT count(*) FROM information_schema.tables"),
-        "load": lambda a: a.load("no_such_schema", "t", pa.table({"a": [1]})),
+        "load": lambda a: a.load(
+            f"outage_{uuid.uuid4().hex[:8]}", "t", pa.table({"a": [1]}),
+            columns=[{"name": "a", "type": "BIGINT"}], config={},
+        ),
         "check_binds": lambda a: a.check_binds("SELECT * FROM information_schema.tables"),
     }
 

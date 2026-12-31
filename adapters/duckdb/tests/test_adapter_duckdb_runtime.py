@@ -3,6 +3,7 @@ import pyarrow as pa
 import pytest
 from continuo_engine_contract.keys import DuplicateKeyError
 from continuo_engine_contract.port import LiveColumn
+from continuo_engine_contract.views import ViewDefinition
 
 from continuo_duckdb_adapter.application.ports import LakeConflictError
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition
@@ -90,22 +91,55 @@ def test_ensure_table_gives_up_after_bounded_conflicts(warehouse, gateway):
     assert gateway.names().count("create_table") == 5
 
 
-def test_load_replaces_contents_in_one_transaction(warehouse, gateway):
+def _load(warehouse, data, **options):
+    warehouse.load("s", "t", data, **{"columns": COLS, "config": {}, **options})
+
+
+SCHEMA_FIRST = ("create_schema_if_not_exists", Identifier("s"))
+
+
+def test_load_builds_a_new_table_with_its_layout_and_rows_in_one_transaction(warehouse, gateway):
     data = pa.table({"id": [1, 2]})
-    warehouse.load("s", "t", data)
-    assert gateway.calls == [("begin",), ("delete_all", T), ("insert_arrow", T, data), ("commit",)]
+    _load(warehouse, data, config={"partitioned_by": [{"column": "ts", "transform": "month"}]})
+    layout = TableLayout(partition_keys=(PartitionKey(Identifier("ts"), "month"),))
+    assert gateway.calls == [
+        SCHEMA_FIRST, ("begin",), ("drop_table_if_exists", T), ("create_table", T, DEFS, False),
+        ("apply_layout", T, layout), ("insert_arrow", T, data), ("commit",),
+    ]
 
 
-def test_load_of_zero_rows_only_clears(warehouse, gateway):
-    warehouse.load("s", "t", pa.table({"id": pa.array([], pa.int32())}))
-    assert gateway.names() == ["begin", "delete_all", "commit"]
+def test_load_of_zero_rows_builds_an_empty_table(warehouse, gateway):
+    _load(warehouse, pa.table({"id": pa.array([], pa.int32())}))
+    assert gateway.names() == [
+        "create_schema_if_not_exists", "begin", "drop_table_if_exists", "create_table", "commit",
+    ]
 
 
 def test_load_rolls_back_when_the_insert_fails(warehouse, gateway):
     gateway.fail_on["insert_arrow"] = RuntimeError("NOT NULL violated")
-    with pytest.raises(RuntimeError):
-        warehouse.load("s", "t", pa.table({"id": [1]}))
-    assert gateway.names() == ["begin", "delete_all", "insert_arrow", "rollback"]
+    with pytest.raises(RuntimeError, match="NOT NULL violated"):
+        _load(warehouse, pa.table({"id": [1]}))
+    assert gateway.names()[-2:] == ["insert_arrow", "rollback"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"config": {"nope": 1}},
+    {"columns": [{"name": "id", "type": "INT; DROP"}]},
+    {"views": [ViewDefinition("s", "v", "DROP TABLE x")]},
+])
+def test_load_with_a_bad_contract_or_view_sends_nothing(warehouse, gateway, bad):
+    with pytest.raises(ValueError):
+        _load(warehouse, pa.table({"id": [1]}), **bad)
+    assert gateway.calls == []
+
+
+def test_load_runs_its_whole_transaction_again_after_a_conflict(warehouse, gateway):
+    gateway.lake_views = [ViewDefinition("s", "v", "CREATE VIEW v AS SELECT * FROM s.t;")]
+    gateway.conflicts["create_or_replace_view"] = 1
+    _load(warehouse, pa.table({"id": [1]}), views=[ViewDefinition("s", "v", "SELECT * FROM s.t;")])
+    steps = ["begin", "views", "drop_table_if_exists", "create_table", "insert_arrow", "create_or_replace_view"]
+    assert gateway.names() == ["create_schema_if_not_exists", *steps, "rollback", *steps, "commit"]
+    assert gateway.calls[-2] == ("create_or_replace_view", QualifiedTable.of("s", "v"), "SELECT * FROM s.t")
 
 
 def test_table_columns_returns_the_gateways_columns(warehouse, gateway):

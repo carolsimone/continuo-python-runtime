@@ -84,7 +84,7 @@ class FakeWarehouseAdapter(WarehouseAdapter):
     ) -> None:
         raise NotImplementedError("ensure_table is not exercised by the validation runner")
 
-    def load(self, schema: str, table: str, data) -> None:
+    def load(self, schema: str, table: str, data, *, columns, config, views=()) -> None:
         raise NotImplementedError("load is not exercised by the validation runner")
 
     def close(self) -> None:

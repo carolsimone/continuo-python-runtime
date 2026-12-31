@@ -279,9 +279,8 @@ def test_a_run_writes_one_span_per_query_into_continuos_folder(tmp_path: Path, l
         ("node code starts", None),
         ("SELECT", 3),
         ("CREATE", None),  # the schema
-        (f"CREATE {t}", None),
-        # The stage and the old table are named as the table they stand in for.
-        (f"SELECT {t}$properties", 1), (f"CREATE {t}", None), (f"INSERT {t}", 3),
-        (f"ALTER {t}", None), (f"ALTER {t}", None), (f"DROP {t}", None),
+        ("SELECT information_schema.tables", 0),  # what an earlier load left
+        # The stage is named as the table it stands in for.
+        (f"CREATE {t}", None), (f"INSERT {t}", 3), (f"ALTER {t}", None),
     ]
     assert "select id" not in next((tmp_path / "node-telemetry").iterdir()).read_text().lower()

@@ -394,7 +394,7 @@ run:
 
 | `modeType` | Each run | Rows from earlier runs |
 | --- | --- | --- |
-| `replace` (default) | empties the table, inserts this run's rows | gone |
+| `replace` (default) | builds a new table from the contract with this run's rows, and puts it in the place of the old one | gone |
 | `append` | inserts this run's rows | kept |
 | `upsert` | inserts rows with a new key, overwrites rows whose key exists | kept unless overwritten; never deleted |
 
@@ -423,7 +423,7 @@ schema:
   `unique: true` in its `config` property.
 - Every write is atomic: all of the run's rows or none. An `append` or
   `upsert` run with zero rows writes nothing (a `replace` run with zero rows
-  still empties the table).
+  leaves an empty table).
 - `append` is a plain insert: a run that committed but was reported failed
   and is retried stores its rows twice. `upsert` is idempotent.
 - An `upsert` run whose own rows repeat a key fails with `ConformError` and
@@ -447,6 +447,48 @@ schema:
   `format_version` 2 (the default).
 - `full_refresh` stays refused for every python node: a rebuild would destroy
   an accumulating table.
+
+### What a `replace` run does to the table
+
+Every run ends with exactly the table the contract describes: its columns, types,
+sizes, required columns and `config` layout are those of the empty table a release
+check builds. So a changed contract takes effect on the node's next run, and the
+table needs no new name. An `append` or `upsert` table is never built again.
+
+The run builds the new table beside the old one, loads every row into it, then gives
+it the name and drops the old table. A run that stops before that leaves the old
+table and its views readable, and the next run removes what it left. Only on Trino can a
+run be killed between the two renames of its swap: then no table has the name until the
+next run, which puts the old one back first.
+
+| | Postgres | Trino | DuckDB (DuckLake) |
+| --- | --- | --- | --- |
+| What a reader sees during a run | the old table, then the new one | the same, but for a moment between two renames a read fails because the table has no name | the old table, then the new one |
+| A view on the table that is not an owned view (below) | **deleted**, and named in the log | stays and reads the new table; it fails if it names a column that is gone | the same as on Trino |
+| Rights on the table | kept: owner, table and column rights, row-level security policies | the engine keeps none on the table itself | the engine keeps none on the table itself |
+
+**On Postgres the next run of a `replace` node deletes every view made by hand on its
+table.** The old table is dropped with `DROP TABLE ... CASCADE`, as dbt does, which
+deletes every object that reads it: a view, a materialized view, a function or a
+foreign key, in any schema and whoever owns it. What somebody added to the table itself
+goes too: an index, a constraint, a trigger, a rule, a default, a comment, its place in a
+publication. The run logs a WARNING with the kind, schema, name and owner of each object
+it deletes. So make such a view a dbt model that runs after the node, which creates it
+again, or create it again by hand after each run. A policy of another table that reads
+this one is kept, and another table with a column of this table's row type loses only
+that column.
+
+The owned views, the ones the caller of the run manages, are created again from the SQL
+it passes in the file `OWNED_VIEWS_PATH` names (see
+[the env contract](docs/boundary-contract.md#python-node-env-contract-normative)), so
+they show the new columns, a view on a view too. On Postgres they keep their owner and
+rights, and on Trino their comment and security mode.
+
+On Postgres the run fails, and the old table stays, when a right or a policy cannot be
+kept: a policy or a column right that names a column the contract no longer has, for
+example. Drop it, or keep the column. The node's login must own the table and those
+views, or be a member of the role that does, and be allowed to create tables in the
+schema.
 
 ## The script API
 
@@ -547,7 +589,7 @@ the result block out of the log before storing it.
 
 | Class | Meaning | Typical fix target |
 | --- | --- | --- |
-| `ContractError` | Contract missing or invalid, node not found for `NODE_ID`, or the declared script is missing/unreachable. | The contract file or its `script` path. |
+| `ContractError` | Contract missing or invalid, node not found for `NODE_ID`, the declared script is missing/unreachable, or the file `OWNED_VIEWS_PATH` names cannot be read or is no array of views. | The contract file or its `script` path; for the views file, the caller that wrote it. |
 | `ImageContractMismatch` (a `ContractError`) | The image does not hold the contract, script, imports or assets the release hashed: the `content_hash` in `CONTENT_HASH` differs from the one the image's files give, or a file the release hashed is missing from the image. The block also carries `"reason":"image_contract_mismatch"`. | Rebuild the image from the released commit, with CI and the image on the same runtime. |
 | `ReadError` | `ctx.read()` was called with an undeclared name, or a declared read failed at the warehouse. | The contract's `readQueries`, or the upstream query/warehouse access. |
 | `ScriptError` | `run()` raised, has no callable `run`, or returned a value that isn't Arrow-convertible. | The node script. |
@@ -623,8 +665,9 @@ environment (`NODE_ID`, `TABLE_NAME`, `TARGET_SCHEMA`) that
 `continuo-runtime run` reads to pick the node. `CONTRACT_DIR`, the folder of
 the image's `*.odcs.yaml` contracts (`/app/contracts` by default), and
 `APP_ROOT`, the repository root a node's `script` path is resolved against,
-are optional, and so is `CONTINUO_NODE_TELEMETRY_FOLDER` (see
-[Node telemetry](#node-telemetry)).
+are optional, and so are `CONTINUO_NODE_TELEMETRY_FOLDER` (see
+[Node telemetry](#node-telemetry)) and `OWNED_VIEWS_PATH` (see
+[What a `replace` run does to the table](#what-a-replace-run-does-to-the-table)).
 
 ### Build your own container
 

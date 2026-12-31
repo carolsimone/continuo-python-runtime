@@ -1,4 +1,4 @@
-"""The views that read a table, on an engine whose views bind late.
+"""The views that read a table: listing them, and choosing the ones a load creates again.
 
 A ``late_binding`` engine (trino, duckdb) keeps a view as SQL text and records
 no dependency between the view and what it reads, so the only way to find a
@@ -13,12 +13,18 @@ supplies its catalog's views, its sqlglot dialect and, for an engine that looks
 a name up in a second schema (duckdb: ``main``), that schema. It reads SQL text,
 so a listing built on it is ``best_effort``: it misses a view that builds its
 SQL dynamically and a view in another catalog.
+
+A load builds a new table, and its caller gives the SQL of the owned views
+(:meth:`continuo_engine_contract.port.WarehouseAdapter.load`).
+:func:`ensure_view_queries` checks that SQL before anything reaches the engine,
+and :func:`views_to_create_again` picks the owned views that are below the table
+now and puts each after the views it reads.
 """
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import sqlglot
@@ -26,6 +32,7 @@ import sqlglot.errors
 from sqlglot import exp
 
 from continuo_engine_contract.port import Dependent
+from continuo_engine_contract.sql import ensure_single_read
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +51,11 @@ class ViewDefinition:
     schema: str
     name: str
     sql: str
+
+    @property
+    def query(self) -> str:
+        """*sql* as it goes after ``AS``: without surrounding whitespace or a trailing terminator."""
+        return self.sql.strip().rstrip(";").strip()
 
 
 @dataclass(frozen=True)
@@ -118,6 +130,74 @@ def dependent_views(
         ]
         pending = unreached
     return tuple(found)
+
+
+def ensure_view_queries(views: Iterable[ViewDefinition], *, dialect: str) -> None:
+    """Raise ``ValueError``, naming the view, unless the SQL of each of *views* is one read query.
+
+    An adapter calls this before the first statement of a load, because the SQL
+    goes into a ``CREATE VIEW`` as it is: see
+    :func:`continuo_engine_contract.sql.ensure_single_read`.
+    """
+    for view in views:
+        try:
+            ensure_single_read(view.sql, dialect=dialect)
+        except ValueError as exc:
+            raise ValueError(f"view {view.schema}.{view.name}: {exc}") from exc
+
+
+def views_to_create_again(
+    views: Sequence[ViewDefinition],
+    below: Iterable[Dependent],
+    *,
+    catalog: str,
+    dialect: str,
+    fold_case: bool = False,
+    fallback_schema: str | None = None,
+) -> tuple[ViewDefinition, ...]:
+    """The owned *views* that are among *below*, the table's live dependents, in the order to create them.
+
+    An owned view matches a live dependent of kind ``view`` with the same schema
+    and name, compared in lower case with *fold_case*; the result carries the
+    warehouse's own spelling of the name and the given SQL. An owned view that
+    matches none is left out: it does not exist, does not read the table, or is
+    no plain view.
+
+    Each view follows every other one its SQL reads, read as
+    :func:`dependent_views` describes. Views whose order the SQL does not tell,
+    because each seems to read another, come last in the order given.
+
+    Raises:
+        ValueError: If two owned views match the same live one.
+    """
+    def key(schema: str, name: str) -> tuple[str, str]:
+        return (schema.lower(), name.lower()) if fold_case else (schema, name)
+
+    live = {key(found.schema, found.name): found for found in below if found.kind == "view"}
+    matched: dict[tuple[str, str], ViewDefinition] = {}
+    for view in views:
+        found = live.get(key(view.schema, view.name))
+        if found is None:
+            continue
+        if key(found.schema, found.name) in matched:
+            raise ValueError(f"view {found.schema}.{found.name} is given twice")
+        matched[key(found.schema, found.name)] = ViewDefinition(found.schema, found.name, view.sql)
+
+    def relation(view: ViewDefinition) -> _Relation:
+        return (catalog.lower(), view.schema.lower(), view.name.lower())
+
+    pending = [_view_reads(view, catalog, dialect, fallback_schema) for view in matched.values()]
+    ordered: list[_ViewReads] = []
+    while pending:
+        ready = [
+            candidate for candidate in pending
+            if not any(candidate.reads(relation(other.view)) for other in pending if other is not candidate)
+        ]
+        if not ready:
+            ready = pending
+        ordered.extend(ready)
+        pending = [candidate for candidate in pending if candidate not in ready]
+    return tuple(reads.view for reads in ordered)
 
 
 def _view_reads(

@@ -123,12 +123,11 @@ def test_time_transforms_work_on_a_date_column(adapter, schema, catalog_db):
 
 
 def test_partitioned_data_lands_in_one_directory_per_value(parquet_adapter, schema, s3, catalog_db):
-    parquet_adapter.ensure_table(schema, "events", COLS, config={"partitioned_by": ["name"]})
     parquet_adapter.load(schema, "events", pa.table({
         "id": pa.array([1, 2, 3, 4, 5], pa.int32()),
         "ts": pa.array([None] * 5, pa.timestamp("us")),
         "name": ["a", "a", "a", "b", "b"],
-    }))
+    }), columns=COLS, config={"partitioned_by": ["name"]})
     files = _parquet_files(s3, schema, "events")
     rows_per_directory: dict[str, int] = {}
     for key, table in files.items():
@@ -177,28 +176,24 @@ def test_explicit_nulls_first_reaches_the_catalog(adapter, schema, catalog_db):
     ("desc", "last", [3, 2, 1, None]),
 ])
 def test_rows_are_ordered_inside_the_parquet_file(parquet_adapter, schema, s3, direction, nulls, expected):
-    parquet_adapter.ensure_table(
-        schema, "t", COLS, config={"sorted_by": [{"column": "id", "direction": direction, "nulls": nulls}]}
-    )
     parquet_adapter.load(schema, "t", pa.table({
         "id": pa.array([2, None, 1, 3], pa.int32()),
         "ts": pa.array([None] * 4, pa.timestamp("us")),
         "name": ["a"] * 4,
-    }))
+    }), columns=COLS, config={"sorted_by": [{"column": "id", "direction": direction, "nulls": nulls}]})
     files = list(_parquet_files(s3, schema, "t").values())
     assert len(files) == 1
     assert files[0].column("id").to_pylist() == expected
 
 
 def test_partitioned_and_sorted_together(parquet_adapter, schema, catalog_db, s3):
-    parquet_adapter.ensure_table(schema, "t", COLS, config={
-        "partitioned_by": ["name"], "sorted_by": [{"column": "id", "direction": "desc"}],
-    })
     parquet_adapter.load(schema, "t", pa.table({
         "id": pa.array([1, 3, 2, 8, 9], pa.int32()),
         "ts": pa.array([None] * 5, pa.timestamp("us")),
         "name": ["a", "a", "a", "b", "b"],
-    }))
+    }), columns=COLS, config={
+        "partitioned_by": ["name"], "sorted_by": [{"column": "id", "direction": "desc"}],
+    })
     assert _partition_keys(catalog_db, schema, "t") == [("name", "identity")]
     assert _sort_keys(catalog_db, schema, "t") == [("id", "DESC", "NULLS_LAST")]
     by_directory = {key.split("/")[-2]: table.column("id").to_pylist()

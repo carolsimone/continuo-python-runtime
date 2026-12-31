@@ -262,7 +262,9 @@ def test_layout_ddl():
 def test_read_and_write_statements():
     assert BEGIN_READ_ONLY == "BEGIN TRANSACTION READ ONLY"
     assert R.explain_read("SELECT 1 -- c") == "EXPLAIN SELECT * FROM (\nSELECT 1 -- c\n) AS __check_binds__"
-    assert R.delete_all(T) == 'DELETE FROM "lake"."s"."t"'
+    assert R.create_or_replace_view(T, "SELECT 1 AS a -- c") == (
+        'CREATE OR REPLACE VIEW "lake"."s"."t" AS\nSELECT 1 AS a -- c'
+    )
     assert R.insert_select(T, ["a", "b%"], "src") == (
         'INSERT INTO "lake"."s"."t" ("a", "b%") SELECT "a", "b%" FROM "src"'
     )

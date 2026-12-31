@@ -1,12 +1,14 @@
 """Conformance tests for the engine contract.
 
-:class:`StartupConformance` and :class:`CheckBindsConformance`, which every
-adapter runs, :class:`QueryTimingConformance`, for an adapter that times its
+:class:`StartupConformance`, :class:`CheckBindsConformance` and
+:class:`LoadConformance`, which every adapter runs,
+:class:`QueryTimingConformance`, for an adapter that times its
 queries, plus one test class per
 capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
 :class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
-``StartupConformance``, ``CheckBindsConformance``, ``QueryTimingConformance`` when
+``StartupConformance``, ``CheckBindsConformance``, ``LoadConformance``,
+``QueryTimingConformance`` when
 it reports its queries through :func:`continuo_engine_contract.queries.timed_query`,
 and the classes for exactly the capabilities it declares,
 and runs them against its real engine; a bring-your-own adapter can do the same::
@@ -43,6 +45,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -55,6 +58,7 @@ from continuo_engine_contract.port import (
     DEPENDENT_KINDS,
     DROP_SEMANTICS,
     Dependents,
+    DependentsIntrospection,
 )
 from continuo_engine_contract.queries import (
     OTHER,
@@ -63,6 +67,7 @@ from continuo_engine_contract.queries import (
     TimedQuery,
     listening_to_queries,
 )
+from continuo_engine_contract.views import ViewDefinition
 
 # More rows than one insert statement carries in any shipped adapter (postgres
 # pages 1000 rows, trino batches 500), so an atomicity case spans statements.
@@ -361,7 +366,10 @@ class QueryTimingConformance(ConformanceBase):
 
     def _loaded_table(self, adapter: Any, schema: str) -> str:
         table = self.new_table(adapter, schema, COLUMNS)
-        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10), (2, "b", 20), (3, "c", None)]))
+        adapter.load(
+            schema, table, table_of(ARROW, [(1, "a", 10), (2, "b", 20), (3, "c", None)]),
+            columns=COLUMNS, config={},
+        )
         return table
 
     def test_a_read_is_one_select_timed_from_sent_to_last_row_back(self, adapter, schema):
@@ -380,7 +388,7 @@ class QueryTimingConformance(ConformanceBase):
     def test_a_write_names_its_table_and_the_rows_it_wrote(self, adapter, schema):
         table = self.new_table(adapter, schema, COLUMNS)
         rows = table_of(ARROW, [(1, "a", 10), (2, "b", 20), (3, "c", None)])
-        queries = self.heard(lambda: adapter.load(schema, table, rows))
+        queries = self.heard(lambda: adapter.load(schema, table, rows, columns=COLUMNS, config={}))
         written = [q for q in queries if q.table == f"{schema}.{table}" and q.rows == 3]
         if not written or any(q.failed for q in queries):
             raise AssertionError(f"no query on {schema}.{table} reports the 3 rows written: {queries}")
@@ -408,7 +416,7 @@ class QueryTimingConformance(ConformanceBase):
             adapter.fetch(read)
             with pytest.raises(Exception):
                 adapter.fetch(failing)
-            adapter.load(schema, table, row)
+            adapter.load(schema, table, row, columns=COLUMNS, config={})
 
         queries = self.heard(operations)
         leaked = [q for q in queries if "conf-secret" in repr(q)]
@@ -454,7 +462,7 @@ class IntrospectionConformance(ConformanceBase):
 
     def test_has_rows_of_a_table_that_holds_a_row_is_true(self, adapter, schema):
         table = self.new_table(adapter, schema, COLUMNS)
-        adapter.load(schema, table, table_of(ARROW, [(1, "a", None)]))
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", None)]), columns=COLUMNS, config={})
         if adapter.has_rows(schema, table) is not True:
             raise AssertionError("has_rows of a table that holds a row must be True")
 
@@ -462,6 +470,315 @@ class IntrospectionConformance(ConformanceBase):
         self.new_table(adapter, schema, COLUMNS)  # the schema exists; only the table is missing
         with pytest.raises(LookupError):
             adapter.has_rows(schema, f"conf_missing_{uuid.uuid4().hex[:8]}")
+
+
+def _column(name: str, type_: str, nullable: bool = True) -> dict[str, Any]:
+    return {"name": name, "type": type_, "nullable": nullable}
+
+
+def _money(precision: int, scale: int, *values: str | None) -> Any:
+    return pa.array(
+        [None if value is None else Decimal(value) for value in values], pa.decimal128(precision, scale)
+    )
+
+
+_ID = _column("id", "BIGINT", nullable=False)
+
+
+@dataclass(frozen=True)
+class ContractChange:
+    """A table's columns and rows before a contract change, and after it. Each side has ``id`` 1 (and 2)."""
+
+    before: list[dict[str, Any]]
+    old: dict[str, Any]
+    after: list[dict[str, Any]]
+    new: dict[str, Any]
+
+
+# Every way a contract's columns can change, each with rows only the new table can hold where there are any.
+CONTRACT_CHANGES: dict[str, ContractChange] = {
+    "a bigger number size, and a value that needs it": ContractChange(
+        [_ID, _column("v", "DECIMAL(6,2)")], {"id": [1], "v": _money(6, 2, "1.25")},
+        [_ID, _column("v", "DECIMAL(12,2)")], {"id": [1], "v": _money(12, 2, "1234567.89")},
+    ),
+    "a bigger number size, and small values": ContractChange(
+        [_ID, _column("v", "DECIMAL(6,2)")], {"id": [1], "v": _money(6, 2, "1.25")},
+        [_ID, _column("v", "DECIMAL(12,2)")], {"id": [1], "v": _money(12, 2, "2.50")},
+    ),
+    "a smaller number size": ContractChange(
+        [_ID, _column("v", "DECIMAL(12,2)")], {"id": [1], "v": _money(12, 2, "1234567.89")},
+        [_ID, _column("v", "DECIMAL(6,2)")], {"id": [1], "v": _money(6, 2, "2.50")},
+    ),
+    "a new column": ContractChange(
+        [_ID], {"id": [1]},
+        [_ID, _column("v", "VARCHAR(20)")], {"id": [1, 2], "v": ["a", None]},
+    ),
+    "a removed column": ContractChange(
+        [_ID, _column("v", "VARCHAR(20)")], {"id": [1], "v": ["a"]},
+        [_ID], {"id": [1, 2]},
+    ),
+    "a removed required column": ContractChange(
+        [_ID, _column("v", "VARCHAR(20)", nullable=False)], {"id": [1], "v": ["a"]},
+        [_ID], {"id": [1, 2]},
+    ),
+    "a number that becomes text": ContractChange(
+        [_ID, _column("v", "BIGINT")], {"id": [1], "v": [10]},
+        [_ID, _column("v", "VARCHAR(20)")], {"id": [1], "v": ["ten"]},
+    ),
+    "a text that becomes a number": ContractChange(
+        [_ID, _column("v", "VARCHAR(20)")], {"id": [1], "v": ["ten"]},
+        [_ID, _column("v", "BIGINT")], {"id": [1], "v": [10]},
+    ),
+    "a column that becomes required": ContractChange(
+        [_ID, _column("v", "BIGINT")], {"id": [1], "v": pa.array([None], pa.int64())},
+        [_ID, _column("v", "BIGINT", nullable=False)], {"id": [1], "v": [10]},
+    ),
+    "a column that becomes optional, and a missing value": ContractChange(
+        [_ID, _column("v", "BIGINT", nullable=False)], {"id": [1], "v": [10]},
+        [_ID, _column("v", "BIGINT")], {"id": [1], "v": pa.array([None], pa.int64())},
+    ),
+}
+
+
+class LoadConformance(ConformanceBase):
+    """For every adapter: ``load`` ends with exactly the table its columns describe, holding exactly its rows.
+
+    The shape of a table is read by :meth:`shape_of`, from ``table_columns``; an
+    adapter that is no ``TableIntrospection`` overrides it. The tables of a
+    schema are read by :meth:`relations_of`, from ``information_schema.tables``.
+    Views are created through :meth:`create_view_from`, and :meth:`catalog_of`
+    gives the first part of a three-part name.
+
+    What differs between engines is not checked here and belongs in the
+    adapter's own suite: the layout ``config`` gives the table, and what a
+    reader sees while a load runs.
+    """
+
+    def shape_of(self, adapter: Any, schema: str, table: str) -> list[tuple[str, bool, str]]:
+        """``(name, nullable, type)`` of each column of ``schema.table``, in name order."""
+        return sorted(
+            (column.name, column.nullable, column.data_type)
+            for column in adapter.table_columns(schema, table)
+        )
+
+    def relations_of(self, adapter: Any, schema: str) -> list[str]:
+        """The name of every table and view in *schema*, in name order."""
+        listed = adapter.fetch(
+            "SELECT table_name AS name FROM information_schema.tables "
+            f"WHERE table_schema = '{schema}'"
+        )
+        return sorted(row["name"] for row in listed.to_pylist())
+
+    def catalog_of(self, adapter: Any, schema: str) -> str:
+        """The catalog, or database, that holds *schema*, as a three-part name spells it."""
+        listed = adapter.fetch(
+            f"SELECT DISTINCT table_catalog AS name FROM information_schema.tables WHERE table_schema = '{schema}'"
+        )
+        (row,) = listed.to_pylist()
+        return row["name"]
+
+    def create_view_from(self, adapter: Any, view: ViewDefinition) -> None:
+        """Create *view* from its own SQL."""
+        adapter.fetch(f"CREATE VIEW {quote(view.schema)}.{quote(view.name)} AS {view.sql}")
+
+    def expect_shape(
+        self, adapter: Any, schema: str, table: str, columns: list[dict[str, Any]]
+    ) -> None:
+        """Fail unless ``schema.table`` has the columns, types and required columns of an empty table built from *columns*."""
+        empty = self.new_table(adapter, schema, columns)
+        actual, wanted = self.shape_of(adapter, schema, table), self.shape_of(adapter, schema, empty)
+        if actual != wanted:
+            raise AssertionError(
+                f"{schema}.{table} has the columns {actual} after load, "
+                f"and an empty table of the same contract has {wanted}"
+            )
+
+    def _view(self, schema: str, name: str, source_schema: str, source: str) -> ViewDefinition:
+        """A view of every column its source has when the view is created."""
+        return ViewDefinition(schema, name, f"SELECT * FROM {quote(source_schema)}.{quote(source)}")
+
+    def test_the_first_load_creates_the_table_and_its_schema(self, adapter, schema):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(
+            schema, table, table_of(ARROW, [(1, "a", 10), (2, "b", None)]), columns=COLUMNS, config={}
+        )
+        self.expect_rows(adapter, schema, table, NAMES, [(1, "a", 10), (2, "b", None)])
+        self.expect_shape(adapter, schema, table, COLUMNS)
+
+    def test_a_load_replaces_every_row(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10), (2, "b", 20)]), columns=COLUMNS, config={})
+        adapter.load(schema, table, table_of(ARROW, [(3, "c", 30)]), columns=COLUMNS, config={})
+        self.expect_rows(adapter, schema, table, NAMES, [(3, "c", 30)])
+        adapter.load(schema, table, table_of(ARROW, []), columns=COLUMNS, config={})
+        self.expect_rows(adapter, schema, table, NAMES, [])
+
+    @pytest.mark.parametrize("change", CONTRACT_CHANGES.values(), ids=CONTRACT_CHANGES)
+    def test_a_load_after_a_contract_change_builds_the_new_table(self, adapter, schema, change):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, pa.table(change.old), columns=change.before, config={})
+        data = pa.table(change.new)
+        adapter.load(schema, table, data, columns=change.after, config={})
+        self.expect_shape(adapter, schema, table, change.after)
+        names = [column["name"] for column in change.after]
+        rows = [tuple(row[name] for name in names) for row in data.to_pylist()]
+        self.expect_rows(adapter, schema, table, names, rows)
+
+    def test_repeated_loads_leave_the_same_columns_and_no_other_table(self, adapter, schema):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        for run in range(3):
+            adapter.load(schema, table, table_of(ARROW, [(run, "a", 10)]), columns=COLUMNS, config={})
+        if self.relations_of(adapter, schema) != [table]:
+            raise AssertionError(
+                f"three loads of {schema}.{table} left {self.relations_of(adapter, schema)}"
+            )
+        self.expect_shape(adapter, schema, table, COLUMNS)
+
+    def test_a_load_that_fails_leaves_the_old_table_and_the_next_one_succeeds(self, adapter, schema):
+        """More rows than one insert statement carries, into new columns; the last violates NOT NULL."""
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        before = [_ID, _column("score", "BIGINT")]
+        adapter.load(schema, table, pa.table({"id": [1], "score": [10]}), columns=before, config={})
+        with pytest.raises(Exception):
+            adapter.load(schema, table, table_of(ARROW, bulk_rows(100)), columns=COLUMNS, config={})
+        self.expect_rows(adapter, schema, table, ("id", "score"), [(1, 10)])
+        self.expect_shape(adapter, schema, table, before)
+        adapter.load(schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={})
+        self.expect_rows(adapter, schema, table, NAMES, [(2, "b", 20)])
+        left = [name for name in self.relations_of(adapter, schema) if not name.startswith("conf_")]
+        if left:
+            raise AssertionError(f"a failed load and the next one left {left} in {schema}")
+
+    def test_a_load_names_its_columns(self, adapter, schema):
+        """The data's column order need not match the contract's."""
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        reordered = pa.table({"score": [10], "name": ["a"], "id": [1]})
+        adapter.load(schema, table, reordered, columns=COLUMNS, config={})
+        self.expect_rows(adapter, schema, table, NAMES, [(1, "a", 10)])
+
+    def test_a_load_quotes_awkward_identifiers(self, adapter, schema):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        for row in [(1, "x", 5), (2, "y", None)]:
+            adapter.load(schema, table, table_of(AWKWARD_ARROW, [row]), columns=AWKWARD_COLUMNS, config={})
+            self.expect_rows(adapter, schema, table, AWKWARD_NAMES, [row])
+
+    def test_an_owned_view_shows_the_new_columns_and_so_does_a_view_on_it(self, adapter, schema):
+        """The views are given outermost first, and one is in another schema."""
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        other = f"conf_other_{uuid.uuid4().hex[:8]}"
+        inner = self._view(schema, f"{table}_inner", schema, table)
+        outer = self._view(other, f"{table}_outer", schema, inner.name)
+        adapter.load(schema, table, pa.table({"id": [1], "v": [10]}), columns=[_ID, _column("v", "BIGINT")], config={})
+        adapter.ensure_schema(other)
+        try:
+            self.create_view_from(adapter, inner)
+            self.create_view_from(adapter, outer)
+            adapter.load(
+                schema, table, pa.table({"id": [2], "v": ["two"], "added": [20]}),
+                columns=[_ID, _column("v", "VARCHAR(20)"), _column("added", "BIGINT")],
+                config={}, views=[outer, inner],
+            )
+            for view in (inner, outer):
+                self.expect_rows(adapter, view.schema, view.name, ("id", "v", "added"), [(2, "two", 20)])
+        finally:
+            adapter.drop_schema(other)
+
+    def test_owned_views_that_name_the_catalog_are_created_in_their_order(self, adapter, schema):
+        """dbt writes every name with its catalog; the views are given outermost first."""
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        within = f"{quote(self.catalog_of(adapter, schema))}.{quote(schema)}"
+        sources = [table, *(f"{table}_{n}" for n in range(3))]
+        views = [
+            ViewDefinition(schema, name, f"SELECT * FROM {within}.{quote(source)}")
+            for source, name in zip(sources, sources[1:])
+        ]
+        for view in views:
+            self.create_view_from(adapter, view)
+        adapter.load(
+            schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={}, views=views[::-1]
+        )
+        for view in views:
+            self.expect_rows(adapter, schema, view.name, NAMES, [(2, "b", 20)])
+
+    def test_an_owned_view_that_is_not_below_the_table_is_left_alone(self, adapter, schema):
+        """One reads another table, and one does not exist: neither is created."""
+        table, elsewhere = f"conf_{uuid.uuid4().hex[:12]}", self.new_table(adapter, schema, COLUMNS)
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        unrelated = self._view(schema, f"{table}_unrelated", schema, elsewhere)
+        self.create_view_from(adapter, unrelated)
+        adapter.load(
+            schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={},
+            views=[
+                self._view(schema, unrelated.name, schema, table),
+                self._view(schema, f"{table}_absent", schema, table),
+            ],
+        )
+        self.expect_rows(adapter, schema, unrelated.name, NAMES, [])
+        if f"{table}_absent" in self.relations_of(adapter, schema):
+            raise AssertionError(f"load created {schema}.{table}_absent, which did not exist")
+
+    def test_a_view_that_is_not_owned_goes_with_the_table_only_where_a_drop_cascades(
+        self, adapter, schema, caplog
+    ):
+        """And where it goes, the log says so: whoever made it learns it from nothing else."""
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        view = self._view(schema, f"{table}_hand", schema, table)
+        self.create_view_from(adapter, view)
+        owners = [found.owner for found in adapter.dependents(schema, table).objects] if isinstance(
+            adapter, DependentsIntrospection) else []
+        with caplog.at_level("INFO"):
+            adapter.load(schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={})
+        if type(adapter).drop_semantics == "late_binding":
+            self.expect_rows(adapter, schema, view.name, NAMES, [(2, "b", 20)])
+            return
+        if view.name in self.relations_of(adapter, schema):
+            raise AssertionError(f"{schema}.{view.name} is still there after the table it reads was dropped")
+        logged = [record.getMessage() for record in caplog.records]
+        said = ("view", schema, view.name, *owners)
+        if not any(all(word in line for word in said) for line in logged):
+            raise AssertionError(f"load deleted {schema}.{view.name}, and no log line holds all of {said}: {logged}")
+
+    @pytest.mark.parametrize("column_type,config", [
+        ("BIGINT) --", {}), ("NOSUCHTYPE", {}), ("BIGINT", {"no_such_key": 1}),
+    ])
+    def test_a_type_or_config_the_engine_does_not_know_is_refused_before_anything_changes(
+        self, adapter, schema, column_type, config
+    ):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        with pytest.raises(ValueError):
+            adapter.load(
+                schema, table, pa.table({"id": [2]}),
+                columns=[{**_ID, "type": column_type}], config=config,
+            )
+        self.expect_rows(adapter, schema, table, NAMES, [(1, "a", 10)])
+        if self.relations_of(adapter, schema) != [table]:
+            raise AssertionError(f"a refused load left {self.relations_of(adapter, schema)} in {schema}")
+
+    def test_an_owned_view_that_cannot_be_created_fails_the_load_by_name(self, adapter, schema):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, pa.table({"id": [1], "v": [10]}), columns=[_ID, _column("v", "BIGINT")], config={})
+        view = ViewDefinition(
+            schema, f"{table}_view", f"SELECT {quote('v')} FROM {quote(schema)}.{quote(table)}"
+        )
+        self.create_view_from(adapter, view)
+        with pytest.raises(Exception, match=view.name):
+            adapter.load(schema, table, pa.table({"id": [2]}), columns=[_ID], config={}, views=[view])
+
+    def test_an_owned_view_that_is_not_one_read_is_refused_before_anything_changes(self, adapter, schema):
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", 10)]), columns=COLUMNS, config={})
+        ref = f"{quote(schema)}.{quote(table)}"
+        view = self._view(schema, f"{table}_view", schema, table)
+        self.create_view_from(adapter, view)
+        stacked = ViewDefinition(schema, view.name, f"SELECT * FROM {ref}; DROP TABLE {ref}")
+        with pytest.raises(ValueError, match=view.name):
+            adapter.load(
+                schema, table, table_of(ARROW, [(2, "b", 20)]), columns=COLUMNS, config={}, views=[stacked]
+            )
+        self.expect_rows(adapter, schema, table, NAMES, [(1, "a", 10)])
 
 
 class AppendConformance(ConformanceBase):

@@ -80,7 +80,7 @@ class TableLayout:
 
         *column_types* maps each declared column to its contract type, or to
         ``None`` when only the names are known (the harness's early hook): the
-        time-transform type check is then deferred to ``ensure_table``.
+        time-transform type check is then deferred to ``load`` and ``ensure_table``.
         """
         if config is None:
             return cls.empty()

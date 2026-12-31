@@ -26,11 +26,98 @@ only on a missing one: Postgres checks that right before it looks for the
 schema, so `CREATE SCHEMA IF NOT EXISTS` alone would fail for it either way.
 
 The connection runs with `autocommit = True`; every method owns its
-transaction explicitly. `load()` and `ensure_table()` open an explicit
-`BEGIN` around their statements and `COMMIT`/`ROLLBACK` themselves, so a
-mid-sequence failure leaves no partial change. `fetch()` executes a single
+transaction explicitly. `load()` and `ensure_table()` run their statements
+between their own `BEGIN` and `COMMIT` or `ROLLBACK`, so a mid-sequence failure
+leaves no partial change. `fetch()` executes a single
 read and commits (or rolls back on error), never leaving an open transaction
 dangling.
+
+## A load builds a new table
+
+`load()` replaces the table of a `replace` node in one transaction, always `READ COMMITTED`:
+
+1. create the new table from the contract under a private name
+   (`__continuo_new_<token>`), insert every row, then create the `indexes` of
+   the `config` under private names, because the old table still holds theirs
+   (and an index built after the rows takes half the time);
+2. take a transaction advisory lock on the table's name, so two loads of one table
+   never swap at once;
+3. lock the other tables with a policy that reads the old table, the owned views below
+   it, outermost first, and the table itself, then read what depends on it, and the
+   rights and policies, so a right revoked, a policy set or a view made while the load
+   waited for a reader counts;
+4. drop the old table with `DROP TABLE ... CASCADE`;
+5. rename the new table and its indexes, give the table its rights, and create
+   the owned views and the policies again.
+
+Readers use the old table until step 3 and wait from there to the commit: about ten
+milliseconds, and more with many owned views (0.3 s with 40).
+
+### Beside readers
+
+A transaction that has already read the table makes the load wait until it ends, and
+new readers queue behind the load for that time, as they do behind a `TRUNCATE`. The
+rows are in the new table by then, so only the swap is done again.
+
+A load often needs more than one lock: the table, the owned views, and what people made
+by hand on the table. When a reader holds one of them and asks for another that the load
+holds, neither can go on, and postgres ends one of the two with `deadlock detected`. So
+that this is not the reader, the load gives way:
+
+- It waits without a limit only for its first lock, when it holds none.
+- While it holds a lock, it waits for the next one for less than `deadlock_timeout`,
+  and not at all when a session that holds the next one already waits for the load. A
+  session with a `GRANT` or `REVOKE` on the table that is not committed yet counts too.
+- When it gives way it lets go of every lock and logs a WARNING (`another session uses
+  sales.orders, so the swap of the new table sales.orders waits (attempt 1)`). The next
+  try starts with the lock that was busy. It cannot wait in line for what a person made by
+  hand or for a right, so it pauses before the next try, for 0.1 s up to 5 s.
+- After a minute and ten tries it waits twice as long in each new try, so that it gets its
+  turn among readers that never pause. Only then can postgres end a reader: one that holds
+  one of these locks and asks for another.
+- A login with a `lock_timeout` of its own fails the load when it has waited that long for
+  one thing, and the old table stays.
+
+What another session does between the read of step 3 and the end of the drop, some
+milliseconds later, can go unseen: a `REVOKE` of a right on one column is not carried
+over, and a view made then on a view made by hand is deleted and not logged. After the
+minute above the drop can wait for a reader for seconds, and this gap is as long. A
+`REVOKE` on the whole table or view is never lost: it counts, or it fails with an error.
+
+What the new table keeps of the old one:
+
+- its owner, table rights and column rights, `WITH GRANT OPTION` included, and no
+  others: the schema's default privileges add none;
+- row-level security, forced or not, and every policy, also a policy of another
+  table that reads this one;
+- for each owned view its owner, rights and options, such as
+  `security_barrier`.
+
+One of these that cannot be carried over fails the load by name, and the old table
+stays: a policy or a right on a column that is gone, a policy that reads this table on
+a table of another login (only that login can create it; drop it, or make the node's login
+a member of its role), or an owner that may not create tables in the schema.
+
+What it does not keep: comments, statistics, storage parameters, and indexes,
+constraints or triggers the contract does not name. Every object that reads the
+table and is no owned view goes with the `CASCADE`, whoever owns it. Another table, or a
+composite type, that has a column of this table's row type loses that column and stays.
+The load logs one WARNING for each deleted object or column (`deleted view desk.totals
+(owner ana), and did not create it again: ...`), and for each part that somebody added to the
+table or to an owned view: an index, constraint, trigger, rule, default or statistics
+object, and the table's place in a publication or under a parent table.
+
+An owned view that reads a view made by hand on the table cannot be created, because that view
+is gone, so the load fails and names it. An index `name` that another table of the schema
+has fails the load too: such names are unique in a schema.
+
+The login must own the table and the owned views below it, or be a member of the role that
+does, and have `CREATE` on the schema. A query with an older snapshot that reaches the
+table only after the load finds it empty, as after a `TRUNCATE`: a
+`REPEATABLE READ` transaction that reads the table for the first time, or a `STABLE`
+function that waited for the swap.
+
+## Dependents of a table
 
 `PostgresAdapter` declares `drop_semantics = "cascade"` and is a
 `DependentsIntrospection`: `dependents(schema, table)` lists every object a
@@ -76,6 +163,8 @@ verified against a postgres:18.3 server by pointing the suite at it with
 `VR_IT_PG_PORT` (host `localhost`, database `warehouse`, user and password
 `continuo`).
 
+## Indexes
+
 The `config:` index vocabulary is the union of the two vocabularies this
 adapter inherited from the merge: `columns`, `unique`, `type`, and `name`,
 with the strictest check from each side applied. The derived index name is
@@ -87,10 +176,15 @@ intended.
 
 Verification tier: unit tests are mock-free pure-logic tests (type-grammar
 validation, Arrow table construction from rows); DDL/transactional behavior
-(schema/table creation, load truncate+insert+rollback, validation DDL) is
-verified against a live postgres:16 engine in
-`tests/test_integration_runtime_postgres.py` and
+(schema/table creation, a load and what it keeps, deletes and leaves behind,
+validation DDL) is verified against a live postgres:16 engine in
+`tests/test_integration_runtime_postgres.py`,
+`tests/test_integration_postgres_replace.py` (with a login that is no superuser) and
 `tests/test_integration_postgres_validation.py`.
+
+The code: `adapter.py` holds the adapter, `swap.py` the swap of a load (steps 2
+to 5 above), `locks.py` the locks it takes beside readers, `rights.py` the rights and
+policies it carries over, and `dependents.py` the walk over `pg_depend`.
 
 ## Query times
 

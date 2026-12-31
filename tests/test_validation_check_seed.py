@@ -35,7 +35,9 @@ class _MemoryTables(TableIntrospection):
             "columns": [(c["name"], c.get("nullable", True), c["type"]) for c in columns], "rows": 0,
         })
 
-    def load(self, schema, table, data):
+    def load(self, schema, table, data, *, columns, config, views=()):
+        self.tables.pop(f"{schema}.{table}", None)
+        self.ensure_table(schema, table, columns, config=config)
         self._table(schema, table)["rows"] = data.num_rows
 
     def drop_schema(self, schema):

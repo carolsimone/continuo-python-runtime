@@ -9,10 +9,10 @@ import pytest
 
 from continuo_postgres_adapter.adapter import (
     PostgresAdapter,
-    _dependent_kind,
     _index_name,
     _validated_indexes,
 )
+from continuo_postgres_adapter.dependents import dependent_kind
 
 
 def test_required_env_names_connection_vars():
@@ -217,4 +217,4 @@ def test_an_explicit_name_admits_two_access_methods_over_one_column_set():
     ("pg_class", "t", "other"),
 ])
 def test_dependent_kind_maps_each_catalog_row(catalog, subkind, kind):
-    assert _dependent_kind(catalog, subkind) == kind
+    assert dependent_kind(catalog, subkind) == kind

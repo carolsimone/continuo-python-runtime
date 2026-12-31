@@ -188,6 +188,9 @@ class DdlRenderer:
     def drop_table_if_exists(self, table: QualifiedTable) -> str:
         return f"DROP TABLE IF EXISTS {self.table_ref(table)}"
 
+    def create_or_replace_view(self, view: QualifiedTable, select_sql: str) -> str:
+        return f"CREATE OR REPLACE VIEW {self.table_ref(view)} AS\n{select_sql}"
+
     def drop_view(self, view: QualifiedTable) -> str:
         return f"DROP VIEW {self.table_ref(view)}"
 
@@ -224,9 +227,6 @@ class DdlRenderer:
 
     def explain_read(self, sql: str) -> str:
         return f"EXPLAIN SELECT * FROM (\n{sql}\n) AS __check_binds__"
-
-    def delete_all(self, table: QualifiedTable) -> str:
-        return f"DELETE FROM {self.table_ref(table)}"
 
     def has_rows(self, table: QualifiedTable) -> str:
         return f"SELECT 1 FROM {self.table_ref(table)} LIMIT 1"

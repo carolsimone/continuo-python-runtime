@@ -5,7 +5,9 @@ contracts in ``CONTRACT_DIR`` (one ``*.odcs.yaml`` file per node), selects
 the node, loads and executes its script inside a
 :class:`~continuo_python_runtime.context.RunContext`, conforms the result to
 the declared schema, and writes it through the runtime adapter with the
-node's ``mode_type``: ``load`` (replace), ``append`` or ``upsert``. Exactly one
+node's ``mode_type``: ``load`` (replace), which builds the node's table from its
+contract on every run, or ``append`` or ``upsert``, which keep the table and its
+rows. Exactly one
 sentinel-framed result block is printed to stdout per run; every other
 diagnostic goes to stderr via ``logging``.
 """
@@ -31,6 +33,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     discover_adapter,
 )
 from continuo_engine_contract.result import result_block  # type: ignore[import-untyped]
+from continuo_engine_contract.views import ViewDefinition  # type: ignore[import-untyped]
 
 from continuo_python_runtime.conform import conform, to_arrow
 from continuo_python_runtime.content_check import check_image_contract
@@ -48,6 +51,7 @@ from continuo_python_runtime.errors import (
     ScriptError,
 )
 from continuo_python_runtime.node_telemetry import node_telemetry
+from continuo_python_runtime.owned_views import load_owned_views
 from continuo_python_runtime.shape import shape_diff
 
 logger = logging.getLogger("continuo_python_runtime.harness")
@@ -191,9 +195,9 @@ def _execute_script(module: ModuleType, ctx: RunContext) -> Any:
 def _validate_config_early(adapter: Any, node: Node) -> None:
     """Check ``node.config`` against the engine's vocabulary before anything runs.
 
-    ``ensure_table`` validates ``config`` too and stays the enforcement point —
-    but it is called *after* the script has executed and its result has been
-    conformed, so a single typo (``config: {index: [...]}``) burned the whole
+    ``load`` and ``ensure_table`` validate ``config`` too and stay the
+    enforcement point — but they are called *after* the script has executed and
+    its result has been conformed, so a single typo (``config: {index: [...]}``) burned the whole
     node run before failing. This is the tripwire that fails it in the first
     second instead. `continuo-runtime validate` cannot do it earlier still: it
     runs on a domain repo's CI runner, where no engine adapter is installed at
@@ -203,11 +207,11 @@ def _validate_config_early(adapter: Any, node: Node) -> None:
     the abstract ``WarehouseAdapter`` in ``continuo-engine-contract``
     does not declare it (this repo ships the harness and both adapters as one
     coordinated release), and an adapter without it loses only earliness —
-    ``ensure_table`` still fails closed on the same config.
+    ``load`` and ``ensure_table`` still fail closed on the same config.
 
     Raises:
         LoadError: If the adapter rejects the config, matching how a rejection
-            from ``ensure_table`` surfaces.
+            from ``load`` or ``ensure_table`` surfaces.
     """
     validate = getattr(adapter, "validate_config", None)
     if validate is None:
@@ -262,16 +266,49 @@ _PRODUCERS: dict[
 }
 
 
-def _write_replace(adapter: Any, schema: str, table: str, data: Any, key: tuple[str, ...]) -> None:
-    adapter.load(schema, table, data)
+@dataclass(frozen=True)
+class _Write:
+    """One run's rows and the table they go to: ``schema.table``, as *node*'s contract describes it.
+
+    *views* are the owned views, for a mode that builds the table again.
+    """
+
+    adapter: Any
+    node: Node
+    schema: str
+    table: str
+    data: Any
+    views: tuple[ViewDefinition, ...] = ()
+
+    @property
+    def columns(self) -> list[dict[str, Any]]:
+        return [
+            {"name": c.name, "type": c.type, "nullable": c.nullable} for c in self.node.output_columns
+        ]
 
 
-def _write_append(adapter: Any, schema: str, table: str, data: Any, key: tuple[str, ...]) -> None:
-    adapter.append(schema, table, data)
+def _write_replace(write: _Write) -> None:
+    """Build the node's table from its contract, holding exactly this run's rows."""
+    write.adapter.load(
+        write.schema, write.table, write.data,
+        columns=write.columns, config=write.node.config, views=write.views,
+    )
 
 
-def _write_upsert(adapter: Any, schema: str, table: str, data: Any, key: tuple[str, ...]) -> None:
-    adapter.upsert(schema, table, data, key)
+def _write_append(write: _Write) -> None:
+    write.adapter.ensure_table(write.schema, write.table, write.columns, config=write.node.config)
+    _check_shape(write)
+    write.adapter.append(write.schema, write.table, write.data)
+
+
+def _write_upsert(write: _Write) -> None:
+    # The key is spelled exactly as in output_columns (the loader enforces it).
+    key = write.node.primary_key
+    write.adapter.ensure_table(
+        write.schema, write.table, write.columns, config=write.node.config, primary_key=key
+    )
+    _check_shape(write)
+    write.adapter.upsert(write.schema, write.table, write.data, key)
 
 
 @dataclass(frozen=True)
@@ -279,19 +316,21 @@ class _Writer:
     """How one ``mode_type`` is written.
 
     ``capability`` is the engine-contract interface the adapter must declare
-    (``None``: every ``WarehouseAdapter`` can, through ``load``). Every
-    capability extends ``TableIntrospection``, so a capability-gated write is
-    also a shape-checked one.
+    (``None``: every ``WarehouseAdapter`` can, through ``load``).
+    ``builds_table`` says that every run builds the table again, and with it the
+    owned views on it; the other modes keep the table and its rows, so
+    they create it when it is missing and check its shape before they write.
     """
 
     capability: type | None
-    write: Callable[[Any, str, str, Any, tuple[str, ...]], None]
+    write: Callable[[_Write], None]
+    builds_table: bool = False
 
 
 # One entry per mode_type, beside _PRODUCERS: a new mode is one capability
 # interface in the engine contract plus one entry here.
 _WRITERS: dict[str, _Writer] = {
-    "replace": _Writer(capability=None, write=_write_replace),
+    "replace": _Writer(capability=None, write=_write_replace, builds_table=True),
     "append": _Writer(capability=AppendCapable, write=_write_append),
     "upsert": _Writer(capability=UpsertCapable, write=_write_upsert),
 }
@@ -313,22 +352,23 @@ def _writer_for(adapter: Any, node: Node) -> _Writer:
     return writer
 
 
-def _check_shape(adapter: Any, node: Node, schema: str, table: str) -> None:
+def _check_shape(write: _Write) -> None:
     """Fail unless the live target table still has the node's declared shape.
 
     Runs before an append or upsert only: those keep earlier rows, so a table
     whose columns or nullability drifted (changed outside the contract, or
     created before the release check recorded shapes) must not be written. It
     inspects the table actually written -- ``TARGET_SCHEMA.TABLE_NAME`` -- not
-    ``node.relation``.
+    ``node.relation``. Every capability those modes need extends
+    ``TableIntrospection``, so the adapter can always report the columns.
 
     Raises:
         LoadError: Naming every missing column, unexpected column and
             nullability mismatch.
     """
-    diff = shape_diff(node.output_columns, adapter.table_columns(schema, table))
+    diff = shape_diff(write.node.output_columns, write.adapter.table_columns(write.schema, write.table))
     if diff:
-        raise LoadError(diff.message(f"{schema}.{table}"))
+        raise LoadError(diff.message(f"{write.schema}.{write.table}"))
 
 
 def run_node(
@@ -343,6 +383,10 @@ def run_node(
 
     ``reader`` is threaded into the python-csv producer instead of letting
     it pick a reader via ``reader_for``; the script producer ignores it.
+
+    ``OWNED_VIEWS_PATH`` names a local file with the owned views, which
+    a ``replace`` node's load creates again on the new table
+    (:mod:`continuo_python_runtime.owned_views`); the other modes ignore it.
 
     With ``CONTINUO_NODE_TELEMETRY_FOLDER`` in ``env``, the run writes node
     telemetry there, from connecting to the warehouse until the connection is
@@ -400,29 +444,14 @@ def _run_node(
 
         _validate_config_early(active_adapter, node)
         writer = _writer_for(active_adapter, node)
+        views = load_owned_views(env) if writer.builds_table else ()
 
         table = _PRODUCERS[node.kind](node, active_adapter, app_root, reader, code_starts)
 
         conformed = conform(table, node.output_columns, node.extra_columns)
 
-        columns = [
-            {"name": c.name, "type": c.type, "nullable": c.nullable}
-            for c in node.output_columns
-        ]
-        # Spelled exactly as in output_columns (the loader enforces it). Empty
-        # for every mode but upsert, so primary_key reaches ensure_table only
-        # for upsert nodes.
-        key = node.primary_key
         try:
-            if key:
-                active_adapter.ensure_table(
-                    target_schema, table_name, columns, config=node.config, primary_key=key
-                )
-            else:
-                active_adapter.ensure_table(target_schema, table_name, columns, config=node.config)
-            if writer.capability is not None:
-                _check_shape(active_adapter, node, target_schema, table_name)
-            writer.write(active_adapter, target_schema, table_name, conformed, key)
+            writer.write(_Write(active_adapter, node, target_schema, table_name, conformed, views))
         except HarnessError:
             raise
         except DuplicateKeyError as exc:

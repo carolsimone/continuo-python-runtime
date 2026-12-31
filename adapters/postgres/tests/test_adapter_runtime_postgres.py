@@ -1,9 +1,10 @@
 """Unit tests for the postgres adapter's data-plane half — pure-logic, mock-free.
 
-Transactional/live DDL behavior (load's TRUNCATE + batched insert +
+Transactional/live DDL behavior (the new table a load builds and swaps in,
 rollback-on-error, the psycopg2 connection built by from_env, and DDL validity
 against a real server) is verified against a live postgres engine in
-test_integration_runtime_postgres.py, not with mocked cursors/connections here.
+test_integration_runtime_postgres.py and
+test_integration_postgres_replace.py, not with mocked cursors/connections here.
 
 ``ensure_table``'s ``config`` handling — the fail-closed vocabulary
 enforcement this module adds — is a different kind of thing to test: what
@@ -24,6 +25,7 @@ from typing import Any
 import pyarrow as pa
 import pytest
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
+from continuo_engine_contract.views import ViewDefinition
 
 import continuo_postgres_adapter.adapter as adapter_module
 
@@ -512,7 +514,7 @@ def test_ensure_table_bad_column_type_still_rejects_and_emits_no_ddl():
 
 # --- validate_config: the harness's early tripwire ---
 #
-# ensure_table stays the enforcement point; validate_config only lets the
+# load and ensure_table stay the enforcement point; validate_config only lets the
 # harness reject a bad config in the first second of a run instead of after
 # the script has already computed its whole result. It reuses
 # _validated_indexes, so it cannot drift from what ensure_table enforces.
@@ -557,16 +559,16 @@ def test_config_validation_survives_a_second_recognized_top_level_key(monkeypatc
     assert conn.committed  # DDL ran; no KeyError on the way in
 
 
-def test_load_of_zero_rows_truncates_in_one_explicit_transaction():
-    """load's transaction shape, pinned across the insert-path refactor."""
+@pytest.mark.parametrize("contract, match", [
+    ({"columns": [{"name": "id", "type": "NOT_A_TYPE"}], "config": {}}, "NOT_A_TYPE"),
+    ({"columns": _ONE_COL, "config": {"index": []}}, "index"),
+    ({"columns": _ONE_COL, "config": {}, "views": [ViewDefinition("s", "v", "DROP TABLE s.t")]}, r"view s\.v"),
+])
+def test_load_checks_the_types_the_config_and_the_views_before_it_sends_anything(contract, match):
     conn = _FakeConnection()
-    PostgresAdapter(conn).load("s", "t", pa.table({"id": pa.array([], pa.int64())}))
-    (cur,) = conn.cursors
-    assert cur.statements == [
-        "BEGIN",
-        pg_sql.SQL("TRUNCATE {}.{}").format(pg_sql.Identifier("s"), pg_sql.Identifier("t")),
-        "COMMIT",
-    ]
+    with pytest.raises(ValueError, match=match):
+        PostgresAdapter(conn).load("s", "t", pa.table({"id": [1]}), **contract)
+    assert conn.cursors == []
 
 
 def test_append_of_zero_rows_opens_no_transaction():

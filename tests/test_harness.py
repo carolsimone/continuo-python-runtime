@@ -16,7 +16,7 @@ from continuo_python_runtime.harness import (
     run_node,
     select_node,
 )
-from tests.conftest import NODE_T, NODE_T_BOUND, FakeWarehouseAdapter
+from tests.conftest import NODE_T, NODE_T_BOUND, FakeAppendAdapter, FakeWarehouseAdapter
 from tests.odcs_builder import write_contract
 
 
@@ -38,7 +38,7 @@ def test_success_emits_single_sentinel_block(harness_repo, capsys):
     body = json.loads(out.split("BEGIN===\n")[1].split("\n===CONTINUO")[0])
     assert body["status"] == "success"
     assert ad.loaded[0:2] == ("analytics", "t")
-    assert ad.ensured is not None
+    assert ad.loads[0]["columns"] == [{"name": "id", "type": "INTEGER", "nullable": False}]
 
 
 SMOKE_NODE = Path(__file__).resolve().parent / "smoke" / "node_smoke"
@@ -60,7 +60,6 @@ def test_run_node_runs_the_smoke_node_from_its_odcs_file(capsys):
     body = json.loads(out.split("BEGIN===\n")[1].split("\n===CONTINUO")[0])
     assert body["status"] == "success"
     assert body["message"] == "rows=3"
-    assert adapter.ensured[:2] == ("analytics", "smoke")
     assert adapter.loaded[:2] == ("analytics", "smoke")
     assert adapter.loaded[2].num_rows == 3
 
@@ -108,7 +107,7 @@ def test_script_exception_is_script_error(harness_repo, capsys):
 
 def test_load_failure_is_load_error(harness_repo, capsys):
     class BadLoad(FakeWarehouseAdapter):
-        def load(self, schema, table, data):
+        def load(self, schema, table, data, **contract):
             raise RuntimeError("disk full")
 
     ad = BadLoad({"select id from analytics.a": pa.table({"id": [1]})})
@@ -289,25 +288,28 @@ def test_adapter_close_called_on_failure(harness_repo, capsys):
     assert ad.closed is True
 
 
-def test_harness_passes_node_config_through_to_ensure_table(tmp_path, capsys):
-    """The harness threads node.config to ensure_table unconditionally, as a keyword."""
+@pytest.mark.parametrize("mode, adapter_class, config_of", [
+    ("replace", FakeWarehouseAdapter, lambda ad: ad.loads[0]["config"]),
+    ("append", FakeAppendAdapter, lambda ad: ad.ensured_config),
+])
+def test_harness_passes_node_config_to_the_call_that_builds_the_table(mode, adapter_class, config_of, tmp_path):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "t.py").write_text("def run(ctx):\n    return ctx.read('ids')\n")
-    write_contract(tmp_path / "contracts", **NODE_T, config={"indexes": [{"columns": ["id"]}]})
-    ad = FakeWarehouseAdapter({"select id from analytics.a": pa.table({"id": [1]})})
+    write_contract(tmp_path / "contracts", **NODE_T, mode_type=mode, config={"indexes": [{"columns": ["id"]}]})
+    ad = adapter_class({"select id from analytics.a": pa.table({"id": [1]})})
     assert run_node(_env(tmp_path), adapter=ad) == 0
-    assert ad.ensured_config == {"indexes": [{"columns": ["id"]}]}
+    assert config_of(ad) == {"indexes": [{"columns": ["id"]}]}
 
 
-def test_ensure_table_value_error_surfaces_as_load_error(harness_repo, capsys):
+def test_a_value_error_from_load_surfaces_as_load_error(harness_repo, capsys):
     """A ValueError from an adapter's config validation surfaces as LoadError.
 
-    This is the runtime fail-closed behavior: ensure_table's config rejection
-    is a plain ValueError, and run_node's try/except around ensure_table/load
-    converts any non-HarnessError into LoadError for the sentinel block.
+    This is the runtime fail-closed behavior: load's config rejection is a
+    plain ValueError, and run_node's try/except around the write converts any
+    non-HarnessError into LoadError for the sentinel block.
     """
     class BadConfigAdapter(FakeWarehouseAdapter):
-        def ensure_table(self, schema, table, columns, *, config):
+        def load(self, schema, table, data, *, columns, config, views=()):
             raise ValueError("unrecognized config key: 'sortkey'")
 
     ad = BadConfigAdapter({"select id from analytics.a": pa.table({"id": [1]})})
@@ -658,7 +660,7 @@ def test_run_node_on_csv_node_never_calls_load_script(monkeypatch, tmp_path, cap
     assert run_node(env, adapter=ad, reader=reader) == 0
     out = capsys.readouterr().out
     assert out.count("===CONTINUO_VALIDATION_RESULT_BEGIN===") == 1
-    assert ad.ensured is not None
+    assert ad.loads[0]["config"] == {}
     assert ad.loaded is not None
     assert ad.loaded[0:2] == ("analytics", "orders_csv")
     assert ad.loaded[2].num_rows == 2
@@ -733,7 +735,7 @@ def test_a_refused_warehouse_connection_is_logged_with_its_cause(monkeypatch, ha
 
 def _write_failure(repo):
     class BadLoad(FakeWarehouseAdapter):
-        def load(self, schema, table, data):
+        def load(self, schema, table, data, **contract):
             raise RuntimeError("disk full")
 
     return BadLoad({"select id from analytics.a": pa.table({"id": [1]})})

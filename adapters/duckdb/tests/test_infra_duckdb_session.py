@@ -90,13 +90,13 @@ def test_every_operation_redacts_every_spelling(spelling):
         "create_schema_if_not_exists": lambda s: s.create_schema_if_not_exists(Identifier("s")),
         "drop_schema_cascade": lambda s: s.drop_schema_cascade(Identifier("s")),
         "table_exists": lambda s: s.table_exists(T),
-        "delete_all": lambda s: s.delete_all(T),
+        "drop_table_if_exists": lambda s: s.drop_table_if_exists(T),
         "fetch_arrow": lambda s: s.fetch_arrow("SELECT 1"),
         "explain_read": lambda s: s.explain_read("SELECT 1"),
     }
     prefixes = {
         "create_schema_if_not_exists": "CREATE SCHEMA", "drop_schema_cascade": "DROP SCHEMA",
-        "table_exists": "SELECT schema_name", "delete_all": "DELETE", "fetch_arrow": "SELECT 1",
+        "table_exists": "SELECT schema_name", "drop_table_if_exists": "DROP TABLE", "fetch_arrow": "SELECT 1",
         "explain_read": "EXPLAIN",
     }
     for name, operation in operations.items():
@@ -142,26 +142,26 @@ def test_a_failed_drop_schema_still_returns_to_the_lake_and_is_redacted():
 
 def test_exception_type_is_preserved_with_a_duckdb_error_fallback():
     session, connection = make_session()
-    connection.errors["DELETE"] = leaky(duckdb.CatalogException, PASSWORD)
+    connection.errors["DROP TABLE"] = leaky(duckdb.CatalogException, PASSWORD)
     with pytest.raises(duckdb.CatalogException):
-        session.delete_all(T)
+        session.drop_table_if_exists(T)
 
     class Odd(duckdb.Error):
         def __init__(self, a, b):  # non-standard constructor
             super().__init__(f"{a}{b}")
 
-    connection.errors["DELETE"] = Odd("password=", PASSWORD)
+    connection.errors["DROP TABLE"] = Odd("password=", PASSWORD)
     with pytest.raises(duckdb.Error) as caught:
-        session.delete_all(T)
+        session.drop_table_if_exists(T)
     assert type(caught.value) is duckdb.Error
     assert PASSWORD not in str(caught.value)
 
 
 def test_transaction_exception_maps_to_a_redacted_conflict():
     session, connection = make_session()
-    connection.errors["DELETE"] = leaky(duckdb.TransactionException, PASSWORD)
+    connection.errors["DROP TABLE"] = leaky(duckdb.TransactionException, PASSWORD)
     with pytest.raises(LakeConflictError) as caught:
-        session.delete_all(T)
+        session.drop_table_if_exists(T)
     assert PASSWORD not in str(caught.value) and "***" in str(caught.value)
 
 
@@ -171,9 +171,9 @@ def test_an_empty_secret_is_never_redacted():
 
     connection = FakeConnection()
     session = DuckLakeSession(connection, DdlRenderer("lake"), secrets=(*secret_texts(settings), ""))
-    connection.errors["DELETE"] = duckdb.IOException("plain message stays intact")
+    connection.errors["DROP TABLE"] = duckdb.IOException("plain message stays intact")
     with pytest.raises(duckdb.IOException, match="plain message stays intact"):
-        session.delete_all(T)
+        session.drop_table_if_exists(T)
 
 
 def test_a_failed_commit_is_redacted_and_not_rolled_back():
@@ -481,9 +481,9 @@ def test_connect_and_fetch_keep_the_engine_exception_type(connect_with):
 
 def test_ddl_and_dml_paths_still_map_to_a_conflict():
     session, connection = make_session()
-    connection.errors["DELETE"] = leaky(duckdb.TransactionException, PASSWORD)
+    connection.errors["DROP TABLE"] = leaky(duckdb.TransactionException, PASSWORD)
     with pytest.raises(LakeConflictError):
-        session.delete_all(T)
+        session.drop_table_if_exists(T)
 
 
 def _loaded(script):

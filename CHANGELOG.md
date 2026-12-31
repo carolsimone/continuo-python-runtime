@@ -5,6 +5,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-31
+
+**TL;DR**
+
+- Every run of a `replace` node builds its table new from the contract, so its
+  columns, types, sizes and layout always match it. A changed contract needs no new
+  table name.
+- **Before you move a Postgres project to this release, look for views made by hand on
+  its `replace` tables.** The next run deletes them and names each one in the log. A dbt
+  view on such a table goes too, and comes back when its own node runs: continuo 0.28.0
+  does not pass the views yet.
+- On Postgres the node's login must own the table and be allowed to create tables in its
+  schema.
+
+Versions: runtime 0.26.0 (pins continuo-contracts 0.6.0), engine contract 0.17.0, postgres adapter 0.8.0, trino adapter 0.10.0, duckdb adapter 0.9.0.
+
 ### Added
 
 - A run of a `replace` node takes the owned views (the ones its caller manages), with

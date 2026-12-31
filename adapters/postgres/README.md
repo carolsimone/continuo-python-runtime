@@ -117,6 +117,19 @@ table only after the load finds it empty, as after a `TRUNCATE`: a
 `REPEATABLE READ` transaction that reads the table for the first time, or a `STABLE`
 function that waited for the swap.
 
+## The columns a query gives
+
+`PostgresAdapter` is a `TypeComparison`: a release check compares the columns a
+dbt model's SQL gives with the table the model's contract created.
+`query_columns(sql)` runs the query with `LIMIT 0` in a read-only transaction,
+which it rolls back, so no row is read. The driver tells the type and the size of
+each column, and `format_type` writes the two as one name, as `table_columns`
+does: `character varying(50)`, `numeric(12,2)`. A `sum()` of numbers is `numeric`
+with no size, and most text functions give `text`.
+
+`cast_cuts_text` is true: `'abcdef'::varchar(3)` is `abc`, without an error,
+where a load of `abcdef` into a `varchar(3)` column fails.
+
 ## Dependents of a table
 
 `PostgresAdapter` declares `drop_semantics = "cascade"` and is a

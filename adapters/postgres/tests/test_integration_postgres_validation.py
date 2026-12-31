@@ -407,6 +407,43 @@ def test_check_binds_leaves_the_connection_usable_after_a_failed_read():
 
 
 @pytest.mark.integration
+def test_query_columns_names_every_type_as_a_table_built_from_the_query_does():
+    """The driver takes a size apart, and postgres must put it together again."""
+    a = PostgresAdapter(_conn())
+    a.ensure_schema("it_query")
+    # A negative number of decimals comes from a table: the parse gate reads no cast to one.
+    conn = _conn()
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS it_query.odd")
+        cur.execute("CREATE TABLE it_query.odd (neg numeric(3,-2), frac numeric(3,5), who name)")
+    conn.close()
+    sql = (
+        "select 'a'::varchar(50) as v50, 'a'::varchar as v, upper('a'::varchar(50)) as up, 'a'::char(5) as c5, "
+        "who, 1::numeric(12,2) as n122, 1::numeric(5,0) as n5, 1::numeric as n, neg, frac, "
+        "1::numeric(1000,0) as big, 1::smallint as si, 1::real as r, 1::float8 as d, "
+        "true as b, array['a']::varchar(10)[] as texts, '{}'::jsonb as doc, 'x' as lit, 100 % 7 as pct from it_query.odd"
+    )
+    a.build_empty_from_sql("it_query", "built", sql)
+    given = [(c.name, c.data_type) for c in a.query_columns(sql)]
+    built = [(c.name, c.data_type) for c in a.table_columns("it_query", "built")]
+    a.drop_schema("it_query")
+    a.close()
+    # Only a text's and a number's size reaches the driver: the array comes back without its own.
+    assert given == [(name, "character varying[]" if name == "texts" else data_type) for name, data_type in built]
+    assert dict(given)["v50"] == "character varying(50)" and dict(given)["neg"] == "numeric(3,-2)"
+
+
+@pytest.mark.integration
+def test_query_columns_leaves_the_connection_usable_after_a_failed_read():
+    a = PostgresAdapter(_conn())
+    with pytest.raises(psycopg2.errors.UndefinedColumn):
+        a.query_columns("select missing_col")
+    assert [c.name for c in a.query_columns("select 1 as id")] == ["id"]
+    a.close()
+
+
+@pytest.mark.integration
 def test_config_indexes_are_applied_to_the_built_table():
     """A valid config yields real indexes on the created table, unique and type honored."""
     a = PostgresAdapter(_conn())

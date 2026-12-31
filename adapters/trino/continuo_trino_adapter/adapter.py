@@ -4,7 +4,8 @@ One class covers both roles Continuo asks of an engine: validation DDL
 (``ensure_schema``/``drop_schema``, the empty builds, ``check_binds``)
 and Python node data-plane I/O (``fetch`` executes one declared read and returns
 an Arrow table; ``ensure_table`` creates a table when it is absent, ``load``
-builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape),
+builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape,
+and ``query_columns`` the columns a query gives),
 plus the views that read a table: ``dependents`` lists them and
 ``_drop_dependent`` drops one.
 
@@ -81,6 +82,8 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     DependentsRemoval,
     LiveColumn,
+    QueryColumn,
+    TypeComparison,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -393,10 +396,11 @@ def _is_unreachable(exc: BaseException) -> bool:
     return False
 
 
-class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
+class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparison, DependentsRemoval):
     """WarehouseAdapter speaking Trino (Iceberg connector) over the trino DBAPI."""
 
     drop_semantics = "late_binding"
+    cast_cuts_text = True
 
     def __init__(self, conn: "trino.dbapi.Connection", catalog: str) -> None:
         self._conn = conn
@@ -514,8 +518,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         params: "list[Any] | None" = None,
         *,
         table: str | None = None,
-    ) -> tuple[list[Any], list[str]]:
-        """Run one statement, report it as one timed query, and return its rows and column names.
+    ) -> tuple[list[Any], list[Any]]:
+        """Run one statement, report it as one timed query, and return its rows and columns.
 
         The trino DBAPI is lazy: execute() only starts the query, so the results
         must be consumed for DDL/DML to actually take effect, and the query's
@@ -535,7 +539,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
                     answer.rows = len(rows)
                 elif cur.rowcount >= 0:
                     answer.rows = cur.rowcount
-            return rows, [column.name for column in cur.description or ()]
+            return rows, list(cur.description or ())
         finally:
             cur.close()
 
@@ -697,8 +701,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
 
     def fetch(self, sql: str) -> "pa.Table":
         """Execute one declared read and return the result as an Arrow table."""
-        rows, colnames = self._query("SELECT", sql)
-        return _arrow_table_from_rows(colnames, rows)
+        rows, columns = self._query("SELECT", sql)
+        return _arrow_table_from_rows([column.name for column in columns], rows)
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
         """Names, nullability and types of ``schema.table`` from ``information_schema.columns``.
@@ -721,6 +725,16 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist in catalog {self._catalog}")
         return [LiveColumn(name=row[0], nullable=row[1] == "YES", data_type=row[2]) for row in rows]
+
+    def query_columns(self, sql: str) -> list[QueryColumn]:
+        """The columns *sql* gives, each with its type as Trino names it in a result (``decimal(38, 2)``).
+
+        Guarded as :meth:`check_binds` is. A text has the size it has in the query, which a table
+        in Iceberg does not keep.
+        """
+        ensure_single_read(sql, dialect="trino")
+        _, columns = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __query_columns__ LIMIT 0")
+        return [QueryColumn(column.name, column.type_code) for column in columns]
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

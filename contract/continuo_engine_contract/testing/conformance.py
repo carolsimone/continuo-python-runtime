@@ -4,8 +4,8 @@
 :class:`CheckBindsConformance` and :class:`LoadConformance`, which every adapter runs,
 :class:`QueryTimingConformance`, for an adapter that times its
 queries, plus one test class per
-capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
-:class:`UpsertConformance`, :class:`DependentsConformance` and
+capability (:class:`IntrospectionConformance`, :class:`TypeComparisonConformance`,
+:class:`AppendConformance`, :class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
 ``StartupConformance``, ``EmptyBuildConformance``, ``CheckBindsConformance``, ``LoadConformance``,
 ``QueryTimingConformance`` when
@@ -67,6 +67,7 @@ from continuo_engine_contract.queries import (
     TimedQuery,
     listening_to_queries,
 )
+from continuo_engine_contract.sizes import Fit, Kind
 from continuo_engine_contract.views import ViewDefinition
 
 # More rows than one insert statement carries in any shipped adapter (postgres
@@ -475,7 +476,7 @@ class IntrospectionConformance(ConformanceBase):
     def test_table_columns_reports_each_columns_type_as_the_engine_names_it(self, adapter, schema):
         table = self.new_table(adapter, schema, FX_COLUMNS)
         types = {column.name: column.data_type for column in adapter.table_columns(schema, table)}
-        folded = {name: "".join(data_type.lower().split()) for name, data_type in types.items()}
+        folded = {name: _folded(data_type) for name, data_type in types.items()}
         if not folded.get("rate", "").endswith("(12,6)"):
             raise AssertionError(f"the type of a DECIMAL(12,6) column is {types.get('rate')!r}: "
                                  "it must name its precision and scale, as (12,6)")
@@ -504,6 +505,134 @@ class IntrospectionConformance(ConformanceBase):
         self.new_table(adapter, schema, COLUMNS)  # the schema exists; only the table is missing
         with pytest.raises(LookupError):
             adapter.has_rows(schema, f"conf_missing_{uuid.uuid4().hex[:8]}")
+
+
+@dataclass(frozen=True)
+class TypePair:
+    """The largest value of a type, as SQL, and what a column of another type does with it.
+
+    *fit* is the answer where the column keeps the size its contract gives it.
+    """
+
+    value: str
+    column: str
+    fit: Fit
+
+
+_LONG_TEXT = "a" * 50
+_LARGE_NUMBER = "CAST(9999999999.99 AS DECIMAL(12,2))"
+TYPE_PAIRS: dict[str, TypePair] = {
+    "a shorter text": TypePair("CAST('ab' AS VARCHAR(2))", "VARCHAR(10)", Fit.FITS),
+    "a longer text": TypePair(f"CAST('{_LONG_TEXT}' AS VARCHAR(50))", "VARCHAR(10)", Fit.TOO_LARGE),
+    "a longer text, in a column with no size": TypePair(f"CAST('{_LONG_TEXT}' AS VARCHAR(50))", "TEXT", Fit.FITS),
+    "a text with no size": TypePair(f"CAST('{_LONG_TEXT}' AS VARCHAR)", "VARCHAR(10)", Fit.SIZE_UNKNOWN),
+    "a smaller number": TypePair("CAST(999.99 AS DECIMAL(5,2))", "DECIMAL(12,2)", Fit.FITS),
+    "a larger number": TypePair(_LARGE_NUMBER, "DECIMAL(5,2)", Fit.TOO_LARGE),
+    "a number with more decimals": TypePair("CAST(99.999 AS DECIMAL(5,3))", "DECIMAL(5,2)", Fit.ROUNDED),
+    "a number that gets one more digit when it is rounded":
+        TypePair("CAST(99.999 AS DECIMAL(5,3))", "DECIMAL(4,2)", Fit.TOO_LARGE),
+    "a sum": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(7,2)", Fit.SIZE_UNKNOWN),
+    "a sum, in the largest number": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(38,2)", Fit.FITS),
+    "a shorter integer": TypePair("CAST(2147483647 AS INTEGER)", "BIGINT", Fit.FITS),
+    "a longer integer": TypePair("CAST(9223372036854775807 AS BIGINT)", "INTEGER", Fit.TOO_LARGE),
+}
+# What the engine does with the value of a pair, by the answer it must give for it.
+_STORED = {
+    Fit.FITS: "stored unchanged", Fit.ROUNDED: "stored rounded",
+    Fit.TOO_LARGE: "refused", Fit.SIZE_UNKNOWN: "refused",
+}
+
+
+class TypeComparisonConformance(ConformanceBase):
+    """For an adapter that is a ``TypeComparison``.
+
+    ``query_columns`` gives the columns a table built from the query has, reads no row and
+    takes one read query and nothing else. A type fits in a column exactly when the engine
+    stores the type's largest value there, and ``cast_cuts_text`` says what a cast does.
+    """
+
+    def test_query_columns_gives_the_columns_of_a_table_built_from_the_query(self, adapter, schema):
+        sql = (
+            f"SELECT CAST('a' AS VARCHAR(20)) AS {quote('code')}, CAST(1.5 AS DECIMAL(12,6)) AS {quote('rate')}, "
+            f"SUM(CAST(1.5 AS DECIMAL(12,2))) AS {quote('total')}, CAST(1 AS INTEGER) AS {quote('n')}, "
+            f"CAST('2026-10-08' AS DATE) AS {quote('day')} -- the last line"
+        )
+        adapter.ensure_schema(schema)
+        adapter.build_empty_from_sql(schema, "conf_built", sql)
+        given, built = adapter.query_columns(sql), adapter.table_columns(schema, "conf_built")
+        if [column.name for column in given] != ["code", "rate", "total", "n", "day"]:
+            raise AssertionError(f"query_columns gave {given}, expected the columns in the query's order")
+        types = {column.name: column.data_type for column in built}
+        for column in given:
+            if _folded(column.data_type) == _folded(types[column.name]):
+                continue
+            held = adapter.column_type(types[column.name])
+            if held is None or held.kind is not Kind.TEXT or held.size is not None:
+                raise AssertionError(f"{column.name} is {column.data_type!r} in the query and "
+                                     f"{types[column.name]!r} in a table built from it")
+
+    def test_query_columns_reads_no_row(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        adapter.load(schema, table, table_of(ARROW, [(1, "a", None)]), columns=COLUMNS, config={})
+        fails_on_the_row = (
+            f"SELECT CAST({quote('name')} AS INTEGER) AS {quote('n')} FROM {quote(schema)}.{quote(table)}"
+        )
+        with pytest.raises(Exception):
+            adapter.fetch(fails_on_the_row)
+        if [column.name for column in adapter.query_columns(fails_on_the_row)] != ["n"]:
+            raise AssertionError("query_columns did not give the one column n")
+
+    @pytest.mark.parametrize("sql", [
+        "WITH x AS (DELETE FROM {table} RETURNING *) SELECT * FROM x",
+        "SELECT * INTO {copy} FROM {table}",
+        "SELECT {id} FROM {table}; DELETE FROM {table}",
+    ])
+    def test_query_columns_refuses_what_is_not_one_read_query(self, adapter, schema, sql):
+        table = f"{quote(schema)}.{quote(self.new_table(adapter, schema, COLUMNS))}"
+        copy = f"{quote(schema)}.{quote('conf_copy')}"
+        with pytest.raises(ValueError):
+            adapter.query_columns(sql.format(table=table, copy=copy, id=quote("id")))
+
+    @pytest.mark.parametrize("pair", TYPE_PAIRS.values(), ids=TYPE_PAIRS)
+    def test_a_type_fits_in_a_column_when_its_largest_value_does(self, adapter, schema, pair):
+        columns = [_column("v", pair.column)]
+        table = self.new_table(adapter, schema, columns)
+        read = f"SELECT {pair.value} AS {quote('v')}"
+        (given,), (held,) = adapter.query_columns(read), adapter.table_columns(schema, table)
+        value_type, column_type = adapter.column_type(given.data_type), adapter.column_type(held.data_type)
+        if value_type is None or column_type is None:
+            raise AssertionError(f"the adapter reads no size in {given.data_type!r} or {held.data_type!r}")
+        answer = value_type.fit_in(column_type)
+        expected = Fit.FITS if column_type.size is None else pair.fit
+        if answer is not expected:
+            raise AssertionError(f"{given.data_type} in {held.data_type} is {answer}, expected {expected}")
+        data = adapter.fetch(read)
+        value = data.to_pylist()[0]["v"]
+        try:
+            adapter.load(schema, table, data, columns=columns, config={})
+        except Exception:  # each driver raises its own error
+            done = "refused"
+        else:
+            unchanged = self.read_rows(adapter, schema, table, ["v"]) == [(value,)]
+            done = "stored unchanged" if unchanged else "stored rounded"
+        if done != _STORED[answer]:
+            raise AssertionError(f"{given.data_type} in {held.data_type} is {answer}, "
+                                 f"but the value {value!r} was {done}")
+
+    def test_cast_cuts_text_says_what_a_cast_does_with_a_text_that_is_too_long(self, adapter, schema):
+        try:
+            (row,) = adapter.fetch("SELECT CAST('abcdef' AS VARCHAR(3)) AS v").to_pylist()
+            cuts = row["v"] != "abcdef"
+        except Exception:  # a cast that fails loses nothing without an error
+            cuts = False
+        declared = getattr(type(adapter), "cast_cuts_text", None)
+        if declared is not cuts:
+            raise AssertionError(f"{type(adapter).__name__}.cast_cuts_text is {declared!r}, "
+                                 f"and a cast of a text that is too long {'cuts it' if cuts else 'does not cut it'}")
+
+
+def _folded(data_type: str) -> str:
+    return "".join(data_type.lower().split())
 
 
 def _column(name: str, type_: str, nullable: bool = True) -> dict[str, Any]:

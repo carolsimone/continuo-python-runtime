@@ -5,6 +5,21 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `read_columns` finds a dbt contract that is too small for its model's SQL. Given
+  `EMPTY_SQL_PATH`, it compares the columns the SQL gives with the table that dbt created from
+  the contract. A size that is known and larger fails the op (`contract_too_small`):
+  `varchar(50)` in a `varchar(10)` column. A value with no known size gives a warning: `upper(code)` in a
+  `varchar(10)` column, or a `sum()` in any number smaller than `decimal(38,2)`. So does a
+  number that is rounded. The block has a new list, `warnings`. Each message names the column,
+  both types and what to do. Without `EMPTY_SQL_PATH` nothing is compared.
+- For adapter authors: a new capability, `TypeComparison`. `query_columns` gives the columns of
+  a query and reads no row, and `cast_cuts_text` says whether a cast cuts a long text. The rule
+  itself is the contract's (`continuo_engine_contract.sizes`). The conformance suite has
+  `TypeComparisonConformance`, which checks the rule against what the warehouse does with
+  the largest value of each type. All three adapters declare it.
+
 ## [0.28.0] - 2026-12-31
 
 **TL;DR**

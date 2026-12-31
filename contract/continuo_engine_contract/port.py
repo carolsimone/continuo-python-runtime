@@ -20,6 +20,9 @@ declares a capability must implement all of it to be instantiated.
 a drop of a table would destroy or leave reading a missing table.
 ``DependentsRemoval`` extends it for a ``late_binding`` engine: it drops the
 listed objects an operator acknowledged, which such an engine's drop leaves.
+``TypeComparison`` tells which columns a query gives, and whether their values
+fit in the columns of a table: a release check compares a dbt model's SQL with
+the model's enforced contract through it.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
 the objects that read it. It decides the rules continuo applies to a seed's
@@ -40,6 +43,7 @@ from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 from continuo_engine_contract.keys import ensure_unique_key
+from continuo_engine_contract.sizes import ColumnType, column_type
 
 ENTRY_POINT_GROUP = "continuo_engine.adapters"
 
@@ -317,6 +321,50 @@ class TableIntrospection(ABC):
 
         Raises ``LookupError`` naming ``schema.table`` when it does not exist.
         """
+
+
+@dataclass(frozen=True)
+class QueryColumn:
+    """One column a query gives; ``data_type`` is the engine's own name, as :class:`LiveColumn`'s is."""
+
+    name: str
+    data_type: str
+
+
+class TypeComparison(TableIntrospection):
+    """Tells which columns a query gives, and whether their values fit in the columns of a table.
+
+    dbt creates the table of a model with an enforced contract with the contract's types, then
+    loads the rows of the model's SQL into it. A release check builds that table with no row, so
+    it asks the adapter whether a row could be too large. Declare it by inheritance. An adapter
+    answers three questions:
+
+    * Which columns, types and sizes does this SQL give? :meth:`query_columns`.
+    * Does every value of type A fit in type B? :meth:`column_type` reads each engine name,
+      and ``a.fit_in(b)`` is the one rule for every engine (:mod:`continuo_engine_contract.sizes`).
+    * What happens to a text that is too long when it is cast? ``cast_cuts_text``: the check
+      warns a team against a cast only where a cast loses a part of the text.
+    """
+
+    cast_cuts_text: ClassVar[bool]
+    """Whether a cast of a text to a shorter size cuts it, without an error."""
+
+    @abstractmethod
+    def query_columns(self, sql: str) -> list[QueryColumn]:
+        """The columns *sql* gives, in their order, without reading a row.
+
+        *sql* is a single read query, established as in :meth:`WarehouseAdapter.check_binds`,
+        and may end in a comment. No ``;`` ends it. Each type has the size a table built from
+        the query would have (``character varying(50)``, ``decimal(38, 2)``).
+        """
+
+    def column_type(self, data_type: str) -> ColumnType | None:
+        """The type the engine calls *data_type*; None for one that is not compared.
+
+        Reads the names Postgres, Trino and DuckDB use. An adapter whose engine names a type
+        otherwise, or gives one of these names to another type, overrides it.
+        """
+        return column_type(data_type)
 
 
 class AppendCapable(TableIntrospection):

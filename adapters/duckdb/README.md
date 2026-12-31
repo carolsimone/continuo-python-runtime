@@ -121,6 +121,17 @@ Moving from DuckDB 1.5.6 changes no stored data: both versions write the DuckLak
 catalog format `1.0`. A catalog written on 1.5.6 opens and takes writes on 2.0.1,
 and 1.5.6 still opens it after 2.0.1 has written to it.
 
+## The columns a query gives
+
+The adapter is a `TypeComparison`: a release check compares the columns a dbt
+model's SQL gives with the table the model's contract created.
+`query_columns(sql)` describes the query (`DESCRIBE`) in a read-only transaction,
+which it rolls back, so no row is read, and gives each type as DuckDB names it. A
+`sum()` of decimals has 38 digits, whatever it adds up. DuckDB reads `VARCHAR(10)`
+as `VARCHAR`, in a query, a cast and a table, so only numbers can be too small.
+
+`cast_cuts_text` is false for the same reason: a cast keeps the whole text.
+
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even

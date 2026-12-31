@@ -19,13 +19,17 @@ ops run before and after it in the same Job:
   this copy.
 - ``read_columns`` reports the columns of ``DBT_TARGET_SCHEMA``.``TABLE_NAME``, the table or
   view dbt built, and fails when it is not there: a dbt command that selects no
-  node ends well and builds nothing.
+  node ends well and builds nothing. Given ``EMPTY_SQL_PATH``, the file ``write_empty_sql``
+  wrote, it also reads the columns that SQL gives and compares them with the table's
+  (:mod:`~continuo_python_runtime.validation.contract_fit`): it fails when a column of the
+  model's dbt contract is too small for its SQL, and warns when it can be.
 
 Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns`` adds
 ``columns``, a list of ``{"name", "data_type", "nullable"}`` in the engine's own type
-names. Exit 0 when the op ran to its end; 1 when the warehouse cannot be reached
-(``reason`` ``warehouse_unreachable``), a lookup or the copy fails, or the table is not
-there (``reason`` ``table_not_built``); 2 when the op could not run (a bad input, SQL
+names, and ``warnings``, a list of sentences. Exit 0 when the op ran to its end; 1 when the
+warehouse cannot be reached (``reason`` ``warehouse_unreachable``), a lookup or the copy
+fails, the table is not there (``reason`` ``table_not_built``) or one of its columns is too
+small (``reason`` ``contract_too_small``); 2 when the op could not run (a bad input, SQL
 that is not one read query or hides the schema of a listed table, no adapter, missing adapter env, an unexpected error).
 """
 import logging
@@ -37,11 +41,13 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AdapterDiscoveryError,
     LiveColumn,
     TableIntrospection,
+    TypeComparison,
     discover_adapter,
 )
 
 from continuo_python_runtime.validation.candidate_inputs import candidate_tables, read_local_file
 from continuo_python_runtime.validation.candidate_sql import move_to_candidate_schema, split_last_semicolon
+from continuo_python_runtime.validation.contract_fit import Comparison, compare
 from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
@@ -53,13 +59,18 @@ from continuo_python_runtime.validation.warehouse_read import (
 
 logger = logging.getLogger("validation_empty_run")
 
+# The most columns a block names in one list. The block travels with the attempt's result, and
+# the release page shows it.
+_MAX_NAMED = 20
+
 
 class _Failed(Exception):
-    """The op ran and failed: *message*, with the block's *reason*."""
+    """The op ran and failed: *message*, with the block's *reason* and the *fields* the op still answers."""
 
-    def __init__(self, message: str, reason: str = "") -> None:
+    def __init__(self, message: str, reason: str = "", fields: Mapping[str, Any] | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+        self.fields = fields or {}
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -71,13 +82,17 @@ def _required(env: Mapping[str, str], name: str) -> str:
 def _run(op: str, env: Mapping[str, str], nothing: dict[str, Any], do: Callable[[], dict[str, Any]]) -> int:
     """Run *do*, which returns the op's own keys; print the op's one block and return its exit code.
 
-    A failed op's block carries *nothing*, the keys of an op that answered nothing.
+    A failed op's block carries *nothing*, the keys of an op that answered nothing, or what the
+    op answered before it failed.
     """
     node_id = env.get("NODE_ID") or f"{env.get('DBT_TARGET_SCHEMA', '')}.{env.get('TABLE_NAME', '')}"
+    answered = nothing
     try:
         fields = do()
-    except (_Failed, InputError, ValueError) as exc:
-        code, message, reason = (1, str(exc), exc.reason) if isinstance(exc, _Failed) else (2, str(exc), "")
+    except _Failed as exc:
+        code, message, reason, answered = 1, str(exc), exc.reason, {**nothing, **exc.fields}
+    except (InputError, ValueError) as exc:
+        code, message, reason = 2, str(exc), ""
     except Exception as exc:
         logger.exception("%s failed unexpectedly", op)
         code, message, reason = 2, f"unexpected error: {first_line(exc)}", ""
@@ -85,7 +100,7 @@ def _run(op: str, env: Mapping[str, str], nothing: dict[str, Any], do: Callable[
         emit("success", "", node_id, "", {"op": op, **fields})
         return 0
     logger.error("%s %s: %s", op, node_id, message)
-    emit("error", message, node_id, reason, {"op": op, **nothing})
+    emit("error", message, node_id, reason, {"op": op, **answered})
     return code
 
 
@@ -137,19 +152,56 @@ def _copy_if_exists(env: Mapping[str, str], discover: Discover) -> dict[str, Any
 
 def run_read_columns(env: Mapping[str, str], discover: Discover = discover_adapter) -> int:
     """Run ``read_columns`` against *env*; print its one block and return the exit code."""
-    return _run("read_columns", env, {"columns": []}, lambda: _read_columns(env, discover))
+    return _run("read_columns", env, {"columns": [], "warnings": []}, lambda: _read_columns(env, discover))
 
 
 def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
     schema, table = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "TABLE_NAME")
-    columns = _signed_in(env, discover, lambda adapter: _columns(adapter, schema, table))
-    if columns is None:
-        raise _Failed(
-            f"the project's dbt command ended well but built no table or view {table} in the candidate "
-            f"schema {schema}: it selected no node, or gave the table another name or place",
-            "table_not_built",
-        )
-    return {"columns": [{"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in columns]}
+    sql = read_local_file(env, "EMPTY_SQL_PATH") if env.get("EMPTY_SQL_PATH") else None
+
+    def _read(adapter: Any) -> tuple[list[LiveColumn], Comparison]:
+        columns = _columns(adapter, schema, table)
+        if columns is None:
+            raise _Failed(
+                f"the project's dbt command ended well but built no table or view {table} in the candidate "
+                f"schema {schema}: it selected no node, or gave the table another name or place",
+                "table_not_built",
+            )
+        return columns, Comparison([], []) if sql is None else _compared(adapter, table, sql, columns)
+
+    columns, found = _signed_in(env, discover, _read)
+    warnings = _first(table, found.warnings)
+    for warning in warnings:
+        logger.warning("%s", warning)
+    fields = {
+        "columns": [{"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in columns],
+        "warnings": warnings,
+    }
+    if found.refused:
+        raise _Failed("\n".join(_first(table, found.refused)), "contract_too_small", fields)
+    return fields
+
+
+def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[LiveColumn]) -> Comparison:
+    """What to say of *table*'s *columns* beside the ones its *sql*, as ``write_empty_sql`` wrote it, gives."""
+    if not isinstance(adapter, TypeComparison):
+        logger.warning("%s cannot compare the SQL with the contract: it is no TypeComparison", type(adapter).__name__)
+        return Comparison([], [])
+    try:
+        given = adapter.query_columns(sql.rstrip().removesuffix(";"))
+    except Exception as exc:
+        raise _Failed(f"could not read the columns of the node's SQL: {first_line(exc)}") from exc
+    return compare(adapter, table, given, columns)
+
+
+def _first(table: str, sentences: list[str]) -> list[str]:
+    """*sentences*, or of very many the first and how many more there are, which are logged here."""
+    if len(sentences) <= _MAX_NAMED:
+        return sentences
+    shown, others = sentences[:_MAX_NAMED - 1], sentences[_MAX_NAMED - 1:]
+    for other in others:
+        logger.warning("%s", other)
+    return [*shown, f"{table}: {len(others)} more columns, which the log names"]
 
 
 def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[Any], T]) -> T:

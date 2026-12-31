@@ -93,11 +93,12 @@ def test_every_operation_redacts_every_spelling(spelling):
         "drop_table_if_exists": lambda s: s.drop_table_if_exists(T),
         "fetch_arrow": lambda s: s.fetch_arrow("SELECT 1"),
         "explain_read": lambda s: s.explain_read("SELECT 1"),
+        "query_columns": lambda s: s.query_columns("SELECT 1"),
     }
     prefixes = {
         "create_schema_if_not_exists": "CREATE SCHEMA", "drop_schema_cascade": "DROP SCHEMA",
         "table_exists": "SELECT schema_name", "drop_table_if_exists": "DROP TABLE", "fetch_arrow": "SELECT 1",
-        "explain_read": "EXPLAIN",
+        "explain_read": "EXPLAIN", "query_columns": "DESCRIBE",
     }
     for name, operation in operations.items():
         session, connection = make_session()
@@ -210,12 +211,15 @@ def test_rollback_failure_is_logged_redacted_and_never_masks_the_body_error(capl
     assert all(PASSWORD not in m for m in messages)
 
 
-def test_explain_read_rolls_back_even_when_the_bind_fails():
+@pytest.mark.parametrize(("statement", "ask"), [
+    ("EXPLAIN", DuckLakeSession.explain_read), ("DESCRIBE", DuckLakeSession.query_columns),
+])
+def test_a_read_that_does_not_bind_is_rolled_back(statement, ask):
     session, connection = make_session()
-    connection.errors["EXPLAIN"] = duckdb.BinderException("no such column")
+    connection.errors[statement] = duckdb.BinderException("no such column")
     with pytest.raises(duckdb.BinderException):
-        session.explain_read("SELECT nope")
-    # read-only: the bind check can never write, whatever the read contains
+        ask(session, "SELECT nope")
+    # read-only: a bind check can never write, whatever the read contains
     assert connection.statements[0] == "BEGIN TRANSACTION READ ONLY"
     assert connection.statements[-1] == "ROLLBACK"
 

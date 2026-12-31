@@ -23,6 +23,7 @@ from continuo_engine_contract.testing.conformance import (
     LoadConformance,
     QueryTimingConformance,
     StartupConformance,
+    TypeComparisonConformance,
     UpsertConformance,
     bulk_rows,
     table_of,
@@ -89,6 +90,10 @@ class TestTrinoQueryTiming(QueryTimingConformance):
 
 
 class TestTrinoIntrospection(IntrospectionConformance):
+    pass
+
+
+class TestTrinoTypeComparison(TypeComparisonConformance):
     pass
 
 

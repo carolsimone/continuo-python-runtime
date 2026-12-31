@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
-from continuo_engine_contract.port import LiveColumn  # type: ignore[import-untyped]
+from continuo_engine_contract.port import LiveColumn, QueryColumn  # type: ignore[import-untyped]
 from continuo_engine_contract.views import ViewDefinition  # type: ignore[import-untyped]
 
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition
@@ -82,6 +82,13 @@ class LakeGateway(ABC):
     @abstractmethod
     def explain_read(self, sql: str) -> None:
         """Bind-check one read without scanning data; raise if it does not bind."""
+
+    @abstractmethod
+    def query_columns(self, sql: str) -> "list[QueryColumn]":
+        """Name and type of every column one read gives, in its order, without scanning data.
+
+        The type is DuckDB's, as :meth:`columns` gives it. Raise if the read does not bind.
+        """
 
     @abstractmethod
     def fetch_arrow(self, sql: str) -> "pyarrow.Table": ...

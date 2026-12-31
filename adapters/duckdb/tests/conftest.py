@@ -38,6 +38,7 @@ class FakeLakeGateway(LakeGateway):
         self.fail_on: dict[str, Exception] = {}
         self.fetch_result = None
         self.live_columns: list = []
+        self.described: list = []
         self.lake_views: list = []
 
     def names(self) -> list[str]:
@@ -97,6 +98,10 @@ class FakeLakeGateway(LakeGateway):
 
     def explain_read(self, sql):
         self._do("explain_read", sql)
+
+    def query_columns(self, sql):
+        self._do("query_columns", sql)
+        return list(self.described)
 
     def fetch_arrow(self, sql):
         self._do("fetch_arrow", sql)

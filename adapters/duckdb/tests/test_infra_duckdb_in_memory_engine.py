@@ -64,3 +64,11 @@ def test_a_read_that_does_not_bind_keeps_the_engine_error_type():
     session, _ = _lake_session()
     with pytest.raises(duckdb.CatalogException):
         session.fetch_arrow('SELECT * FROM "lake"."s"."absent"')
+
+
+def test_a_reads_columns_come_with_their_names_and_the_engines_types():
+    session, _ = _lake_session()
+    columns = session.query_columns("SELECT 'a' AS \"Mixed\", sum(1.5::DECIMAL(12,2)) AS total, [1] AS list -- c")
+    assert [(c.name, c.data_type) for c in columns] == [
+        ("Mixed", "VARCHAR"), ("total", "DECIMAL(38,2)"), ("list", "INTEGER[]"),
+    ]

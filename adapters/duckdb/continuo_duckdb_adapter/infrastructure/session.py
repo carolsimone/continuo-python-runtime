@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import duckdb
-from continuo_engine_contract.port import LiveColumn  # type: ignore[import-untyped]
+from continuo_engine_contract.port import LiveColumn, QueryColumn  # type: ignore[import-untyped]
 from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
@@ -358,14 +358,21 @@ class DuckLakeSession(LakeGateway):
             logger.info("sorting %s.%s", table.schema.name, table.table.name)
             self._run(self._renderer.set_sorted_by(table, layout.sort_keys), table=table)
 
-    def explain_read(self, sql: str) -> None:
-        # EXPLAIN binds without scanning; the transaction is read-only (a backstop,
-        # as in the postgres adapter) and always rolled back.
+    def _bind(self, statement: str) -> list[tuple[Any, ...]]:
+        # EXPLAIN and DESCRIBE bind without scanning; the transaction is read-only (a
+        # backstop, as in the postgres adapter) and always rolled back.
         self._run(BEGIN_READ_ONLY)
         try:
-            self._run(self._renderer.explain_read(sql))
+            return self._run(statement)
         finally:
             self._rollback()
+
+    def explain_read(self, sql: str) -> None:
+        self._bind(self._renderer.explain_read(sql))
+
+    def query_columns(self, sql: str) -> list[QueryColumn]:
+        rows = self._bind(self._renderer.describe_read(sql))
+        return [QueryColumn(name, data_type) for name, data_type, *_ in rows]
 
     def fetch_arrow(self, sql: str) -> "pa.Table":
         # A read: a TransactionException keeps its type instead of meaning "retry".

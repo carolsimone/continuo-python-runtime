@@ -93,7 +93,7 @@ class FakeWarehouseAdapter(WarehouseAdapter):
 
 
 def _install_fake_adapter(monkeypatch, adapter, required=(), engine="postgres", connects=True):
-    """Patch discovery to return a plugin class wrapping *adapter*; one that does not connect fails the test."""
+    """Patch discovery to return a plugin class wrapping *adapter*. With *connects* false, a test fails when the runner connects."""
 
     class _Plugin:
         @staticmethod

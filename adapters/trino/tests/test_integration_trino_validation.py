@@ -261,15 +261,12 @@ def test_check_binds_passes_on_read_ending_in_line_comment(candidate_schema):
 
 
 @pytest.mark.integration
-def test_check_binds_refuses_a_read_that_ends_in_a_semicolon_as_a_run_does(candidate_schema):
+def test_check_binds_refuses_a_read_that_ends_in_a_semicolon(candidate_schema):
     a = _adapter()
     a.ensure_schema(candidate_schema)
     a.build_empty_from_columns(candidate_schema, "up9", [{"name": "a", "type": "INTEGER"}], {})
-    read = f'select a from iceberg."{candidate_schema}".up9 ;\n'
     with pytest.raises(trino.exceptions.TrinoUserError, match="mismatched input ';'"):
-        a.fetch(read)
-    with pytest.raises(trino.exceptions.TrinoUserError, match="mismatched input ';'"):
-        a.check_binds(read)
+        a.check_binds(f'select a from iceberg."{candidate_schema}".up9 ;\n')
     a.close()
 
 

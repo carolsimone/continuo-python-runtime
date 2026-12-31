@@ -329,6 +329,8 @@ class CheckBindsConformance(ConformanceBase):
     table. A query that would write when it ran (a data-modifying CTE, ``SELECT
     ... INTO``) and two statements are refused with ``ValueError`` before any of
     the text reaches the engine (:func:`continuo_engine_contract.sql.ensure_single_read`).
+    A read that ends in a ``;`` is taken where ``fetch`` takes it, and refused where
+    ``fetch`` refuses it.
     """
 
     def _table_ref(self, adapter: Any, schema: str) -> str:
@@ -342,6 +344,18 @@ class CheckBindsConformance(ConformanceBase):
     def test_check_binds_accepts_a_set_operation(self, adapter, schema):
         ref = self._table_ref(adapter, schema)
         adapter.check_binds(f"SELECT {quote('id')} FROM {ref} EXCEPT SELECT {quote('id')} FROM {ref}")
+
+    def test_check_binds_takes_a_last_semicolon_only_where_fetch_does(self, adapter, schema):
+        read = f"SELECT {quote('id')} FROM {self._table_ref(adapter, schema)} ;"
+
+        def takes(run) -> bool:
+            try:
+                run(read)
+            except Exception:  # each driver raises its own error
+                return False
+            return True
+
+        assert takes(adapter.check_binds) == takes(adapter.fetch)
 
     def test_check_binds_refuses_a_query_that_deletes_in_a_cte(self, adapter, schema):
         ref = self._table_ref(adapter, schema)

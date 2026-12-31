@@ -164,6 +164,10 @@ class WarehouseAdapter(ABC):
         EXPLAIN/prepare-class mechanism per engine. Raises on missing
         tables/columns or type errors; returns None when the query binds.
 
+        A read that binds here also runs in :meth:`fetch`, which sends the text as
+        it is: an implementation cuts nothing from it, so a read that ends in a
+        ``;`` is refused where the engine refuses it.
+
         *sql* is a single read query, and implementations MUST establish that
         by calling :func:`continuo_engine_contract.sql.ensure_single_read`
         with their engine's dialect **before** building anything to send.

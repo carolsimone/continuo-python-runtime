@@ -17,7 +17,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A `;` at the end of the SQL ends as in production. A dbt model or snapshot leaves it to
   the project's own dbt: a table fails, a view on Trino is built. A dbt test is refused, with a
   message that says to remove it. A read query of a Python node is refused on Trino, and
-  still accepted on Postgres and DuckDB.
+  still accepted on Postgres and DuckDB. `build_from_sql` still accepts it.
 - A table whose schema's name is not found in the SQL, such as `'analytics'.orders`, is
   refused by name. The check never reads it from production instead.
 
@@ -31,6 +31,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - For adapter authors: the conformance suite has `EmptyBuildConformance`, which every
   adapter runs. `build_empty_from_sql` must take SQL that ends in a comment.
+  `CheckBindsConformance` has one more case: `check_binds` must take a read that ends in a
+  `;` where `fetch` takes it, and refuse it where `fetch` refuses it.
 
 ## [0.27.0] - 2026-12-31
 

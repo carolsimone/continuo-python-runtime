@@ -57,7 +57,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
 ``CANDIDATE_TABLES`` is a JSON array of ``[schema, table]`` pairs: the node's
 upstreams that the release check built in the candidate schema. It is required by
 ``build_from_sql``, ``check_binds`` and ``build_from_columns``, and may be ``[]``.
-The node's SQL, and each read of a spec, must be one read query; anything else is
+The node's SQL, and each read of a spec, must be one read query in which the schema
+of each listed table is found; anything else, and a dbt test that ends in a ``;``, is
 refused with exit 2 before the warehouse is connected. The SQL is the node's own,
 so the list can only change which version of a table a read sees.
 

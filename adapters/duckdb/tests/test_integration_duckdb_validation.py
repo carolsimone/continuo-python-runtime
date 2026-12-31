@@ -166,11 +166,9 @@ def test_check_binds_passes_a_valid_single_read(adapter, prod_table, read):
     adapter.check_binds(read.format(prod=f'"{prod}"'))
 
 
-def test_check_binds_accepts_a_read_that_ends_in_a_semicolon_as_a_run_does(adapter, prod_table):
+def test_check_binds_accepts_a_read_that_ends_in_a_semicolon(adapter, prod_table):
     prod, _ = prod_table
-    read = f'SELECT id FROM "{prod}".src_table ;\n'
-    adapter.check_binds(read)
-    assert adapter.fetch(read).schema.names == ["id"]
+    adapter.check_binds(f'SELECT id FROM "{prod}".src_table ;\n')
 
 
 def test_check_binds_raises_on_a_missing_column(adapter, prod_table):

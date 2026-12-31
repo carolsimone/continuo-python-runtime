@@ -723,21 +723,28 @@ the candidate schema, where the SQL writes it. Every other character stays.
 | `select "db"."analytics"."orders".id from "db"."analytics"."orders"` | `select "db"."_candidate_r42"."orders".id from "db"."_candidate_r42"."orders"` |
 | `select * from 'analytics'.orders` | refused with exit 2: `cannot read analytics.orders from the candidate schema: ...` |
 
-- A column written with its table is replaced too, when the query reads that table.
+- A column written with its table is replaced too, when its query, or one around it,
+  reads that table without an alias. An alias hides the table's name, so
+  `analytics.orders.id` is then a field of a relation named `analytics`.
 - A name with no schema and a table of the engine's own (`information_schema`,
   Trino's `system` catalog) are never replaced.
 - A listed table whose schema's name is not found in the text is refused, and the
   message names the table. The check never reads it from production instead.
-- **Limit:** in two forms of Trino the check still reads production's table, so it
-  does not see a column that the release removes there: a table given to a table
+- **Limit:** in a few forms the check still reads production's table, so it does not
+  see a column that the release removes there. On Trino: a table given to a table
   function, `table(analytics.orders)`, and a table's metadata,
-  `analytics."orders$snapshots"`.
+  `analytics."orders$snapshots"`. On DuckDB: a table named in a string,
+  `query_table('analytics.orders')`.
+- **Limit on DuckDB:** a column with no name is named after its expression, so
+  `max(analytics.orders.id)` has the candidate schema in its name.
 
-A `;` at the end of the SQL ends as it does in production:
+A `;` at the end of the SQL ends as it does in production, but for a model that
+the runtime builds itself:
 
 | Where | What happens |
 |---|---|
 | a dbt model or snapshot that the team's dbt builds | `write_empty_sql` puts the `;` at the end of its own query, and dbt decides: a table fails, a view on Trino is built |
+| a model that the runtime builds itself (`build_from_sql`) | accepted, and the table is built without it: the runtime does not know what the project's own statement does with it |
 | a dbt test (`check_binds`) | refused with exit 2, because dbt cannot run it on any engine |
 | a read query of a Python node | accepted on Postgres and DuckDB, refused by Trino |
 
@@ -911,7 +918,7 @@ table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
 | a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
-| a missing or malformed input, SQL that is not one read query, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
+| a missing or malformed input, SQL that is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop
 

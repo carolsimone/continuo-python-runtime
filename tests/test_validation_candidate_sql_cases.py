@@ -31,8 +31,10 @@ def test_the_rewrite_writes_the_sql_of_the_case(case: dict) -> None:
 
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
 def test_every_character_outside_the_replaced_names_is_the_compiled_sqls(case: dict) -> None:
-    schemas = {schema for schema, _ in case["tables"]}
-    name = "|".join(f'"{re.escape(schema)}"|{re.escape(schema)}' for schema in sorted(schemas))
-    kept = case["rewritten_sql"].split(f'"{case["candidate_schema"]}"')
-    assert len(kept) == 1 or schemas
-    assert re.fullmatch(f"(?i:{name})".join(re.escape(text) for text in kept), case["compiled_sql"])
+    tables = [(schema, table) for schema, table in case["tables"]]
+    out = move_to_candidate_schema(
+        case["compiled_sql"], tables, case["candidate_schema"], engine=case["engine"]
+    )
+    kept = out.split(f'"{case["candidate_schema"]}"')
+    schema = "|".join(f'"{re.escape(schema)}"|{re.escape(schema)}' for schema, _ in tables)
+    assert re.fullmatch(f"(?i:{schema})".join(re.escape(text) for text in kept), case["compiled_sql"])

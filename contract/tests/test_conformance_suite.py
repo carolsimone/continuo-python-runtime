@@ -246,10 +246,6 @@ class TestMemoryEmptyBuild(_ReadsMemory, EmptyBuildConformance):
     pass
 
 
-class TestMemoryCheckBinds(_ReadsMemory, CheckBindsConformance):
-    pass
-
-
 class TestMemoryIntrospection(_ReadsMemory, IntrospectionConformance):
     pass
 
@@ -299,6 +295,28 @@ class TestMemoryQueryTiming(QueryTimingConformance):
     @pytest.fixture
     def adapter(self):
         return _TimedWarehouse()
+
+
+class TestMemoryCheckBinds(_ReadsMemory, CheckBindsConformance):
+    @pytest.fixture
+    def adapter(self):
+        return _TimedWarehouse()
+
+
+class _SemicolonCuttingWarehouse(_TimedWarehouse):
+    """An engine that refuses a last semicolon, whose adapter cuts it before the bind check."""
+
+    def fetch(self, sql):
+        if sql.endswith(";"):
+            raise RuntimeError("mismatched input ';'")
+        return super().fetch(sql)
+
+
+def test_the_suite_catches_a_bind_check_that_takes_a_semicolon_the_engine_refuses():
+    with pytest.raises(AssertionError):
+        CheckBindsConformance().test_check_binds_takes_a_last_semicolon_only_where_fetch_does(
+            _SemicolonCuttingWarehouse(), "conf"
+        )
 
 
 class _LazyTimingWarehouse(_TimedWarehouse):

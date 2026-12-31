@@ -3,7 +3,7 @@
 dbt compiles a node against the production schemas. The release check builds the
 node's upstreams, empty, in the release's candidate schema first, and the rewrite
 points each listed upstream at that candidate schema, so the node is checked
-against the candidate versions and never reads production. Every other character
+against the candidate versions and not against production's. Every other character
 is the team's: the check runs the text production runs.
 """
 import pytest
@@ -91,6 +91,9 @@ def test_a_table_read_twice_is_moved_twice() -> None:
         # A field of a row column, with and without the catalog.
         ("trino", "analytics", "select {0}.orders.address.city from {0}.orders"),
         ("trino", "analytics", "select warehouse.{0}.orders.address.city from warehouse.{0}.orders"),
+        # Read by a query around the column's own.
+        ("postgres", "analytics", "select 1 from {0}.orders where exists (select 1 from raw.o where o.id = {0}.orders.id)"),
+        ("trino", "analytics", "select (with c as (select {0}.orders.id as i) select i from c) from {0}.orders"),
     ],
 )
 def test_a_column_written_with_its_table_is_read_from_the_candidate_schema_too(engine: str, schema: str, sql: str) -> None:
@@ -102,6 +105,26 @@ def test_a_column_written_with_its_table_is_read_from_the_candidate_schema_too(e
 def test_a_relation_with_the_schemas_name_does_not_keep_a_column_of_the_table(engine: str) -> None:
     # Every engine reads analytics.orders.id as the column of the table then.
     sql = "with analytics as (select 1 as a) select {0}.orders.id, analytics.a from {0}.orders cross join analytics"
+    out = move_to_candidate_schema(sql.format("analytics"), [("analytics", "orders")], CANDIDATE, engine=engine)
+    assert out == sql.format('"_candidate_r42"')
+
+
+@pytest.mark.parametrize(
+    ("engine", "sql"),
+    [
+        # The table has an alias, so only the alias names it.
+        ("trino", "with analytics as (select r as orders from raw.t) select analytics.orders.id from {0}.orders o cross join analytics"),
+        ("duckdb", "select analytics.orders.id from {0}.orders analytics"),
+        # Another query than the column's reads the table: a CTE, a subquery, the other side of a union.
+        ("trino", "with analytics as (select r as orders from {0}.orders) select analytics.orders.id from analytics"),
+        ("duckdb", "select analytics.orders.id from (select r as orders from {0}.orders) analytics"),
+        ("trino", "select analytics.orders.id, (select max(id) from {0}.orders) from raw.t analytics"),
+        ("trino", "select analytics.orders.id from raw.t analytics union all select id from {0}.orders"),
+        # The query that a CTE belongs to reads the table, which the CTE does not see.
+        ("trino", "with c as (select analytics.orders.id from raw.t analytics) select c.id from c cross join {0}.orders"),
+    ],
+)
+def test_a_field_of_a_relation_with_the_schemas_name_stays_where_the_table_has_no_such_name(engine: str, sql: str) -> None:
     out = move_to_candidate_schema(sql.format("analytics"), [("analytics", "orders")], CANDIDATE, engine=engine)
     assert out == sql.format('"_candidate_r42"')
 

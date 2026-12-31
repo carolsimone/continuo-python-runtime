@@ -26,7 +26,7 @@ Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns
 names. Exit 0 when the op ran to its end; 1 when the warehouse cannot be reached
 (``reason`` ``warehouse_unreachable``), a lookup or the copy fails, or the table is not
 there (``reason`` ``table_not_built``); 2 when the op could not run (a bad input, SQL
-that is not one read query, no adapter, missing adapter env, an unexpected error).
+that is not one read query or hides the schema of a listed table, no adapter, missing adapter env, an unexpected error).
 """
 import logging
 import os

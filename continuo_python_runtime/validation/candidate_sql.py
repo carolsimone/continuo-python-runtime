@@ -5,16 +5,16 @@ dbt compiles a node against the production schemas, so its SQL reads
 node, empty, in the release's candidate schema, then builds the node itself.
 Before the node's SQL runs, every table on the list continuo sends (the node's
 upstreams that the release check built in the candidate schema) is moved there,
-so the node is checked against those candidate tables and never reads
-production.
+so the node is checked against those candidate tables and not against
+production's.
 
 The check runs the team's own text: the name of the schema is replaced where the
 SQL writes it, before a table or before a column written with its table
 (``analytics.orders.id``), and every other character stays. So a column has the
 name and the type it has in production, and SQL that production refuses fails
 here too. sqlglot only says where the names are. A listed table whose schema's
-name is not found in the text is refused: it is never read from production
-without a word, and the SQL is never printed again.
+name is not found in the text is refused, so the check does not read it from
+production without a word.
 
 The list can only change which version of a table a read sees: the SQL itself is
 the node's own. The SQL must be one read query (``ensure_single_read``), so
@@ -29,9 +29,10 @@ These tables are never moved, whatever the list holds:
   team's ``warehouse.runtime.nodes`` share a schema and a table name, and the
   list, which names a schema and a table, cannot tell them apart.
 
-Two forms of Trino still read production's table, because sqlglot reads no
-listed table in them: a table given to a table function,
-``table(analytics.orders)``, and a table's metadata, ``analytics."orders$snapshots"``.
+These forms still read production's table, because sqlglot reads no listed table
+in them. Trino: a table given to a table function, ``table(analytics.orders)``, and
+a table's metadata, ``analytics."orders$snapshots"``. DuckDB: a table named in a
+string, ``query_table('analytics.orders')``.
 """
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -113,11 +114,11 @@ def move_to_candidate_schema(
         raise CandidateSqlRefused(str(exc)) from exc
 
     listed = {(schema.lower(), table.lower()) for schema, table in tables}
-    written = exp.to_identifier(candidate_schema, quoted=True).sql(dialect=rules.dialect)
-    names = _schema_names(sqlglot.parse_one(sql, dialect=rules.dialect), listed, rules)
+    replacement = exp.to_identifier(candidate_schema, quoted=True).sql(dialect=rules.dialect)
+    schemas = _schemas_of(listed, sqlglot.parse_one(sql, dialect=rules.dialect), rules)
     # From the last place to the first, so a replacement moves no place still to come.
-    for start, end in sorted({_place_of(name, table, sql) for name, table in names}, reverse=True):
-        sql = sql[:start] + written + sql[end + 1:]
+    for start, end in sorted({_place_of(schema, table, sql) for schema, table in schemas}, reverse=True):
+        sql = sql[:start] + replacement + sql[end + 1:]
     return sql
 
 
@@ -139,41 +140,58 @@ def _rules_of(engine: str) -> _EngineRules:
     return rules
 
 
-def _schema_names(
-    query: exp.Expr, listed: set[tuple[str, str]], rules: _EngineRules
+def _schemas_of(
+    listed: set[tuple[str, str]], query: exp.Expr, rules: _EngineRules
 ) -> Iterator[tuple[exp.Expr, str]]:
-    """The schema's name at each place *query* writes a *listed* table, and that table's name."""
-    read = set()
+    """The schema at each place *query* writes a *listed* table, and that table's full name."""
+    # The selects whose columns can be written with a listed table: those that read
+    # it without an alias, which hides its name.
+    named_in = set()
     for table in query.find_all(exp.Table):
         schema, name = table.db.lower(), table.name.lower()
         if (schema, name) in listed and not rules.is_system_relation(table.catalog.lower(), schema):
-            read.add((schema, name))
             yield table.args["db"], f"{schema}.{name}"
+            if not table.alias:
+                named_in.add((id(table.parent_select), schema, name))
     # A column is written with its table as schema.table.column, or with the
     # catalog before it. sqlglot gives schema.table.column.field the same four
-    # parts as the second, so that one is tried first, as the engines do. Only a
-    # table the query reads counts: the same text is otherwise a field of a column.
+    # parts as the second, so that one is tried first, as the engines do. Where no
+    # select around it names the table, the same text is a field of a column.
     for column in query.find_all(exp.Column):
         names = [part.name.lower() for part in column.parts]
         for at in (1, 0):
             if len(names) < at + 3:
                 continue
             catalog, (schema, name) = names[0] if at else "", names[at:at + 2]
-            if (schema, name) in read and not rules.is_system_relation(catalog, schema):
+            if rules.is_system_relation(catalog, schema):
+                continue
+            if any((id(select), schema, name) in named_in for select in _selects_around(column)):
                 yield column.parts[at], f"{schema}.{name}"
                 break
 
 
-def _place_of(name: exp.Expr, table: str, sql: str) -> tuple[int, int]:
-    """Where *sql* writes *name*, the schema of *table*: its first and its last character.
+def _selects_around(column: exp.Expr) -> Iterator[exp.Expr]:
+    """The selects whose tables *column* can name: its own, and each one around that."""
+    node: exp.Expr | None = column.find_ancestor(exp.Select, exp.With)
+    while node is not None:
+        if isinstance(node, exp.Select):
+            yield node
+        elif node.parent is not None:
+            # A CTE does not see the tables of the select it belongs to.
+            node = node.parent
+        node = node.find_ancestor(exp.Select, exp.With)
+
+
+def _place_of(schema: exp.Expr, table: str, sql: str) -> tuple[int, int]:
+    """Where *sql* writes *schema*, the schema of *table*: its first and its last character.
 
     sqlglot gives some names no position, and reads a string (``'analytics'.orders``)
     as a name, which no engine does.
     """
-    start, end = name.meta.get("start"), name.meta.get("end")
+    start, end = schema.meta.get("start"), schema.meta.get("end")
     if start is not None and end is not None:
         written = sql[start:end + 1]
-        if written == name.name or written.endswith('"'):
+        if written == schema.name or written.endswith('"'):
             return start, end
     raise CandidateSqlRefused(
         f"cannot read {table} from the candidate schema: the name of its schema was not found in the SQL. "

@@ -267,13 +267,11 @@ def test_check_binds_passes_on_read_ending_in_line_comment():
 
 
 @pytest.mark.integration
-def test_check_binds_accepts_a_read_that_ends_in_a_semicolon_as_a_run_does():
+def test_check_binds_accepts_a_read_that_ends_in_a_semicolon():
     a = PostgresAdapter(_conn())
     a.ensure_schema("it_binds")
     a.build_empty_from_columns("it_binds", "up9", [{"name": "a", "type": "INTEGER"}], {})
-    read = "select a from it_binds.up9 ;\n"
-    a.check_binds(read)  # must not raise
-    assert a.fetch(read).schema.names == ["a"]
+    a.check_binds("select a from it_binds.up9 ;\n")  # must not raise
     a.close()
 
 

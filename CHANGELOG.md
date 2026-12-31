@@ -5,6 +5,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-31
+
+**TL;DR**
+
+- Nothing changes for a project: a run does what it did in 0.26.0.
+- continuo's release check can let a team's own dbt build a changed model or snapshot.
+  Three new validation ops run around it.
+
+Versions: runtime 0.27.0 (pins continuo-contracts 0.6.0), engine contract 0.17.0, postgres adapter 0.8.1, trino adapter 0.10.0, duckdb adapter 0.9.0.
+
 ### Added
 
 - Three validation ops let a team's own dbt build a changed model or snapshot, with no

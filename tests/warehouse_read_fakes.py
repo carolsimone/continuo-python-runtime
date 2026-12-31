@@ -1,10 +1,10 @@
 """A fake warehouse adapter and a runner for the warehouse ops' unit tests.
 
 The ops ``warehouse_check``, ``tables_exist``, ``check_seed``,
-``dependents_check``, ``probe_views`` and ``drop_dependents`` each take
-an ``env`` and a ``discover`` callable, print one result block and return an
-exit code; :func:`run_op` drives one of them against :func:`adapter_class` and
-returns what it printed.
+``write_empty_sql``, ``copy_if_exists``, ``read_columns``, ``dependents_check``,
+``probe_views`` and ``drop_dependents`` each take an ``env`` and a ``discover``
+callable, print one result block and return an exit code; :func:`run_op` drives
+one of them against :func:`adapter_class` and returns what it printed.
 """
 import contextlib
 import io

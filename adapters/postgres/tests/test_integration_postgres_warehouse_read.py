@@ -349,3 +349,57 @@ def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_
     assert block["columns"] == [
         {"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in adapter.table_columns(prod, "report")
     ]
+
+
+@pytest.mark.parametrize("kind", ["TABLE", "VIEW", "MATERIALIZED VIEW"])
+def test_read_columns_reports_every_kind_of_relation_dbt_builds(empty_run_schemas, kind):
+    """dbt builds a model as a table, a view or a materialized view; each reports its columns in order."""
+    _, candidate, _ = empty_run_schemas
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f'CREATE {kind} "{candidate}"."report" AS '
+                "SELECT 1::bigint AS id, 'IT'::varchar(2) AS country, 9.5::numeric(12,3) AS amount WHERE 1 = 0"
+            )
+    finally:
+        conn.close()
+
+    code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
+    assert code == 0
+    assert block["columns"] == [
+        {"name": "id", "data_type": "bigint", "nullable": True},
+        {"name": "country", "data_type": "character varying(2)", "nullable": True},
+        {"name": "amount", "data_type": "numeric(12,3)", "nullable": True},
+    ]
+
+
+def test_table_columns_lists_only_what_the_login_may_see(estate, monkeypatch):
+    """A login sees the columns it holds a right on; a table it holds none on is not there for it."""
+    schema, _ = estate
+    login = f"reader_{schema}"
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"CREATE ROLE \"{login}\" LOGIN PASSWORD 'reader-pw'")
+            cur.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO "{login}"')
+            cur.execute(f'CREATE DOMAIN "{schema}".code AS text NOT NULL')
+            cur.execute(f'CREATE TABLE "{schema}".shared (id int NOT NULL, gone int, code "{schema}".code, secret text)')
+            cur.execute(f'ALTER TABLE "{schema}".shared DROP COLUMN gone')
+            cur.execute(f'GRANT SELECT (id, code) ON "{schema}".shared TO "{login}"')
+            cur.execute(f'CREATE MATERIALIZED VIEW "{schema}".stored AS SELECT id FROM "{schema}".shared')
+        monkeypatch.setenv("POSTGRES_USER", login)
+        monkeypatch.setenv("POSTGRES_PASSWORD", "reader-pw")
+        adapter = PostgresAdapter.from_env()
+        try:
+            assert [(c.name, c.nullable) for c in adapter.table_columns(schema, "shared")] == [("id", False), ("code", False)]
+            for hidden in ("seed", "stored"):
+                with pytest.raises(LookupError):
+                    adapter.table_columns(schema, hidden)
+        finally:
+            adapter.close()
+    finally:
+        with conn.cursor() as cur:
+            cur.execute(f'DROP OWNED BY "{login}"')
+            cur.execute(f'DROP ROLE "{login}"')
+        conn.close()

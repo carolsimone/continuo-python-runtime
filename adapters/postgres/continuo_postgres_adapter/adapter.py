@@ -808,9 +808,10 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
         """Names, nullability and types of ``schema.table``, as this role sees them.
 
-        The columns come from ``information_schema.columns``, which lists only
-        what this role may see; each column's type is ``format_type`` of its
-        ``pg_attribute`` row, with its length, precision and scale
+        *table* is a table, a view, a materialized view or a foreign table. The
+        columns come from ``pg_attribute`` and are those this role owns or holds
+        a right on, the rule of ``information_schema.columns``, which lists no
+        materialized view. Each type has its length, precision and scale
         (``character varying(3)``, ``numeric(10,2)``). Names are matched
         exactly: this adapter creates every schema, table and column with
         quoted identifiers, so the catalog holds them as written.
@@ -818,23 +819,25 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
         Raises:
             LookupError: If the table does not exist (or this role cannot see it).
         """
-        with self._cursor("information_schema.columns") as cur:
+        with self._cursor("pg_attribute") as cur:
             cur.execute(
-                "SELECT c.column_name, c.is_nullable, format_type(a.atttypid, a.atttypmod) "
-                "FROM information_schema.columns c "
-                "JOIN pg_catalog.pg_attribute a "
-                "ON a.attrelid = format('%%I.%%I', c.table_schema, c.table_name)::regclass "
-                "AND a.attname = c.column_name "
-                "WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position",
+                "SELECT a.attname, NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)), "
+                "format_type(a.atttypid, a.atttypmod) "
+                "FROM pg_catalog.pg_attribute a "
+                "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
+                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+                "AND a.attnum > 0 AND NOT a.attisdropped "
+                "AND (pg_has_role(c.relowner, 'USAGE') "
+                "OR has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) "
+                "ORDER BY a.attnum",
                 (schema, table),
             )
             rows = cur.fetchall()
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist")
-        return [
-            LiveColumn(name=name, nullable=is_nullable == "YES", data_type=data_type)
-            for name, is_nullable, data_type in rows
-        ]
+        return [LiveColumn(name=name, nullable=nullable, data_type=data_type) for name, nullable, data_type in rows]
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

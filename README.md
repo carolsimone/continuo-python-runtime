@@ -758,8 +758,8 @@ shape and which from their code. It needs no `DBT_TARGET_SCHEMA`.
 `TABLES` is a JSON array of `"<schema>.<name>"`, split on the first dot, each
 asked about once, in order; `NODE_ID` is optional (the block's `unique_id`,
 default `tables_exist`). Each table is looked up with the adapter's
-`table_columns`: a `LookupError` means it is not there, and a view counts as a
-table. A table the login has no right to see is not there for it. The block has
+`table_columns`: a `LookupError` means it is not there, and a view or a
+materialized view counts as a table. A table the login has no right to see is not there for it. The block has
 `op` (`tables_exist`) and `tables`, a list of `{schema, name, present}` in the
 order given.
 
@@ -851,15 +851,16 @@ A line is the CSV's line where the value's row starts, the header being line 1.
 In continuo's release check the team's own dbt, in the team's own image, builds
 each changed dbt model and snapshot in the candidate schema, with no row, from
 the SQL that was compiled against production. Three ops run around it in the
-same Job. Each needs `DBT_TARGET_SCHEMA`, a candidate schema, and `TABLE_NAME`,
-the node's table; `NODE_ID` is optional (the block's `unique_id`, default
-`<DBT_TARGET_SCHEMA>.<TABLE_NAME>`).
+same Job. Each needs `DBT_TARGET_SCHEMA`, a candidate schema, and the two that
+sign in also `TABLE_NAME`, the node's table. `NODE_ID` is the block's `unique_id`,
+by default `<DBT_TARGET_SCHEMA>.<TABLE_NAME>`; set it for `write_empty_sql`, which
+needs no `TABLE_NAME`.
 
 | Op | Login | What it does |
 |---|---|---|
 | `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, and writes it to `EMPTY_SQL_PATH`, readable by every user |
-| `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when production holds it, and nothing when it does not. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
-| `read_columns` | yes | Reports the columns of the table or view dbt built, in the engine's own type names |
+| `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when the login sees that table, and nothing when it does not: a table the login holds no right on counts as missing. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
+| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names |
 
 `write_empty_sql` never connects: it takes the engine from the adapter the image
 installs. The outer query is there for the tables the release check did not
@@ -867,7 +868,7 @@ build, a source above all: the SQL still reads those where they are, and dbt
 would load their rows. Like every op that takes a node's SQL, it refuses
 anything but one read query.
 
-The block has `op`, and `copied` (`copy_if_exists`: whether production held the
+The block has `op`, and `copied` (`copy_if_exists`: whether it copied a
 table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
 
 | Situation | `reason` | exit | `message` |

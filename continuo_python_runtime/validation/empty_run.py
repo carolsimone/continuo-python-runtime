@@ -12,7 +12,7 @@ ops run before and after it in the same Job:
   that query dbt would load its rows. The op needs no login: it finds the engine
   from the installed adapter and never connects.
 - ``copy_if_exists`` builds ``DBT_TARGET_SCHEMA``.``TABLE_NAME`` empty, with the columns of
-  ``PROD_SCHEMA``.``TABLE_NAME``, when production holds that table, and nothing when it
+  ``PROD_SCHEMA``.``TABLE_NAME``, when the login sees that table, and nothing when it
   does not. dbt never creates a snapshot's table again, so a snapshot starts from
   this copy.
 - ``read_columns`` reports the columns of ``DBT_TARGET_SCHEMA``.``TABLE_NAME``, the table or

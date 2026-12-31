@@ -14,6 +14,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `read_columns` reports the columns of the table dbt built, and fails when dbt built
   none. The README's "The steps around a team's own dbt" describes them.
 
+### Fixed
+
+- On Postgres, `table_columns` also reads the columns of a materialized view. Until now
+  `tables_exist` answered that a materialized view was not there.
+
 ## [0.26.0] - 2026-12-31
 
 **TL;DR**

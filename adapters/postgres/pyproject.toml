@@ -1,5 +1,5 @@
 [project]
-version = "0.8.0"
+version = "0.8.1"
 name = "continuo-postgres-adapter"
 description = "Postgres warehouse adapter for Continuo: validation and python-node runtime."
 authors = [{ name = "Simone Carolini" }]

@@ -26,7 +26,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   rewritten the same way as ``build_from_sql``). EXPLAINs it against the candidate schema
   via the engine adapter and creates nothing — a test whose compiled SQL names
   a column a candidate change dropped or renamed fails the release at its
-  source, before any table is built.
+  source, before any table is built. A test that ends in a ``;`` is refused with
+  exit 2, because dbt cannot run it in production.
 - ``warehouse_check``: connect to the warehouse and run ``SELECT 1``, the probe of a
   worker's warehouse start-up check. Needs no ``DBT_TARGET_SCHEMA`` and creates nothing.
 - ``dependents_check``: before a seed's full refresh creates its production table again,
@@ -56,7 +57,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
 ``CANDIDATE_TABLES`` is a JSON array of ``[schema, table]`` pairs: the node's
 upstreams that the release check built in the candidate schema. It is required by
 ``build_from_sql``, ``check_binds`` and ``build_from_columns``, and may be ``[]``.
-The node's SQL, and each read of a spec, must be one read query; anything else is
+The node's SQL, and each read of a spec, must be one read query in which the schema
+of each listed table is found; anything else, and a dbt test that ends in a ``;``, is
 refused with exit 2 before the warehouse is connected. The SQL is the node's own,
 so the list can only change which version of a table a read sees.
 
@@ -101,6 +103,7 @@ from continuo_python_runtime.validation.candidate_inputs import candidate_tables
 from continuo_python_runtime.validation.candidate_sql import (
     CandidateSqlRefused,
     move_to_candidate_schema,
+    split_last_semicolon,
 )
 
 logger = logging.getLogger("validation_runner")
@@ -318,11 +321,16 @@ def main() -> None:
 
     # The node's SQL, and each read of a spec, becomes the SQL that runs only
     # here, in the pod: each listed upstream is pointed at the candidate schema,
-    # and anything but one read query is refused before the warehouse is
-    # connected.
+    # and anything but one read query, and a dbt test that ends in a semicolon,
+    # is refused before the warehouse is connected.
     try:
         if candidate_sql is not None:
             candidate_sql = move_to_candidate_schema(candidate_sql, tables, schema, engine=engine)
+            if op == "check_binds" and split_last_semicolon(candidate_sql, engine=engine)[1]:
+                raise CandidateSqlRefused(
+                    "the SQL of a dbt test cannot end in a semicolon: dbt runs it inside a query of its own, "
+                    "where the warehouse refuses it. Remove the last ; from the test"
+                )
         if spec is not None:
             reads = [
                 move_to_candidate_schema(read_sql, tables, schema, engine=engine)

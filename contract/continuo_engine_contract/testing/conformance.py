@@ -1,13 +1,13 @@
 """Conformance tests for the engine contract.
 
-:class:`StartupConformance`, :class:`CheckBindsConformance` and
-:class:`LoadConformance`, which every adapter runs,
+:class:`StartupConformance`, :class:`EmptyBuildConformance`,
+:class:`CheckBindsConformance` and :class:`LoadConformance`, which every adapter runs,
 :class:`QueryTimingConformance`, for an adapter that times its
 queries, plus one test class per
 capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
 :class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
-``StartupConformance``, ``CheckBindsConformance``, ``LoadConformance``,
+``StartupConformance``, ``EmptyBuildConformance``, ``CheckBindsConformance``, ``LoadConformance``,
 ``QueryTimingConformance`` when
 it reports its queries through :func:`continuo_engine_contract.queries.timed_query`,
 and the classes for exactly the capabilities it declares,
@@ -304,6 +304,24 @@ class ConformanceBase:
             raise AssertionError(f"{schema}.{table} holds {actual}, expected {wanted}")
 
 
+class EmptyBuildConformance(ConformanceBase):
+    """For every adapter: ``build_empty_from_sql`` builds from the SQL as its author wrote it.
+
+    A release check runs a team's own text, so what the adapter puts after the
+    SQL must not become a part of a comment that ends it.
+    """
+
+    def test_build_empty_from_sql_takes_sql_that_ends_in_a_line_comment(self, adapter, schema):
+        rows = [(1, "Zürich", 10)]
+        adapter.load(schema, "conf_source", table_of(ARROW, rows), columns=COLUMNS, config={})
+        ref = f"{quote(schema)}.{quote('conf_source')}"
+        adapter.build_empty_from_sql(
+            schema, "conf_built", f"SELECT {quote('id')}, {quote('name')}\nFROM {ref} -- the last line"
+        )
+        self.expect_rows(adapter, schema, "conf_built", ("id", "name"), [])
+        self.expect_rows(adapter, schema, "conf_source", NAMES, rows)
+
+
 class CheckBindsConformance(ConformanceBase):
     """For every adapter: ``check_binds`` takes one read query and nothing else.
 
@@ -311,6 +329,8 @@ class CheckBindsConformance(ConformanceBase):
     table. A query that would write when it ran (a data-modifying CTE, ``SELECT
     ... INTO``) and two statements are refused with ``ValueError`` before any of
     the text reaches the engine (:func:`continuo_engine_contract.sql.ensure_single_read`).
+    A read that ends in a ``;`` is taken where ``fetch`` takes it, and refused where
+    ``fetch`` refuses it.
     """
 
     def _table_ref(self, adapter: Any, schema: str) -> str:
@@ -324,6 +344,20 @@ class CheckBindsConformance(ConformanceBase):
     def test_check_binds_accepts_a_set_operation(self, adapter, schema):
         ref = self._table_ref(adapter, schema)
         adapter.check_binds(f"SELECT {quote('id')} FROM {ref} EXCEPT SELECT {quote('id')} FROM {ref}")
+
+    def test_check_binds_takes_a_last_semicolon_only_where_fetch_does(self, adapter, schema):
+        read = f"SELECT {quote('id')} FROM {self._table_ref(adapter, schema)}"
+        adapter.check_binds(read)
+        adapter.fetch(read)
+
+        def takes(run) -> bool:
+            try:
+                run(f"{read} ;")
+            except Exception:  # each driver raises its own error
+                return False
+            return True
+
+        assert takes(adapter.check_binds) == takes(adapter.fetch)
 
     def test_check_binds_refuses_a_query_that_deletes_in_a_cte(self, adapter, schema):
         ref = self._table_ref(adapter, schema)

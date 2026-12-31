@@ -19,6 +19,7 @@ from continuo_engine_contract.testing.conformance import (
     CheckBindsConformance,
     ConformanceBase,
     DependentsConformance,
+    EmptyBuildConformance,
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
@@ -72,6 +73,10 @@ def adapter_from_env(monkeypatch):
 
 
 class TestPostgresStartup(StartupConformance):
+    pass
+
+
+class TestPostgresEmptyBuild(EmptyBuildConformance):
     pass
 
 

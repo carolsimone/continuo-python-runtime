@@ -109,6 +109,27 @@ def test_the_sql_keeps_its_ctes_its_union_its_order_and_a_last_comment(sql_env, 
     assert parsed.args["where"].this.sql() == "1 = 0"
 
 
+@pytest.mark.parametrize("engine", ["postgres", "trino", "duckdb"])
+def test_a_last_semicolon_moves_to_the_end_of_the_query(sql_env, tmp_path, engine):
+    # dbt's own macro then does with it what it does with the team's in production.
+    code, _ = _write(sql_env("select ';' as s -- a;\nfrom raw.shops ; \n"), engine)
+    assert code == 0
+    assert (tmp_path / "empty.sql").read_text(encoding="utf-8") == (
+        "select * from (\nselect ';' as s -- a;\nfrom raw.shops  \n\n) as continuo_no_rows where 1 = 0;\n"
+    )
+
+
+def test_every_character_of_the_team_reaches_the_file(sql_env, tmp_path):
+    staged = "select 'a\r\nb' as s,\r\n\t1 as id -- the end;"
+    env = sql_env("")
+    (tmp_path / "compiled.sql").write_bytes(staged.encode())
+    code, _ = _write(env)
+    assert code == 0
+    assert (tmp_path / "empty.sql").read_bytes().decode() == (
+        f"select * from (\n{staged}\n) as continuo_no_rows where 1 = 0\n"
+    )
+
+
 def test_the_team_image_user_can_read_the_file(sql_env, tmp_path):
     _write(sql_env("select 1 as id"))
     assert stat.S_IMODE((tmp_path / "empty.sql").stat().st_mode) == 0o644

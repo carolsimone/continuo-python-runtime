@@ -710,6 +710,46 @@ digits or underscores, the names continuo gives the schemas of a release check:
 
 So a request can never make the runner drop or build in a production schema.
 
+### The check runs the team's own SQL
+
+A release check runs the text a team wrote, so it gives the result production
+gives. In a model's, snapshot's or test's compiled SQL, and in each read query of
+a Python node, only the schema of each table on `CANDIDATE_TABLES` is replaced by
+the candidate schema, where the SQL writes it. Every other character stays.
+
+| The team's SQL, with `analytics.orders` on the list | What the check runs |
+|---|---|
+| `select now() from analytics.orders o -- all` | `select now() from "_candidate_r42".orders o -- all` |
+| `select "db"."analytics"."orders".id from "db"."analytics"."orders"` | `select "db"."_candidate_r42"."orders".id from "db"."_candidate_r42"."orders"` |
+| `select * from 'analytics'.orders` | refused with exit 2: `cannot read analytics.orders from the candidate schema: ...` |
+
+- A column written with its table is replaced too, when its query, or one around it,
+  reads that table without an alias. An alias hides the table's name, so
+  `analytics.orders.id` is then a field of a relation named `analytics`.
+- A name with no schema and a table of the engine's own (`information_schema`,
+  Trino's `system` catalog) are never replaced.
+- A listed table whose schema's name is not found in the text is refused, and the
+  message names the table. The check never reads it from production instead.
+- **Limit:** in a few forms the check still reads production's table, so it does not
+  see a column that the release removes there. On Trino: a table given to a table
+  function, `table(analytics.orders)`, and a table's metadata,
+  `analytics."orders$snapshots"`. On DuckDB: a table named in a string,
+  `query_table('analytics.orders')`.
+- **Limit on DuckDB:** a column with no name is named after its expression, so
+  `max(analytics.orders.id)` has the candidate schema in its name.
+
+A `;` at the end of the SQL ends as it does in production, but for a model that
+the runtime builds itself:
+
+| Where | What happens |
+|---|---|
+| a dbt model or snapshot that the team's dbt builds | `write_empty_sql` puts the `;` at the end of its own query, and dbt decides: a table fails, a view on Trino is built |
+| a model that the runtime builds itself (`build_from_sql`) | accepted, and the table is built without it: the runtime does not know what the project's own statement does with it |
+| a dbt test (`check_binds`) | refused with exit 2, because dbt cannot run it on any engine |
+| a read query of a Python node | accepted on Postgres and DuckDB, refused by Trino |
+
+SQL with a comment after the `;` is refused: it counts as two statements.
+
 ### A login that may only create tables
 
 Each node op ensures its candidate schema before it builds, and finds a schema
@@ -858,7 +898,7 @@ needs no `TABLE_NAME`.
 
 | Op | Login | What it does |
 |---|---|---|
-| `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, and writes it to `EMPTY_SQL_PATH`, readable by every user |
+| `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, with a `;` that ends the SQL at the end of that query, and writes it to `EMPTY_SQL_PATH`, readable by every user |
 | `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when the login sees that table, and nothing when it does not: a table the login holds no right on counts as missing. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
 | `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names |
 
@@ -878,7 +918,7 @@ table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
 | a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
-| a missing or malformed input, SQL that is not one read query, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
+| a missing or malformed input, SQL that is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop
 

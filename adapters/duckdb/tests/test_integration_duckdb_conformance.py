@@ -13,6 +13,7 @@ from continuo_engine_contract.testing.conformance import (
     CheckBindsConformance,
     DependentsConformance,
     DependentsRemovalConformance,
+    EmptyBuildConformance,
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
@@ -41,6 +42,10 @@ def adapter_from_env(lake_env, monkeypatch):
 
 
 class TestDuckDBStartup(StartupConformance):
+    pass
+
+
+class TestDuckDBEmptyBuild(EmptyBuildConformance):
     pass
 
 

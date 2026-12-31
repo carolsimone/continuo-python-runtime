@@ -92,8 +92,8 @@ class FakeWarehouseAdapter(WarehouseAdapter):
         self.closed = True
 
 
-def _install_fake_adapter(monkeypatch, adapter, required=()):
-    """Patch discovery to return a plugin class wrapping *adapter*."""
+def _install_fake_adapter(monkeypatch, adapter, required=(), engine="postgres", connects=True):
+    """Patch discovery to return a plugin class wrapping *adapter*. With *connects* false, a test fails when the runner connects."""
 
     class _Plugin:
         @staticmethod
@@ -102,9 +102,10 @@ def _install_fake_adapter(monkeypatch, adapter, required=()):
 
         @staticmethod
         def from_env() -> WarehouseAdapter:
+            assert connects, "the runner connected to the warehouse"
             return adapter
 
-    monkeypatch.setattr(runner, "discover_adapter", lambda: ("postgres", _Plugin))
+    monkeypatch.setattr(runner, "discover_adapter", lambda: (engine, _Plugin))
 
 
 def _only_block(out: str) -> dict:
@@ -253,6 +254,41 @@ def test_main_check_binds_empty_candidate_sql_errors(monkeypatch, capsys):
         runner.main()
     assert exc.value.code == 2
     assert '"status":"error"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("engine", ["postgres", "trino", "duckdb"])
+def test_main_check_binds_refuses_a_last_semicolon_before_it_connects(monkeypatch, capsys, engine):
+    """dbt puts a test's SQL inside a query of its own, where every engine refuses a ``;``."""
+    _set_common_env(monkeypatch)
+    monkeypatch.setenv("VALIDATION_OP", "check_binds")
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake, engine=engine, connects=False)
+    monkeypatch.setattr(runner, "load_candidate_sql", lambda: "select ';' as s from t where id is null ;\n")
+
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+
+    assert exc.value.code == 2
+    assert fake.calls == []
+    assert _only_block(capsys.readouterr().out)["message"] == (
+        "the SQL of a dbt test cannot end in a semicolon: dbt runs it inside a query of its own, "
+        "where the warehouse refuses it. Remove the last ; from the test"
+    )
+
+
+def test_main_leaves_the_last_semicolon_of_a_python_read_to_the_engine(monkeypatch, capsys):
+    """Production sends a read as it is written, so its engine decides."""
+    _set_common_env(monkeypatch)
+    monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
+    spec = {"reads": ["select id from t;"], "output_columns": [{"name": "id", "type": "INTEGER"}]}
+    _stage_spec(monkeypatch, json.dumps(spec).encode())
+    fake = FakeWarehouseAdapter()
+    _install_fake_adapter(monkeypatch, fake)
+
+    runner.main()
+
+    assert fake.checked_binds == ["select id from t;"]
+    assert _only_block(capsys.readouterr().out)["status"] == "success"
 
 
 def test_main_build_from_prod_calls_adapter(monkeypatch, capsys):
@@ -1250,7 +1286,7 @@ def test_main_builds_the_compiled_sql_with_each_listed_upstream_read_from_the_ca
 
     assert fake.builds == [(
         "_candidate_relA", "orders",
-        'SELECT o.id FROM "_candidate_relA"."stg_orders" AS o JOIN raw.events AS e ON e.id = o.id',
+        'select o.id from "_candidate_relA"."stg_orders" o join raw.events e on e.id = o.id',
     )]
     assert _only_block(capsys.readouterr().out)["status"] == "success"
 
@@ -1266,7 +1302,7 @@ def test_main_bind_checks_a_dbt_tests_sql_read_from_the_candidate_schema(monkeyp
 
     runner.main()
 
-    assert fake.checked_binds == ['SELECT amount FROM "_candidate_relA"."orders" WHERE amount IS NULL']
+    assert fake.checked_binds == ['select amount from "_candidate_relA"."orders" where amount is null']
     assert fake.builds == []
 
 
@@ -1358,7 +1394,7 @@ def test_main_bind_checks_each_python_read_from_the_candidate_schema(monkeypatch
 
     runner.main()
 
-    assert fake.checked_binds == ['SELECT id FROM "_candidate_relA".upstream_a']
+    assert fake.checked_binds == ['select id from "_candidate_relA".upstream_a']
     assert len(fake.column_builds) == 1
 
 

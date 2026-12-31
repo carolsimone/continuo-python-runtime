@@ -7,7 +7,9 @@ ops run before and after it in the same Job:
 - ``write_empty_sql`` reads the node's compiled SQL (``CANDIDATE_SQL_PATH``), points
   each upstream of ``CANDIDATE_TABLES`` at the candidate schema as ``build_from_sql``
   does (:mod:`~continuo_python_runtime.validation.candidate_sql`), puts it inside a
-  query that returns no row, and writes the result to ``EMPTY_SQL_PATH``. A table the
+  query that returns no row, and writes the result to ``EMPTY_SQL_PATH``. A ``;`` that
+  ends the node's SQL ends that query, so dbt's own macro does with it what it does in
+  production: a table fails, a view on Trino is built. A table the
   release check did not build, a source above all, is read where it is, so without
   that query dbt would load its rows. The op needs no login: it finds the engine
   from the installed adapter and never connects.
@@ -24,7 +26,7 @@ Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns
 names. Exit 0 when the op ran to its end; 1 when the warehouse cannot be reached
 (``reason`` ``warehouse_unreachable``), a lookup or the copy fails, or the table is not
 there (``reason`` ``table_not_built``); 2 when the op could not run (a bad input, SQL
-that is not one read query, no adapter, missing adapter env, an unexpected error).
+that is not one read query or hides the schema of a listed table, no adapter, missing adapter env, an unexpected error).
 """
 import logging
 import os
@@ -39,7 +41,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 )
 
 from continuo_python_runtime.validation.candidate_inputs import candidate_tables, read_local_file
-from continuo_python_runtime.validation.candidate_sql import move_to_candidate_schema
+from continuo_python_runtime.validation.candidate_sql import move_to_candidate_schema, split_last_semicolon
 from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
@@ -100,9 +102,10 @@ def _write_empty_sql(env: Mapping[str, str], discover: Discover) -> dict[str, An
     except AdapterDiscoveryError as exc:
         raise InputError(str(exc)) from exc
     moved = move_to_candidate_schema(sql, tables, schema, engine=engine)
+    query, semicolon = split_last_semicolon(moved, engine=engine)
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f"select * from (\n{moved}\n) as continuo_no_rows where 1 = 0\n")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(f"select * from (\n{query}\n) as continuo_no_rows where 1 = 0{semicolon}\n")
         # The team's image reads the file as another user.
         os.chmod(path, 0o644)
     except OSError as exc:

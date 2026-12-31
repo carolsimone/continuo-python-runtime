@@ -116,7 +116,11 @@ class WarehouseAdapter(ABC):
 
     @abstractmethod
     def build_empty_from_sql(self, schema: str, table: str, compiled_sql: str) -> None:
-        """Create ``schema.table`` empty, shaped by the compiled SELECT."""
+        """Create ``schema.table`` empty, shaped by the compiled SELECT.
+
+        *compiled_sql* is the text a team wrote, so it can end in a ``--``
+        comment: whatever an implementation puts after it starts on a new line.
+        """
 
     @abstractmethod
     def build_empty_from_prod(self, candidate_schema: str, prod_schema: str, table: str) -> None:
@@ -159,6 +163,9 @@ class WarehouseAdapter(ABC):
 
         EXPLAIN/prepare-class mechanism per engine. Raises on missing
         tables/columns or type errors; returns None when the query binds.
+
+        A read that ends in a ``;`` is taken only where :meth:`fetch` takes it,
+        so a read that binds here also runs there.
 
         *sql* is a single read query, and implementations MUST establish that
         by calling :func:`continuo_engine_contract.sql.ensure_single_read`

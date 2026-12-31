@@ -662,7 +662,8 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
                 )
             )
             cur.execute(
-                pg_sql.SQL("CREATE TABLE {}.{} AS ({}) WITH NO DATA").format(
+                # The bracket closes on its own line: a comment that ends the SQL would hide it.
+                pg_sql.SQL("CREATE TABLE {}.{} AS (\n{}\n) WITH NO DATA").format(
                     pg_sql.Identifier(schema),
                     pg_sql.Identifier(table),
                     pg_sql.SQL(inner),

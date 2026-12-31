@@ -18,6 +18,7 @@ from continuo_engine_contract.testing.conformance import (
     ConformanceBase,
     DependentsConformance,
     DependentsRemovalConformance,
+    EmptyBuildConformance,
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
@@ -72,6 +73,10 @@ def adapter_from_env(monkeypatch):
 
 
 class TestTrinoStartup(StartupConformance):
+    pass
+
+
+class TestTrinoEmptyBuild(EmptyBuildConformance):
     pass
 
 

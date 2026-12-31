@@ -116,7 +116,11 @@ class WarehouseAdapter(ABC):
 
     @abstractmethod
     def build_empty_from_sql(self, schema: str, table: str, compiled_sql: str) -> None:
-        """Create ``schema.table`` empty, shaped by the compiled SELECT."""
+        """Create ``schema.table`` empty, shaped by the compiled SELECT.
+
+        *compiled_sql* is the text a team wrote, so it can end in a ``--``
+        comment: whatever an implementation puts after it starts on a new line.
+        """
 
     @abstractmethod
     def build_empty_from_prod(self, candidate_schema: str, prod_schema: str, table: str) -> None:

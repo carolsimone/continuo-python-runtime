@@ -625,7 +625,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         ref = self._table_ref(schema, table)
         qualified_name = f"{schema}.{table}"
         self._execute(f"DROP TABLE IF EXISTS {ref}", table=qualified_name)
-        self._execute(f"CREATE TABLE {ref} AS ({inner}) WITH NO DATA", table=qualified_name)
+        # The bracket closes on its own line: a comment that ends the SQL would hide it.
+        self._execute(f"CREATE TABLE {ref} AS (\n{inner}\n) WITH NO DATA", table=qualified_name)
 
     def build_empty_from_prod(self, candidate_schema: str, prod_schema: str, table: str) -> None:
         """Create ``candidate_schema.table`` empty, shaped like ``prod_schema.table``."""
@@ -684,12 +685,14 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         would make the guarantee a property of the driver rather than of the
         contract. The subquery wrap stays as the second line of defence: it is
         what makes a non-query statement fail the server's own parse.
+
+        A read that ends in a ``;`` passes the gate and fails here, as it fails in
+        :meth:`fetch`: Trino refuses a ``;`` in any statement it is sent.
         """
         ensure_single_read(sql, dialect="trino")
-        inner = sql.strip().rstrip(";").strip()
         logger.info("bind-checking read via EXPLAIN (TYPE VALIDATE)")
         self._execute(
-            f"EXPLAIN (TYPE VALIDATE) SELECT * FROM (\n{inner}\n) AS __check_binds__"
+            f"EXPLAIN (TYPE VALIDATE) SELECT * FROM (\n{sql}\n) AS __check_binds__"
         )
 
     def fetch(self, sql: str) -> "pa.Table":

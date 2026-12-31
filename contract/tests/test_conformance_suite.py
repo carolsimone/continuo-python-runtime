@@ -2,8 +2,8 @@
 
 Proves the suite's own cases agree with each other before any engine runs them,
 shows a bring-your-own adapter how to use it, and checks with broken adapters
-that the suite really catches what it is there for: a load that keeps the old
-columns, a non-atomic append, an upsert that loses rows.
+that the suite really catches what it is there for: an empty build that a last
+comment breaks, a load that keeps the old columns, a non-atomic append, an upsert that loses rows.
 """
 import logging
 
@@ -30,6 +30,7 @@ from continuo_engine_contract.testing.conformance import (
     CheckBindsConformance,
     DependentsConformance,
     DependentsRemovalConformance,
+    EmptyBuildConformance,
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
@@ -89,7 +90,11 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
         del self.views[(dependent.schema, dependent.name)]
 
     def build_empty_from_sql(self, schema, table, compiled_sql):
-        ...
+        """Build from a ``SELECT`` of columns of one table, the only one the suite sends."""
+        query = sqlglot.parse_one(compiled_sql, read="postgres")
+        ref = query.find(exp.Table)
+        source = {column["name"]: column for column in self.tables[(ref.db, ref.name)]["columns"]}
+        self.tables[(schema, table)] = {"columns": [dict(source[c.name]) for c in query.selects], "rows": []}
 
     def build_empty_from_prod(self, candidate_schema, prod_schema, table):
         ...
@@ -235,6 +240,10 @@ def adapter():
 def schema(adapter):
     yield "conf"
     adapter.drop_schema("conf")
+
+
+class TestMemoryEmptyBuild(_ReadsMemory, EmptyBuildConformance):
+    pass
 
 
 class TestMemoryCheckBinds(_ReadsMemory, CheckBindsConformance):
@@ -450,6 +459,20 @@ class _MemoryAppendCase(_ReadsMemory, AppendConformance):
 
 class _MemoryUpsertCase(_ReadsMemory, UpsertConformance):
     pass
+
+
+class _BracketOnTheLastLineWarehouse(_MemoryWarehouse):
+    """Closes its bracket on the last line of the SQL, where a comment hides it."""
+
+    def build_empty_from_sql(self, schema, table, compiled_sql):
+        super().build_empty_from_sql(schema, table, f"({compiled_sql})")
+
+
+def test_the_suite_catches_a_bracket_that_a_last_comment_hides():
+    with pytest.raises(sqlglot.ParseError):
+        TestMemoryEmptyBuild().test_build_empty_from_sql_takes_sql_that_ends_in_a_line_comment(
+            _BracketOnTheLastLineWarehouse(), "conf"
+        )
 
 
 class _UncheckedReadWarehouse(_MemoryWarehouse):

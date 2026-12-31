@@ -5,6 +5,33 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- A release check runs the team's own SQL, so it gives the result production gives. Until
+  now the runtime printed the SQL again with sqlglot, which could change a column's name
+  (`now` became `current_timestamp` on Postgres) or type (`decimal '1.10'` became
+  `decimal(38,0)` on Trino). Now only the schema of each table that the check built is
+  replaced, and every other character stays.
+- **SQL that passed the check only because it was printed again is now refused, as
+  production refuses it**, for example `select if(x = 1, 2, 3)` on Postgres.
+- A `;` at the end of the SQL ends as in production. A dbt model or snapshot leaves it to
+  the project's own dbt: a table fails, a view on Trino is built. A dbt test is refused, with a
+  message that says to remove it. A read query of a Python node is refused on Trino, and
+  still accepted on Postgres and DuckDB.
+- A table whose schema's name is not found in the SQL, such as `'analytics'.orders`, is
+  refused by name. The check never reads it from production instead.
+
+### Fixed
+
+- A column written with its table, as `{{ ref('orders') }}.id` compiles to, is read from the
+  candidate schema too. Until now the check rejected such SQL, which production runs.
+- On Postgres and Trino, `build_from_sql` builds SQL that ends in a `--` comment.
+
+### Added
+
+- For adapter authors: the conformance suite has `EmptyBuildConformance`, which every
+  adapter runs. `build_empty_from_sql` must take SQL that ends in a comment.
+
 ## [0.27.0] - 2026-12-31
 
 **TL;DR**

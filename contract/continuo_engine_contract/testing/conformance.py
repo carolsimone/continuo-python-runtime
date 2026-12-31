@@ -1,13 +1,13 @@
 """Conformance tests for the engine contract.
 
-:class:`StartupConformance`, :class:`CheckBindsConformance` and
-:class:`LoadConformance`, which every adapter runs,
+:class:`StartupConformance`, :class:`EmptyBuildConformance`,
+:class:`CheckBindsConformance` and :class:`LoadConformance`, which every adapter runs,
 :class:`QueryTimingConformance`, for an adapter that times its
 queries, plus one test class per
 capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
 :class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
-``StartupConformance``, ``CheckBindsConformance``, ``LoadConformance``,
+``StartupConformance``, ``EmptyBuildConformance``, ``CheckBindsConformance``, ``LoadConformance``,
 ``QueryTimingConformance`` when
 it reports its queries through :func:`continuo_engine_contract.queries.timed_query`,
 and the classes for exactly the capabilities it declares,
@@ -302,6 +302,24 @@ class ConformanceBase:
         wanted = canonical(expected)
         if actual != wanted:
             raise AssertionError(f"{schema}.{table} holds {actual}, expected {wanted}")
+
+
+class EmptyBuildConformance(ConformanceBase):
+    """For every adapter: ``build_empty_from_sql`` builds from the SQL as its author wrote it.
+
+    A release check runs a team's own text, so what the adapter puts after the
+    SQL must not become a part of a comment that ends it.
+    """
+
+    def test_build_empty_from_sql_takes_sql_that_ends_in_a_line_comment(self, adapter, schema):
+        rows = [(1, "Zürich", 10)]
+        adapter.load(schema, "conf_source", table_of(ARROW, rows), columns=COLUMNS, config={})
+        ref = f"{quote(schema)}.{quote('conf_source')}"
+        adapter.build_empty_from_sql(
+            schema, "conf_built", f"SELECT {quote('id')}, {quote('name')}\nFROM {ref} -- the last line"
+        )
+        self.expect_rows(adapter, schema, "conf_built", ("id", "name"), [])
+        self.expect_rows(adapter, schema, "conf_source", NAMES, rows)
 
 
 class CheckBindsConformance(ConformanceBase):

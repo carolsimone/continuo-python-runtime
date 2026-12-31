@@ -9,7 +9,7 @@ from collections.abc import Mapping
 
 
 def read_local_file(env: Mapping[str, str], name: str) -> str:
-    """The UTF-8 text of the local file the env var *name* names.
+    """The UTF-8 text of the local file the env var *name* names, its line ends as they are.
 
     Raises ValueError, naming *name*, when it is unset or empty or the file cannot
     be read: the Job always stages the file, so a missing one is bad config.
@@ -18,7 +18,7 @@ def read_local_file(env: Mapping[str, str], name: str) -> str:
     if not path:
         raise ValueError(f"{name} is unset or empty")
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", newline="") as f:
             return f.read()
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"{name} {path!r} cannot be read: {exc}") from exc

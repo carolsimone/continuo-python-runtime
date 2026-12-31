@@ -25,15 +25,17 @@ ops run before and after it in the same Job:
   model's enforced dbt contract is too small for its SQL, and warns when it can be. That
   file is for a model alone: a snapshot's table has production's columns, from no dbt contract.
   The op has a session of its own. SQL that needs dbt's (a ``sql_header``, the profile's
-  ``search_path``, a database the profile attaches) cannot be read there, so it is not
-  compared, and the log says why.
+  ``search_path``, a database the profile attaches, a file of the project) is not compared
+  when the warehouse answers that it cannot be read there, and the log says why. A table that
+  the SQL names without its schema, and that both sessions find in different schemas, is read
+  where this session finds it, so its sizes can be other ones than dbt's.
 
 Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns`` adds
 ``columns``, a list of ``{"name", "data_type", "nullable"}`` in the engine's own type
 names, and ``warnings``, a list of sentences. Exit 0 when the op ran to its end; 1 when the
-warehouse cannot be reached (``reason`` ``warehouse_unreachable``), a lookup or the copy fails,
-the table is not there (``reason`` ``table_not_built``) or one of its columns is too small
-(``reason`` ``contract_too_small``); 2 when the op could not run (a bad input, SQL
+warehouse cannot be reached (``reason`` ``warehouse_unreachable``), it stops answering or the
+copy fails, the table is not there (``reason`` ``table_not_built``) or one of its columns is too
+small (``reason`` ``contract_too_small``); 2 when the op could not run (a bad input, SQL
 ``write_empty_sql`` refuses because it is not one read query or hides the schema of a listed
 table, no adapter, missing adapter env, an unexpected error).
 """
@@ -47,6 +49,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     LiveColumn,
     TableIntrospection,
     TypeComparison,
+    UnreadableQueryError,
     discover_adapter,
 )
 
@@ -190,16 +193,18 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
 def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[LiveColumn]) -> Comparison:
     """What to say of *table*'s *columns* beside the ones its *sql*, as ``write_empty_sql`` wrote it, gives."""
     if not isinstance(adapter, TypeComparison):
-        logger.warning("%s cannot compare the SQL with the contract: it is no TypeComparison", type(adapter).__name__)
+        logger.warning("%s cannot compare the table %s with its SQL: it is no TypeComparison", type(adapter).__name__, table)
         return Comparison([], [])
     try:
         given = adapter.query_columns(sql.rstrip().removesuffix(";"))
-    except Exception as exc:
+    except UnreadableQueryError as exc:
         # dbt has just built the table from this SQL, so the model is right, and what is missing
         # here is a part of dbt's own session.
-        logger.warning("%s: its SQL is not compared with its dbt contract, because only dbt's own session can read it: %s",
+        logger.warning("%s: its table is not compared with its SQL, because only dbt's own session can read that SQL: %s",
                        table, first_line(exc))
         return Comparison([], [])
+    except Exception as exc:
+        raise _Failed(f"could not read the columns the SQL of {table} gives: {first_line(exc)}") from exc
     return compare(adapter, table, given, columns)
 
 

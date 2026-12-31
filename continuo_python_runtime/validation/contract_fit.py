@@ -61,9 +61,6 @@ def compare(
         fit = value.fit_in(allowed)
         if fit in (Fit.FITS, Fit.NOT_COMPARED):
             continue
-        if fit is Fit.TOO_LARGE and value.kind is TypeKind.NUMBER and value.before_point <= allowed.before_point:
-            # Rounding gives only the very largest values one more digit: 99.999 becomes 100.00.
-            fit = Fit.ROUNDED
         gives = _NO_SIZE[value.kind] if fit is Fit.SIZE_UNKNOWN else value
         said = (
             f"{table}.{column.name}: the SQL gives {gives}, the contract allows {allowed}. "
@@ -76,8 +73,7 @@ def compare(
 
 def _what_to_do(value: ColumnType, allowed: ColumnType, fit: Fit, cast_cuts_text: bool) -> str:
     if fit is Fit.ROUNDED:
-        return (f"Each value is rounded, without an error. Make the contract {value}, "
-                f"or cast the column in the SQL to {allowed}.")
+        return f"Each value is rounded. Make the contract {value}, or cast the column in the SQL to {allowed}."
     if value.kind is TypeKind.TEXT:
         # A char with no size holds one character, so that size cannot be removed.
         if allowed.name == "char":

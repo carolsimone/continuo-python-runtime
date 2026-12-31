@@ -134,7 +134,10 @@ keyword-only `primary_key`, passed only for upsert nodes. An adapter that
 inherits `TypeComparison` (`table_columns`, `has_rows`, `query_columns`, and the
 class attribute `cast_cuts_text`) lets a release check find an enforced dbt contract
 that is too small for its model's SQL. `query_columns` gives the columns of a query,
-each with the type and the size it has in the query, and reads no row. `column_type`, which
+each with the type and the size it has in the query, and reads no row. It raises
+`UnreadableQueryError` when the warehouse answers that this session cannot read the query, and
+the driver's own error for every other failure, such as a lost connection: the check leaves out
+a model whose SQL is unreadable, and fails on the rest. `column_type`, which
 an adapter may override, reads the size in a type's name. `cast_cuts_text` says
 whether a cast of a text to a shorter size cuts it without an error: the check
 warns a team against a cast only where it does. An adapter that

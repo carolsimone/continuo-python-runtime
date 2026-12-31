@@ -8,6 +8,7 @@ import psycopg2.errors
 import pytest
 from psycopg2 import sql as pg_sql
 
+from continuo_engine_contract.port import UnreadableQueryError
 from continuo_postgres_adapter.adapter import PostgresAdapter
 
 PG = dict(
@@ -435,11 +436,42 @@ def test_query_columns_names_every_type_as_a_table_built_from_the_query_does():
 
 
 @pytest.mark.integration
-def test_query_columns_leaves_the_connection_usable_after_a_failed_read():
+@pytest.mark.parametrize("sql", [
+    "select '31/12/2026'::date as day",  # read with another datestyle
+    "select id from otherdb.public.t",
+    "select nspname from pg_catalog.pg_namespace for update",  # refused by a read-only session
+], ids=["a setting", "another database", "a session that can write"])
+def test_query_columns_tells_a_query_that_only_another_session_can_read(sql):
     a = PostgresAdapter(_conn())
-    with pytest.raises(psycopg2.errors.UndefinedColumn):
-        a.query_columns("select missing_col")
+    with pytest.raises(UnreadableQueryError):
+        a.query_columns(sql)
     assert [c.name for c in a.query_columns("select 1 as id")] == ["id"]
+    a.close()
+
+
+@pytest.mark.integration
+def test_query_columns_keeps_the_drivers_error_when_the_session_has_ended():
+    conn, other = _conn(), _conn()
+    a = PostgresAdapter(conn)
+    with other.cursor() as cur:
+        cur.execute("SELECT pg_terminate_backend(%s, 5000)", (conn.get_backend_pid(),))
+    other.close()
+    with pytest.raises(psycopg2.OperationalError):
+        a.query_columns("select 1 as id")
+
+
+@pytest.mark.integration
+def test_query_columns_keeps_the_drivers_error_when_a_table_stays_locked(prod_table):
+    holder, conn = _conn(), _conn()
+    with conn.cursor() as cur:
+        cur.execute("SET lock_timeout = '100ms'")
+    conn.commit()
+    a = PostgresAdapter(conn)
+    with holder.cursor() as cur:
+        cur.execute(f"LOCK TABLE {prod_table}.src_table IN ACCESS EXCLUSIVE MODE")
+        with pytest.raises(psycopg2.errors.LockNotAvailable):
+            a.query_columns(f"select id from {prod_table}.src_table")
+    holder.close()
     a.close()
 
 

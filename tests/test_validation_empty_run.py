@@ -11,6 +11,7 @@ from continuo_engine_contract.port import (
     QueryColumn,
     TableIntrospection,
     TypeComparison,
+    UnreadableQueryError,
 )
 from continuo_python_runtime.validation import empty_run
 from tests.warehouse_read_fakes import run_op, with_env
@@ -326,7 +327,7 @@ def test_without_the_sql_nothing_is_compared():
 def test_an_adapter_that_cannot_compare_says_so_in_the_log(read_with_sql, caplog):
     code, block = read_with_sql(_warehouse({(SCHEMA, "orders"): ORDERS}))
     assert code == 0 and block["warnings"] == []
-    assert "cannot compare the SQL with the contract" in caplog.text
+    assert "cannot compare the table orders with its SQL" in caplog.text
 
 
 @pytest.mark.parametrize(("built", "given"), [("varchar(1)", "varchar(5)"), ("varchar(1)", "varchar")])
@@ -342,12 +343,20 @@ def test_of_very_many_columns_the_block_holds_the_first_and_the_log_all(read_wit
 def test_sql_that_only_dbts_own_session_can_read_is_not_compared(read_with_sql, caplog):
     # dbt has just built the model from this SQL, so the model is right. The session of the op
     # has no search_path of the profile, no sql_header and no database that the profile attaches.
-    cls = _comparing(built={"id": "bigint"}, given={}, query_error=RuntimeError("function fx_rate() does not exist\nmore"))
+    refused = UnreadableQueryError("function fx_rate() does not exist\nmore")
+    cls = _comparing(built={"id": "bigint"}, given={}, query_error=refused)
     code, block = read_with_sql(cls)
     assert code == 0 and block["status"] == "success" and block["warnings"] == []
     assert [c["name"] for c in block["columns"]] == ["id"] and cls.closed == 1
-    assert "orders: its SQL is not compared with its dbt contract" in caplog.text
+    assert "orders: its table is not compared with its SQL, because only dbt's own session can read that SQL" in caplog.text
     assert "function fx_rate() does not exist" in caplog.text
+
+
+def test_a_warehouse_that_stops_answering_fails_the_read_so_no_contract_passes_unread(read_with_sql):
+    cls = _comparing(built={"code": "varchar(1)"}, given={}, query_error=RuntimeError("connection reset\nmore"))
+    code, block = read_with_sql(cls)
+    assert code == 1 and block["status"] == "error" and block["warnings"] == [] and cls.closed == 1
+    assert block["message"] == "could not read the columns the SQL of orders gives: connection reset"
 
 
 def test_a_missing_sql_file_is_named(tmp_path):

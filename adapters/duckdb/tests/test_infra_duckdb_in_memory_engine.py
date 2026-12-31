@@ -6,6 +6,7 @@ import warnings
 
 import duckdb
 import pytest
+from continuo_engine_contract.port import UnreadableQueryError
 
 from continuo_duckdb_adapter.domain.identifiers import Identifier
 from continuo_duckdb_adapter.infrastructure.ddl import DdlRenderer, use_catalog
@@ -64,6 +65,14 @@ def test_a_read_that_does_not_bind_keeps_the_engine_error_type():
     session, _ = _lake_session()
     with pytest.raises(duckdb.CatalogException):
         session.fetch_arrow('SELECT * FROM "lake"."s"."absent"')
+
+
+@pytest.mark.parametrize("sql", ["SELECT fx_rate(1) AS rate", "SELECT * FROM read_csv('data/shops.csv')"])
+def test_a_function_or_a_file_that_only_another_session_has_is_told(sql):
+    session, _ = _lake_session()
+    with pytest.raises(UnreadableQueryError):
+        session.query_columns(sql)
+    assert [c.name for c in session.query_columns("SELECT 1 AS id")] == ["id"]
 
 
 def test_a_reads_columns_come_with_their_names_and_the_engines_types():

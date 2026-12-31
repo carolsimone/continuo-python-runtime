@@ -331,6 +331,14 @@ class QueryColumn:
     data_type: str
 
 
+class UnreadableQueryError(Exception):
+    """The warehouse answers that this session cannot read a query, which another session may read.
+
+    The query names a table, a function or a file that this session does not know or may not
+    read, or it needs a setting that this session does not have.
+    """
+
+
 class TypeComparison(TableIntrospection):
     """Tells which columns a query gives, and whether their values fit in the columns of a table.
 
@@ -357,6 +365,12 @@ class TypeComparison(TableIntrospection):
         and may end in a comment. No ``;`` ends it. Each type has the size it has in the query
         (``character varying(50)``, ``decimal(38, 2)``). A table built from the query has the same
         types, except that a table format which keeps no text size, as Iceberg does, drops it.
+
+        Raises:
+            UnreadableQueryError: If the warehouse answers that this session cannot read *sql*.
+                Every other failure, such as a lost connection or a timeout, says nothing of
+                *sql* and keeps the driver's own error. The adapter stays usable after either,
+                as far as the connection does.
         """
 
     def column_type(self, data_type: str) -> ColumnType | None:

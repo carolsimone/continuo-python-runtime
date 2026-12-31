@@ -127,6 +127,11 @@ each column, and `format_type` writes the two as one name, as `table_columns`
 does: `character varying(50)`, `numeric(12,2)`. A `sum()` of `numeric` values is
 `numeric` with no size, and most text functions give `text`.
 
+It raises `UnreadableQueryError` when the server answers that this session cannot run
+the query as it is written: a name it does not know, a right it does not have, a
+constant that its settings do not take. A lost connection, a timeout and a lock keep
+the driver's own error.
+
 `cast_cuts_text` is true: `'abcdef'::varchar(3)` is `abc`, without an error,
 where a load of `abcdef` into a `varchar(3)` column fails.
 

@@ -130,6 +130,11 @@ which it rolls back, so no row is read, and gives each type as DuckDB names it. 
 `sum()` of decimals has 38 digits, whatever it adds up. DuckDB reads `VARCHAR(10)`
 as `VARCHAR`, in a query, a cast and a table, so only numbers can be too small.
 
+It raises `UnreadableQueryError` for a name or a file that this session does not have.
+DuckDB gives a missing file and a lake that is gone the same type of error. So after
+that type the adapter reads the lake's catalog once more, and a lake that is gone
+fails there with the engine's own error.
+
 `cast_cuts_text` is false for the same reason: a cast keeps the whole text.
 
 ## Dependents of a table

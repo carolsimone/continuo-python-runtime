@@ -931,7 +931,8 @@ one more digit: 9999999999.9999 becomes 10000000000.00.
 
 dbt refuses most differences of type itself, before this comparison: a text in a
 number, and on Trino and DuckDB every other width of an integer or a float. On
-Postgres it takes the two widths of the table.
+Postgres it takes the two widths of the table. On DuckDB it also refuses every other
+size of a number, a smaller one too, so there a team casts the column in its SQL.
 
 Give `EMPTY_SQL_PATH` for a dbt model alone. A model's view, and its table with no
 enforced dbt contract, have the SQL's own types, so nothing differs there. A
@@ -943,8 +944,13 @@ time, a boolean, an array or a row.
 `read_columns` reads the SQL's columns in a session of its own, after dbt built the
 model from the same SQL. SQL that only dbt's own session can read is not compared,
 and the log says why. That is SQL which needs a `sql_header`, the profile's
-`search_path`, a database the profile attaches, or a file of the project. An
-adapter that is no `TypeComparison` compares nothing either, and the log says so.
+`search_path`, a database the profile attaches, or a file of the project. A
+warehouse that stops answering fails the op instead, so no dbt contract passes
+unread. An adapter that is no `TypeComparison` compares nothing, and the log says so.
+
+One kind of SQL can get a wrong answer: it names a table without its schema, and the
+two sessions find a table of that name in different schemas. The op then compares the
+sizes of the table its own session finds. `ref()` and `source()` always write the schema.
 
 The block has `op`, and `copied` (`copy_if_exists`: whether it copied a
 table) or `columns` and `warnings` (`read_columns`: a list of
@@ -960,6 +966,7 @@ that only the log names.
 | the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
 | a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
+| the warehouse stopped answering when `read_columns` asked for the SQL's columns | none | 1 | `could not read the columns the SQL of <table> gives: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
 | a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 20 lines at most: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns` and `warnings` |
 | a missing or malformed input, SQL that `write_empty_sql` refuses because it is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |

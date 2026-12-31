@@ -87,7 +87,8 @@ class LakeGateway(ABC):
     def query_columns(self, sql: str) -> "list[QueryColumn]":
         """Name and type of every column one read gives, in its order, without scanning data.
 
-        The type is DuckDB's, as :meth:`columns` gives it. Raise if the read does not bind.
+        The type is DuckDB's, as :meth:`columns` gives it. Raise ``UnreadableQueryError`` for a
+        read that this session cannot bind, and the engine's own error when the lake is gone.
         """
 
     @abstractmethod

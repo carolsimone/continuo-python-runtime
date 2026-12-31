@@ -58,8 +58,8 @@ def test_a_type_with_no_size_it_compares_is_not_read(name):
     ("numeric(12,2)", "numeric(5,2)", Fit.TOO_LARGE),
     ("numeric(12,2)", "numeric(12,4)", Fit.TOO_LARGE),
     ("numeric(12,4)", "numeric(12,2)", Fit.ROUNDED),
-    ("numeric(5,3)", "numeric(4,2)", Fit.TOO_LARGE),  # 99.999 rounds to 100.00
-    ("numeric(5,0)", "numeric(3,-2)", Fit.TOO_LARGE),  # 99999 rounds to 100000
+    ("numeric(5,3)", "numeric(4,2)", Fit.ROUNDED),  # only from 99.995 does rounding add a digit
+    ("numeric(5,0)", "numeric(3,-2)", Fit.ROUNDED),
     ("numeric(12,2)", "numeric", Fit.FITS),
     # numbers with no known size: none at all, or the largest one, which a sum() gives
     ("numeric", "numeric", Fit.FITS),

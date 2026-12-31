@@ -84,6 +84,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     LiveColumn,
     QueryColumn,
     TypeComparison,
+    UnreadableQueryError,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -103,11 +104,16 @@ from continuo_engine_contract.views import (  # type: ignore[import-untyped]
 import trino
 
 from trino.auth import BasicAuthentication
+from trino.exceptions import TrinoUserError
 
 logger = logging.getLogger("continuo_trino_adapter")
 
 # The engine's name in OpenTelemetry's database conventions (`db.system.name`).
 _SYSTEM = "trino"
+
+# Trino counts these among the errors of a query's author too, but they say nothing of the query:
+# it was ended from outside.
+_ENDED_FROM_OUTSIDE = frozenset({"ABANDONED_QUERY", "ADMINISTRATIVELY_KILLED", "USER_CANCELED"})
 
 # Grammar spellings that are not valid Trino type names, mapped to the Trino
 # spelling with equivalent semantics. Matching is case-insensitive; lookup keys
@@ -733,7 +739,12 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         in Iceberg does not keep.
         """
         ensure_single_read(sql, dialect="trino")
-        _, columns = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __query_columns__ LIMIT 0")
+        try:
+            _, columns = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __query_columns__ LIMIT 0")
+        except TrinoUserError as exc:
+            if exc.error_name in _ENDED_FROM_OUTSIDE:
+                raise
+            raise UnreadableQueryError(str(exc)) from exc
         return [QueryColumn(column.name, column.type_code) for column in columns]
 
     def has_rows(self, schema: str, table: str) -> bool:

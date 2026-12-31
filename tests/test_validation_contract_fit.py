@@ -58,11 +58,11 @@ def test_a_known_size_that_is_larger_is_refused(sql_type, table_type, said):
     ("decimal(38, 2)", "decimal(7,3)",
      "the SQL gives a number with no size, the contract allows decimal(7,3). Write decimal(38,2) in the contract."),
     ("decimal(12, 4)", "decimal(12,2)",
-     "the SQL gives decimal(12,4), the contract allows decimal(12,2). Each value is rounded, without an error. "
+     "the SQL gives decimal(12,4), the contract allows decimal(12,2). Each value is rounded. "
      "Make the contract decimal(12,4), or cast the column in the SQL to decimal(12,2)."),
-    # amount * 0.19 on Trino, in the amount's own size: only the largest amount gets one more digit.
+    # amount * 0.19 on Trino: as many digits before the point as the amount has, and two decimals more.
     ("decimal(14, 4)", "decimal(12,2)",
-     "the SQL gives decimal(14,4), the contract allows decimal(12,2). Each value is rounded, without an error. "
+     "the SQL gives decimal(14,4), the contract allows decimal(12,2). Each value is rounded. "
      "Make the contract decimal(14,4), or cast the column in the SQL to decimal(12,2)."),
     # The widths dbt takes on Postgres: a CASE of 0 and 1 in a smallint, the avg() of a real in a real.
     ("integer", "smallint", "the SQL gives integer, the contract allows smallint. Make the contract integer."),

@@ -100,6 +100,10 @@ each type as Trino names it in a result: `varchar(50)`, `decimal(12, 2)`. A `sum
 of decimals has 38 digits, whatever it adds up. A table in Iceberg keeps no text
 size, so only its numbers can be too small.
 
+It raises `UnreadableQueryError` for Trino's user errors, such as a name that this
+session does not know. A query that was ended from outside
+(`ADMINISTRATIVELY_KILLED`), and every other failure, keeps the driver's own error.
+
 `cast_cuts_text` is true: `CAST('abcdef' AS varchar(3))` is `abc`, without an error.
 
 ## Dependents of a table

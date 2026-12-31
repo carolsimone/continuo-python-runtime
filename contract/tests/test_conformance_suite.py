@@ -24,6 +24,7 @@ from continuo_engine_contract.port import (
     LiveColumn,
     QueryColumn,
     TypeComparison,
+    UnreadableQueryError,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -285,13 +286,17 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
 
     def query_columns(self, sql):
         ensure_single_read(sql)
-        return [QueryColumn(c.alias, self.type_of(c.unalias())) for c in sqlglot.parse_one(sql).selects]
+        query = sqlglot.parse_one(sql)
+        ref = query.find(exp.Table)
+        if query.find(exp.Anonymous) or (ref and (ref.db, ref.name) not in self.tables):
+            raise UnreadableQueryError(f"a name of the query is not known: {sql}")
+        return [QueryColumn(c.alias, self.type_of(c.unalias())) for c in query.selects]
 
     def type_of(self, value):
         """The type of a ``CAST``, or a number with no size for a ``SUM`` of one."""
         if isinstance(value, exp.Sum):
             return "numeric"
-        name = value.to.sql()
+        name = value.to.sql() if isinstance(value, exp.Cast) else "INT"
         return "integer" if name == "INT" else name
 
     def fetch(self, sql):
@@ -384,6 +389,22 @@ class _RowReadingWarehouse(_SizedWarehouse):
 def test_the_suite_catches_query_columns_that_reads_a_row():
     with pytest.raises(ValueError, match="invalid literal"):
         TestMemoryTypeComparison().test_query_columns_reads_no_row(_RowReadingWarehouse(), "conf")
+
+
+class _DriversErrorWarehouse(_SizedWarehouse):
+    """Raises the driver's own error for a query it cannot read, as for a lost connection."""
+
+    def query_columns(self, sql):
+        try:
+            return super().query_columns(sql)
+        except UnreadableQueryError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+
+def test_the_suite_catches_an_unreadable_query_that_looks_like_a_lost_connection():
+    case = TestMemoryTypeComparison().test_query_columns_tells_a_query_that_only_another_session_can_read
+    with pytest.raises(RuntimeError, match="not known"):
+        case(_DriversErrorWarehouse(), "conf", "SELECT conf_missing(1) AS {a}")
 
 
 class _KeepsTextWarehouse(_SizedWarehouse):

@@ -2,9 +2,13 @@
 
 DDL behavior (ensure_schema, drop_schema, build_empty_from_sql, build_empty_from_prod,
 the connection built by from_env, and DDL validity) is verified against a live Trino +
-Iceberg stack in test_integration_trino.py, not with mocked cursors/connections here.
+Iceberg stack in test_integration_trino.py, not with mocked cursors/connections here. One fake
+connection stands for a server that ends a query, which the live stack cannot show.
 """
+from typing import Any
+
 import pytest
+from trino.exceptions import TrinoConnectionError, TrinoQueryError, TrinoUserError
 
 from continuo_trino_adapter.adapter import (
     TrinoAdapter,
@@ -18,6 +22,33 @@ from continuo_trino_adapter.adapter import (
 def test_required_env_names_host_and_catalog():
     """Test that required_env lists exactly the two mandatory TRINO_* vars."""
     assert TrinoAdapter.required_env() == ["TRINO_HOST", "TRINO_CATALOG"]
+
+
+class _FailingConnection:
+    """Each query on it ends in *error*: no live server can be made to end one that reads no row."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def cursor(self) -> "_FailingConnection":
+        return self
+
+    def execute(self, statement: str, params: Any = None) -> None:
+        raise self._error
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("error", [
+    TrinoUserError({"errorType": "USER_ERROR", "errorName": "ADMINISTRATIVELY_KILLED", "message": "Query killed"}),
+    TrinoQueryError({"errorType": "INSUFFICIENT_RESOURCES", "errorName": "QUERY_QUEUE_FULL", "message": "Too many"}),
+    TrinoConnectionError("failed to execute: connection refused"),
+], ids=["killed", "not started", "no server"])
+def test_query_columns_keeps_the_drivers_error_of_a_query_trino_did_not_answer(error) -> None:
+    with pytest.raises(type(error)) as caught:
+        TrinoAdapter(_FailingConnection(error), "iceberg").query_columns("select 1 as id")
+    assert caught.value is error
 
 
 def test_dropping_a_table_leaves_its_dependents_reading_a_missing_table():

@@ -41,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import socket
+import sys
 import threading
 import time
 import uuid
@@ -59,6 +60,7 @@ from continuo_engine_contract.port import (
     DROP_SEMANTICS,
     Dependents,
     DependentsIntrospection,
+    UnreadableQueryError,
 )
 from continuo_engine_contract.queries import (
     OTHER,
@@ -529,13 +531,11 @@ TYPE_PAIRS: dict[str, TypePair] = {
     "a smaller number": TypePair("CAST(999.99 AS DECIMAL(5,2))", "DECIMAL(12,2)", Fit.FITS),
     "a larger number": TypePair(_LARGE_NUMBER, "DECIMAL(5,2)", Fit.TOO_LARGE),
     "a number with more decimals": TypePair("CAST(99.999 AS DECIMAL(5,3))", "DECIMAL(5,2)", Fit.ROUNDED),
-    "a number that gets one more digit when it is rounded":
-        TypePair("CAST(99.999 AS DECIMAL(5,3))", "DECIMAL(4,2)", Fit.TOO_LARGE),
     "a sum": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(7,2)", Fit.SIZE_UNKNOWN),
     "a sum, in the largest number": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(38,2)", Fit.FITS),
     "a shorter integer": TypePair("CAST(2147483647 AS INTEGER)", "BIGINT", Fit.FITS),
     "a longer integer": TypePair("CAST(9223372036854775807 AS BIGINT)", "INTEGER", Fit.TOO_LARGE),
-    "a shorter float": TypePair("CAST(1.5e38 AS REAL)", "DOUBLE PRECISION", Fit.FITS),
+    "a shorter float": TypePair("CAST(3.4028235e38 AS REAL)", "DOUBLE PRECISION", Fit.FITS),
 }
 # What the engine does with the value of a pair, by the answer it must give for it.
 _STORED = {
@@ -547,9 +547,10 @@ _STORED = {
 class TypeComparisonConformance(ConformanceBase):
     """For an adapter that is a ``TypeComparison``.
 
-    ``query_columns`` gives the columns a table built from the query has, reads no row and
-    takes one read query and nothing else. A type fits in a column exactly when the engine
-    stores the type's largest value there, and ``cast_cuts_text`` says what a cast does.
+    ``query_columns`` gives the columns a table built from the query has, reads no row,
+    takes one read query and nothing else, and tells a query that only another session can
+    read. A type fits in a column exactly when the engine stores the type's largest value
+    there, and ``cast_cuts_text`` says what a cast does.
     """
 
     def test_query_columns_gives_the_columns_of_a_table_built_from_the_query(self, adapter, schema):
@@ -594,6 +595,14 @@ class TypeComparisonConformance(ConformanceBase):
         with pytest.raises(ValueError):
             adapter.query_columns(sql.format(table=table, copy=copy, id=quote("id")))
 
+    @pytest.mark.parametrize("sql", ["SELECT {a} FROM {schema}.{missing}", "SELECT conf_missing(1) AS {a}"])
+    def test_query_columns_tells_a_query_that_only_another_session_can_read(self, adapter, schema, sql):
+        adapter.ensure_schema(schema)
+        with pytest.raises(UnreadableQueryError):
+            adapter.query_columns(sql.format(a=quote("a"), schema=quote(schema), missing=quote("conf_missing")))
+        if [column.name for column in adapter.query_columns(f"SELECT 1 AS {quote('n')}")] != ["n"]:
+            raise AssertionError("query_columns no longer answers after a query that it could not read")
+
     @pytest.mark.parametrize("pair", TYPE_PAIRS.values(), ids=TYPE_PAIRS)
     def test_a_type_fits_in_a_column_when_its_largest_value_does(self, adapter, schema, pair):
         columns = [_column("v", pair.column)]
@@ -620,10 +629,26 @@ class TypeComparisonConformance(ConformanceBase):
             raise AssertionError(f"{given.data_type} in {held.data_type} is {answer}, "
                                  f"but the value {value!r} was {done}")
 
+    def test_rounding_refuses_only_the_values_that_get_one_more_digit(self, adapter, schema):
+        columns = [_column("v", "DECIMAL(4,2)")]
+        table = self.new_table(adapter, schema, columns)
+        (given,) = adapter.query_columns(f"SELECT CAST(1.5 AS DECIMAL(5,3)) AS {quote('v')}")
+        (held,) = adapter.table_columns(schema, table)
+        answer = adapter.column_type(given.data_type).fit_in(adapter.column_type(held.data_type))
+        if answer is not Fit.ROUNDED:
+            raise AssertionError(f"{given.data_type} in {held.data_type} is {answer}, expected {Fit.ROUNDED}")
+        largest_kept = adapter.fetch(f"SELECT CAST(99.994 AS DECIMAL(5,3)) AS {quote('v')}")
+        adapter.load(schema, table, largest_kept, columns=columns, config={})
+        if (rows := self.read_rows(adapter, schema, table, ["v"])) != [(Decimal("99.99"),)]:
+            raise AssertionError(f"99.994 was stored as {rows}, expected 99.99")
+        with pytest.raises(Exception):  # rounded, it is 100.00
+            adapter.load(schema, table, adapter.fetch(f"SELECT CAST(99.995 AS DECIMAL(5,3)) AS {quote('v')}"),
+                         columns=columns, config={})
+
     def test_a_longer_float_does_not_fit_in_a_shorter_one(self, adapter, schema):
         # A data contract has no REAL, so no load can write one: the type comes from a query,
         # and a cast shows that a real does not hold the value.
-        largest = "CAST(1.5e308 AS DOUBLE PRECISION)"
+        largest = "CAST(1.7976931348623157e308 AS DOUBLE PRECISION)"
         longer, shorter = adapter.query_columns(f"SELECT {largest} AS a, CAST(1.5 AS REAL) AS b")
         answer = adapter.column_type(longer.data_type).fit_in(adapter.column_type(shorter.data_type))
         if answer is not Fit.TOO_LARGE:
@@ -632,7 +657,7 @@ class TypeComparisonConformance(ConformanceBase):
             (row,) = adapter.fetch(f"SELECT CAST({largest} AS REAL) AS v").to_pylist()
         except Exception:  # each driver raises its own error
             return
-        if row["v"] == 1.5e308:
+        if row["v"] == sys.float_info.max:
             raise AssertionError(f"{shorter.data_type} holds the largest value of {longer.data_type}")
 
     def test_cast_cuts_text_says_what_a_cast_does_with_a_text_that_is_too_long(self, adapter, schema):

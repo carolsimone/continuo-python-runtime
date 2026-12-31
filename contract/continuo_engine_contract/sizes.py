@@ -32,7 +32,8 @@ class Fit(Enum):
     FITS = "fits"
     """It holds every value unchanged."""
     ROUNDED = "rounded"
-    """It holds every value, and rounds a number with more decimals, without an error."""
+    """It rounds a number with more decimals. It refuses only the very largest values, the ones
+    that rounding gives one more digit before the point than it holds: 99.999 becomes 100.00."""
     TOO_LARGE = "too_large"
     """It refuses the largest values, which fails the load."""
     SIZE_UNKNOWN = "size_unknown"
@@ -86,8 +87,7 @@ class ColumnType:
             if digits < LARGEST_DIGITS:
                 return Fit.SIZE_UNKNOWN
             return Fit.ROUNDED if rounded else Fit.FITS
-        # Rounding can carry one more digit before the point: 99.999 becomes 100.00.
-        if self.before_point > column.before_point or (rounded and self.before_point == column.before_point):
+        if self.before_point > column.before_point:
             return Fit.TOO_LARGE
         return Fit.ROUNDED if rounded else Fit.FITS
 

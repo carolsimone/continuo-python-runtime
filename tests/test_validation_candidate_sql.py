@@ -94,6 +94,10 @@ def test_a_table_read_twice_is_moved_twice() -> None:
         # Read by a query around the column's own.
         ("postgres", "analytics", "select 1 from {0}.orders where exists (select 1 from raw.o where o.id = {0}.orders.id)"),
         ("trino", "analytics", "select (with c as (select {0}.orders.id as i) select i from c) from {0}.orders"),
+        # In the ORDER BY of a query in brackets, and of a union.
+        ("postgres", "analytics", "(select id from {0}.orders) order by {0}.orders.id"),
+        ("postgres", "analytics", "select * from (((select id from {0}.orders)) order by {0}.orders.id) x"),
+        ("duckdb", "analytics", "select id from {0}.orders union all select id from raw.o order by {0}.orders.id"),
     ],
 )
 def test_a_column_written_with_its_table_is_read_from_the_candidate_schema_too(engine: str, schema: str, sql: str) -> None:

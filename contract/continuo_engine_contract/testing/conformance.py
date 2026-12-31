@@ -346,11 +346,13 @@ class CheckBindsConformance(ConformanceBase):
         adapter.check_binds(f"SELECT {quote('id')} FROM {ref} EXCEPT SELECT {quote('id')} FROM {ref}")
 
     def test_check_binds_takes_a_last_semicolon_only_where_fetch_does(self, adapter, schema):
-        read = f"SELECT {quote('id')} FROM {self._table_ref(adapter, schema)} ;"
+        read = f"SELECT {quote('id')} FROM {self._table_ref(adapter, schema)}"
+        adapter.check_binds(read)
+        adapter.fetch(read)
 
         def takes(run) -> bool:
             try:
-                run(read)
+                run(f"{read} ;")
             except Exception:  # each driver raises its own error
                 return False
             return True

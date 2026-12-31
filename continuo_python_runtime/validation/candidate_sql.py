@@ -172,14 +172,30 @@ def _schemas_of(
 
 def _selects_around(column: exp.Expr) -> Iterator[exp.Expr]:
     """The selects whose tables *column* can name: its own, and each one around that."""
-    node: exp.Expr | None = column.find_ancestor(exp.Select, exp.With)
+    part, node = column, column.parent
     while node is not None:
         if isinstance(node, exp.Select):
             yield node
-        elif node.parent is not None:
-            # A CTE does not see the tables of the select it belongs to.
-            node = node.parent
-        node = node.find_ancestor(exp.Select, exp.With)
+        elif isinstance(part, exp.Order):
+            # The ORDER BY of a query in brackets or of a union sees the tables of its selects.
+            yield from _selects_of(node)
+        elif isinstance(node, exp.With):
+            # A CTE does not see the tables of the query it belongs to.
+            node = node.parent or node
+        part, node = node, node.parent
+
+
+def _selects_of(query: exp.Expr) -> Iterator[exp.Expr]:
+    """The selects that *query*, a query in brackets or a union, is made of."""
+    parts = [query]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, exp.Select):
+            yield part
+        elif isinstance(part, exp.Subquery):
+            parts.append(part.this)
+        elif isinstance(part, exp.SetOperation):
+            parts += [part.this, part.expression]
 
 
 def _place_of(schema: exp.Expr, table: str, sql: str) -> tuple[int, int]:

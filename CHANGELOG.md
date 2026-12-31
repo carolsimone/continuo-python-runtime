@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-31
+
+**TL;DR**
+
+- Nothing changes for a run of a project.
+- A release check runs the SQL the team wrote and gives the result production gives. Until
+  now it printed the SQL again, which could change a column's name or type.
+- SQL that production refuses is refused in the check too, also when it passed before.
+
+Versions: runtime 0.28.0 (pins continuo-contracts 0.6.0), engine contract 0.18.0, postgres adapter 0.8.2, trino adapter 0.10.1, duckdb adapter 0.9.1.
+
 ### Changed
 
 - A release check runs the team's own SQL, so it gives the result production gives. Until

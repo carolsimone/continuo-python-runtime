@@ -221,8 +221,8 @@ def test_a_read_that_does_not_bind_is_rolled_back(statement, ask, raised):
     with pytest.raises(raised, match="no such column"):
         ask(session, "SELECT nope")
     # read-only: a bind check can never write, whatever the read contains
-    assert connection.statements[0] == "BEGIN TRANSACTION READ ONLY"
-    assert connection.statements[-1] == "ROLLBACK"
+    begin, _, end, *_ = connection.statements
+    assert (begin, end) == ("BEGIN TRANSACTION READ ONLY", "ROLLBACK")
 
 
 def test_connect_applies_the_temp_directory_only_when_set(connect_with):

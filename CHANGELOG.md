@@ -16,7 +16,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   such as an `integer` in a `smallint` column. The block has a new list, `warnings`. Each
   message names the column, both types and what to do. Without `EMPTY_SQL_PATH` nothing is
   compared. SQL that only dbt's own session can read, such as SQL that needs a `sql_header`,
-  is not compared either, and the log says why. A warehouse that stops answering fails the op.
+  is not compared either, and the log says why. The op fails when the warehouse gives no
+  answer about the SQL, as after a lost connection or a timeout.
 - For adapter authors: a new capability, `TypeComparison`. `query_columns` gives the columns of
   a query, reads no row, and raises the new `UnreadableQueryError` for a query that this session
   cannot read. `cast_cuts_text` says whether a cast cuts a long text. The rule

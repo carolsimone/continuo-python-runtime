@@ -352,11 +352,18 @@ def test_sql_that_only_dbts_own_session_can_read_is_not_compared(read_with_sql, 
     assert "function fx_rate() does not exist" in caplog.text
 
 
-def test_a_warehouse_that_stops_answering_fails_the_read_so_no_contract_passes_unread(read_with_sql):
+def test_a_warehouse_that_gives_no_answer_about_the_sql_fails_the_read(read_with_sql):
     cls = _comparing(built={"code": "varchar(1)"}, given={}, query_error=RuntimeError("connection reset\nmore"))
     code, block = read_with_sql(cls)
     assert code == 1 and block["status"] == "error" and block["warnings"] == [] and cls.closed == 1
     assert block["message"] == "could not read the columns the SQL of orders gives: connection reset"
+
+
+def test_a_sql_file_that_holds_no_read_query_is_a_bad_input(read_with_sql):
+    cls = _comparing(built={"id": "bigint"}, given={}, query_error=ValueError("expected one read query, got nothing"))
+    code, block = read_with_sql(cls)
+    assert code == 2 and block["status"] == "error" and cls.closed == 1
+    assert block["message"] == "EMPTY_SQL_PATH holds no read query: expected one read query, got nothing"
 
 
 def test_a_missing_sql_file_is_named(tmp_path):

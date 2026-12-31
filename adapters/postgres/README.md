@@ -129,8 +129,9 @@ does: `character varying(50)`, `numeric(12,2)`. A `sum()` of `numeric` values is
 
 It raises `UnreadableQueryError` when the server answers that this session cannot run
 the query as it is written: a name it does not know, a right it does not have, a
-constant that its settings do not take. A lost connection, a timeout and a lock keep
-the driver's own error.
+constant that its settings do not take, or a function that raises an error of its own,
+as one can that needs a setting of another session. A lost connection, a timeout, a
+lock and an internal error of the server keep the driver's own error.
 
 `cast_cuts_text` is true: `'abcdef'::varchar(3)` is `abc`, without an error,
 where a load of `abcdef` into a `varchar(3)` column fails.

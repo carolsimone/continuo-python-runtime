@@ -48,7 +48,8 @@ with `continuo-engine-contract[testing]`.
   `QueryTimingConformance`.
 - Each adapter's integration suite MUST subclass the applicable classes,
   supply connected `adapter` and temporary `schema` fixtures (and, for
-  `StartupConformance`, `warehouse_address` and `adapter_from_env`), and run
+  `StartupConformance` and `TypeComparisonConformance`, `warehouse_address` and
+  `adapter_from_env`), and run
   them against its real warehouse in CI. In-memory reference tests alone do not
   establish an adapter's conformance. Do not skip or weaken shared checks to
   accommodate an adapter that violates the contract.

@@ -944,9 +944,10 @@ time, a boolean, an array or a row.
 `read_columns` reads the SQL's columns in a session of its own, after dbt built the
 model from the same SQL. SQL that only dbt's own session can read is not compared,
 and the log says why. That is SQL which needs a `sql_header`, the profile's
-`search_path`, a database the profile attaches, or a file of the project. A
-warehouse that stops answering fails the op instead, so no dbt contract passes
-unread. An adapter that is no `TypeComparison` compares nothing, and the log says so.
+`search_path`, a database the profile attaches, or a file of the project. The op
+fails when the warehouse gives no answer about the SQL, as after a lost connection
+or a timeout. An adapter that is no `TypeComparison` compares nothing, and the log
+says so.
 
 One kind of SQL can get a wrong answer: it names a table without its schema, and the
 two sessions find a table of that name in different schemas. The op then compares the
@@ -966,7 +967,7 @@ that only the log names.
 | the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
 | a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
-| the warehouse stopped answering when `read_columns` asked for the SQL's columns | none | 1 | `could not read the columns the SQL of <table> gives: <the driver's first line>` |
+| the warehouse gave no answer about the SQL's columns: a lost connection, a timeout, a table that stays locked | none | 1 | `could not read the columns the SQL of <table> gives: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
 | a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 20 lines at most: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns` and `warnings` |
 | a missing or malformed input, SQL that `write_empty_sql` refuses because it is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |

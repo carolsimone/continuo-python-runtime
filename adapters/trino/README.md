@@ -101,8 +101,10 @@ of decimals has 38 digits, whatever it adds up. A table in Iceberg keeps no text
 size, so only its numbers can be too small.
 
 It raises `UnreadableQueryError` for Trino's user errors, such as a name that this
-session does not know. A query that was ended from outside
-(`ADMINISTRATIVELY_KILLED`), and every other failure, keeps the driver's own error.
+session does not know. A query that Trino did not answer, because it was ended from
+outside (`ADMINISTRATIVELY_KILLED`), no resource group took it (`QUERY_REJECTED`) or a
+catalog did not start (`CATALOG_UNAVAILABLE`), keeps the driver's own error, and so does
+every other failure.
 
 `cast_cuts_text` is true: `CAST('abcdef' AS varchar(3))` is `abc`, without an error.
 

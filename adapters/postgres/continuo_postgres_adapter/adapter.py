@@ -123,15 +123,21 @@ _CONNECT_RETRY_SECONDS = 2.0
 _ADDRESS_FAILURE = re.compile(r"(?:failed|could not connect to server): ([^\n]*)")
 _UNREACHABLE_REASONS = frozenset({"Connection refused", "No route to host", "Network is unreachable"})
 
-# The driver's errors for a statement the server answers it cannot run as it is written: a name
-# this session does not know, a right it does not have, a constant its settings do not take, a
-# write in a read-only session. A lost connection, a timeout and a lock are errors of other types.
-_UNREADABLE_QUERY = (
-    psycopg2.ProgrammingError,
-    psycopg2.DataError,
-    psycopg2.NotSupportedError,
-    pg_errors.ReadOnlySqlTransaction,
-)
+
+def _refuses_the_query(exc: "psycopg2.Error") -> bool:
+    """Whether *exc* says that this session cannot run the query, and not that the server could not answer.
+
+    A function that the query calls raises the code its author chose, so no list of codes holds
+    every refusal. The errors that say nothing of the query are the ones to name: one that the
+    server did not send or that ended the session (its severity is not ``ERROR``), a timeout, a
+    lock or no room for the query (``OperationalError``), and an internal error of the server
+    (class ``XX``).
+    """
+    return (
+        exc.diag.severity_nonlocalized == "ERROR"
+        and not isinstance(exc, psycopg2.OperationalError)
+        and not exc.pgcode.startswith("XX")
+    )
 
 
 def _is_unreachable(exc: "psycopg2.OperationalError") -> bool:
@@ -892,8 +898,10 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
                 cur.execute(
                     pg_sql.SQL("SELECT * FROM (\n{}\n) AS __query_columns__ LIMIT 0").format(pg_sql.SQL(sql))
                 )
-            except _UNREADABLE_QUERY as exc:
-                raise UnreadableQueryError(str(exc)) from exc
+            except psycopg2.Error as exc:
+                if _refuses_the_query(exc):
+                    raise UnreadableQueryError(str(exc)) from exc
+                raise
             columns = cur.description
             types = cur.ask(
                 "SELECT format_type(oid, typmod) FROM unnest(%s::oid[], %s::int[]) WITH ORDINALITY "

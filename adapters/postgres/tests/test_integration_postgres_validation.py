@@ -449,15 +449,37 @@ def test_query_columns_tells_a_query_that_only_another_session_can_read(sql):
     a.close()
 
 
+def _query_that_raises(schema: str, code: str) -> str:
+    """A query with a function that postgres calls while it plans, and that raises *code*."""
+    conn = _conn()
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute(
+            f"CREATE OR REPLACE FUNCTION {schema}.tenant() RETURNS text STABLE LANGUAGE plpgsql AS "
+            f"$$ BEGIN RAISE EXCEPTION 'app.tenant is not set' USING ERRCODE = '{code}'; END $$"
+        )
+    conn.close()
+    return f"select id from {schema}.src_table where name = {schema}.tenant()"
+
+
 @pytest.mark.integration
-def test_query_columns_keeps_the_drivers_error_when_the_session_has_ended():
-    conn, other = _conn(), _conn()
-    a = PostgresAdapter(conn)
-    with other.cursor() as cur:
-        cur.execute("SELECT pg_terminate_backend(%s, 5000)", (conn.get_backend_pid(),))
-    other.close()
-    with pytest.raises(psycopg2.OperationalError):
-        a.query_columns("select 1 as id")
+@pytest.mark.parametrize("code", ["P0001", "T0001"], ids=["the default code", "a code of its own"])
+def test_query_columns_tells_a_query_whose_function_refuses_this_session(prod_table, code):
+    """A ``sql_header`` can set what such a function needs."""
+    a = PostgresAdapter(_conn())
+    with pytest.raises(UnreadableQueryError, match="app.tenant is not set"):
+        a.query_columns(_query_that_raises(prod_table, code))
+    a.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("code", ["57014", "53200", "XX000"], ids=["canceled", "no memory", "an internal error"])
+def test_query_columns_keeps_the_drivers_error_of_a_server_that_could_not_answer(prod_table, code):
+    a = PostgresAdapter(_conn())
+    with pytest.raises(psycopg2.Error) as caught:
+        a.query_columns(_query_that_raises(prod_table, code))
+    a.close()
+    assert caught.value.pgcode == code
 
 
 @pytest.mark.integration

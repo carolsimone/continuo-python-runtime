@@ -130,12 +130,14 @@ which it rolls back, so no row is read, and gives each type as DuckDB names it. 
 `sum()` of decimals has 38 digits, whatever it adds up. DuckDB reads `VARCHAR(10)`
 as `VARCHAR`, in a query, a cast and a table, so only numbers can be too small.
 
-It raises `UnreadableQueryError` for a name or a file that this session does not have.
-DuckDB gives a missing file and a lake that is gone the same type of error. So after
-that type the adapter reads the lake's catalog once more, and a lake that is gone
-fails there with the engine's own error.
+It raises `UnreadableQueryError` for a query that needs what this session does not have:
+a name, a file or an extension. The type of DuckDB's error does not tell these from a
+lake that did not answer. So after an error the adapter reads the lake's views, which
+fails with the engine's own error when the lake is gone. It then asks the query once
+more, which answers when the lake was gone for a moment only. An S3 store that stays
+gone while the catalog answers looks like a file that this session does not have.
 
-`cast_cuts_text` is false for the same reason: a cast keeps the whole text.
+`cast_cuts_text` is false: a type `VARCHAR(3)` is `VARCHAR`, so a cast keeps the whole text.
 
 ## Dependents of a table
 

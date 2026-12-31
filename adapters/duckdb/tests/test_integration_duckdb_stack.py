@@ -101,13 +101,20 @@ def test_query_columns_tells_a_file_that_only_another_session_has(adapter, path)
     assert [c.name for c in adapter.query_columns("SELECT 1 AS id")] == ["id"]
 
 
-@pytest.mark.parametrize("read", ["SELECT * FROM information_schema.tables", "SELECT * FROM read_csv('data/shops.csv')"])
-def test_query_columns_keeps_the_engines_error_when_the_lake_is_gone(adapter_factory, catalog_proxy, read):
-    # DuckDB raises one type for a lake that is gone and for a file that is not there.
+def test_query_columns_keeps_the_engines_error_when_the_lake_is_gone_and_a_file_is_not_there(
+    adapter_factory, catalog_proxy
+):
     adapter = adapter_factory(DUCKDB_CATALOG_HOST="127.0.0.1", DUCKDB_CATALOG_PORT=str(catalog_proxy.port))
     catalog_proxy.cut()
     with pytest.raises(duckdb.IOException, match="Unable to connect to Postgres"):
-        adapter.query_columns(read)
+        adapter.query_columns("SELECT * FROM read_csv('data/shops.csv')")
+
+
+def test_query_columns_answers_when_the_lake_was_gone_for_a_moment(adapter_factory, catalog_proxy):
+    adapter = adapter_factory(DUCKDB_CATALOG_HOST="127.0.0.1", DUCKDB_CATALOG_PORT=str(catalog_proxy.port))
+    catalog_proxy.interrupt()
+    names = [column.name for column in adapter.query_columns("SELECT * FROM information_schema.tables")]
+    assert "table_name" in names
 
 
 def test_redaction_alone_covers_a_password_a_passfile_cannot_hold(

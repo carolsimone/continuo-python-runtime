@@ -6,8 +6,10 @@ that the suite really catches what it is there for: an empty build that a last
 comment breaks, a load that keeps the old columns, a non-atomic append, an upsert that loses rows,
 a type that is said to fit where its largest value does not.
 """
+import contextlib
 import dataclasses
 import logging
+import socket
 from decimal import ROUND_HALF_UP, Decimal
 
 import pyarrow as pa
@@ -342,10 +344,32 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         return value
 
 
+class _RemoteWarehouse(_SizedWarehouse):
+    """Asks its server before it answers for a query, as an engine's driver does."""
+
+    def __init__(self, host, port):
+        super().__init__()
+        self._server = socket.create_connection((host, port), timeout=5)
+
+    def query_columns(self, sql):
+        with contextlib.suppress(OSError):
+            self._server.sendall(b"ping")
+            if self._server.recv(4) == b"pong":
+                return super().query_columns(sql)
+        raise ConnectionError("the server closed the connection")
+
+    def close(self):
+        self._server.close()
+
+
 class TestMemoryTypeComparison(_ReadsMemory, TypeComparisonConformance):
     @pytest.fixture
     def adapter(self):
         return _SizedWarehouse()
+
+    @pytest.fixture
+    def adapter_from_env(self):
+        return _RemoteWarehouse
 
 
 class _SizeLosingWarehouse(_SizedWarehouse):
@@ -405,6 +429,22 @@ def test_the_suite_catches_an_unreadable_query_that_looks_like_a_lost_connection
     case = TestMemoryTypeComparison().test_query_columns_tells_a_query_that_only_another_session_can_read
     with pytest.raises(RuntimeError, match="not known"):
         case(_DriversErrorWarehouse(), "conf", "SELECT conf_missing(1) AS {a}")
+
+
+class _AllUnreadableWarehouse(_RemoteWarehouse):
+    """Says of every failure that only another session can read the query."""
+
+    def query_columns(self, sql):
+        try:
+            return super().query_columns(sql)
+        except Exception as exc:
+            raise UnreadableQueryError(str(exc)) from exc
+
+
+def test_the_suite_catches_a_lost_connection_that_looks_like_an_unreadable_query(warehouse_address):
+    case = TestMemoryTypeComparison().test_query_columns_keeps_the_drivers_error_when_the_warehouse_is_gone
+    with pytest.raises(AssertionError, match="the server closed the connection"):
+        case(warehouse_address, _AllUnreadableWarehouse)
 
 
 class _KeepsTextWarehouse(_SizedWarehouse):

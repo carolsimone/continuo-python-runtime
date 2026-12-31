@@ -375,15 +375,19 @@ class DuckLakeSession(LakeGateway):
         self._bind(self._renderer.explain_read(sql))
 
     def query_columns(self, sql: str) -> list[QueryColumn]:
+        describe = self._renderer.describe_read(sql)
         try:
-            rows = self._bind(self._renderer.describe_read(sql))
-        except (duckdb.ProgrammingError, duckdb.DataError, duckdb.NotSupportedError) as exc:
-            raise UnreadableQueryError(str(exc)) from None
-        except duckdb.IOException as exc:
-            # DuckDB gives one type to a file that the read names and that is not there, and to a
-            # lake that is gone. A lake that is gone fails the next read of its catalog too.
+            rows = self._bind(describe)
+        except duckdb.Error:
+            # The type of the error does not tell what this session does not have, such as a file
+            # or an extension, from a lake that did not answer. A lake that is gone fails the read
+            # of its views too, with the engine's own error. One that was gone for a moment
+            # answers when it is asked again.
             self.views()
-            raise UnreadableQueryError(str(exc)) from None
+            try:
+                rows = self._bind(describe)
+            except duckdb.Error as exc:
+                raise UnreadableQueryError(str(exc)) from None
         return [QueryColumn(name, data_type) for name, data_type, *_ in rows]
 
     def fetch_arrow(self, sql: str) -> "pa.Table":

@@ -33,11 +33,12 @@ ops run before and after it in the same Job:
 Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns`` adds
 ``columns``, a list of ``{"name", "data_type", "nullable"}`` in the engine's own type
 names, and ``warnings``, a list of sentences. Exit 0 when the op ran to its end; 1 when the
-warehouse cannot be reached (``reason`` ``warehouse_unreachable``), it stops answering or the
-copy fails, the table is not there (``reason`` ``table_not_built``) or one of its columns is too
-small (``reason`` ``contract_too_small``); 2 when the op could not run (a bad input, SQL
-``write_empty_sql`` refuses because it is not one read query or hides the schema of a listed
-table, no adapter, missing adapter env, an unexpected error).
+warehouse cannot be reached (``reason`` ``warehouse_unreachable``), when it fails a lookup, the
+copy or the read of the SQL's columns, and when the table is not there (``reason``
+``table_not_built``) or one of its columns is too small (``reason`` ``contract_too_small``); 2
+when the op could not run (a bad input, SQL ``write_empty_sql`` refuses because it is not one
+read query or hides the schema of a listed table, no adapter, missing adapter env, an
+unexpected error).
 """
 import logging
 import os
@@ -203,6 +204,8 @@ def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[L
         logger.warning("%s: its table is not compared with its SQL, because only dbt's own session can read that SQL: %s",
                        table, first_line(exc))
         return Comparison([], [])
+    except ValueError as exc:
+        raise InputError(f"EMPTY_SQL_PATH holds no read query: {first_line(exc)}") from exc
     except Exception as exc:
         raise _Failed(f"could not read the columns the SQL of {table} gives: {first_line(exc)}") from exc
     return compare(adapter, table, given, columns)

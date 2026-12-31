@@ -112,8 +112,10 @@ logger = logging.getLogger("continuo_trino_adapter")
 _SYSTEM = "trino"
 
 # Trino counts these among the errors of a query's author too, but they say nothing of the query:
-# it was ended from outside.
-_ENDED_FROM_OUTSIDE = frozenset({"ABANDONED_QUERY", "ADMINISTRATIVELY_KILLED", "USER_CANCELED"})
+# it was ended from outside, no resource group took it, or a catalog did not start.
+_NOT_ANSWERED = frozenset({
+    "ABANDONED_QUERY", "ADMINISTRATIVELY_KILLED", "CATALOG_UNAVAILABLE", "QUERY_REJECTED", "USER_CANCELED",
+})
 
 # Grammar spellings that are not valid Trino type names, mapped to the Trino
 # spelling with equivalent semantics. Matching is case-insensitive; lookup keys
@@ -742,7 +744,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         try:
             _, columns = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __query_columns__ LIMIT 0")
         except TrinoUserError as exc:
-            if exc.error_name in _ENDED_FROM_OUTSIDE:
+            if exc.error_name in _NOT_ANSWERED:
                 raise
             raise UnreadableQueryError(str(exc)) from exc
         return [QueryColumn(column.name, column.type_code) for column in columns]

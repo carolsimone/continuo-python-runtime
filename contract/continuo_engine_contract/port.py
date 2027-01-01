@@ -20,9 +20,11 @@ declares a capability must implement all of it to be instantiated.
 a drop of a table would destroy or leave reading a missing table.
 ``DependentsRemoval`` extends it for a ``late_binding`` engine: it drops the
 listed objects an operator acknowledged, which such an engine's drop leaves.
-``TypeComparison`` tells which columns a query gives, and whether their values
-fit in the columns of a table: a release check compares a dbt model's SQL with
-the model's enforced dbt contract through it.
+``TypeComparison`` tells which columns a query gives, whether the values of one
+type fit in a column of another, and which type an existing column can be given
+without writing its rows again: through it a release check compares a dbt
+model's SQL with the model's enforced dbt contract, and the table a release
+would create with the one production has.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
 the objects that read it. It decides the rules continuo applies to a seed's
@@ -340,18 +342,24 @@ class UnreadableQueryError(Exception):
 
 
 class TypeComparison(TableIntrospection):
-    """Tells which columns a query gives, and whether their values fit in the columns of a table.
+    """Compares the columns of a query and of tables: their types, their sizes, and what a change of them needs.
 
     dbt creates the table of a model with an enforced dbt contract with the types it declares,
     then loads the rows of the model's SQL into it. A release check builds that table with no
-    row, so it asks the adapter whether a row could be too large. Declare it by inheritance. An
-    adapter answers three questions:
+    row, so it asks the adapter whether a row could be too large. And the table of a node that
+    keeps its rows keeps its old columns and types too when the node's code changes, so the
+    check asks what production's table needs before it takes the new rows. Declare it by
+    inheritance. An adapter answers five questions:
 
     * Which columns, types and sizes does this SQL give? :meth:`query_columns`.
-    * Does every value of type A fit in type B? :meth:`column_type` reads each engine name,
-      and ``a.fit_in(b)`` is the one rule for every engine (:mod:`continuo_engine_contract.sizes`).
+    * Does every value of type A fit in type B? :meth:`column_type` reads each engine name, and
+      one rule holds for every engine (:mod:`continuo_engine_contract.sizes`): ``a.fit_in(b)``
+      for the values of a query, ``b.holds(a)`` for the columns of two tables.
     * What happens to a text that is too long when it is cast? ``cast_cuts_text``: the check
       warns a team against a cast only where a cast loses a part of the text.
+    * Can a column of type A get type B in place? :meth:`changes_in_place`. An adapter may
+      always answer no.
+    * Is there a view of this name? :meth:`is_view`.
     """
 
     cast_cuts_text: ClassVar[bool]
@@ -377,9 +385,27 @@ class TypeComparison(TableIntrospection):
         """The type the engine calls *data_type*; None for one that is not compared.
 
         Reads the names Postgres, Trino and DuckDB use. An adapter whose engine names a type
-        otherwise, or gives one of these names to another type, overrides it.
+        otherwise, or gives one of these names to another type, overrides it. ``str()`` of the
+        type is a name the engine takes too.
         """
         return column_type(data_type)
+
+    def changes_in_place(self, old: str, new: str) -> bool:
+        """Whether the engine gives a column of type *old* the type *new* and writes no row again.
+
+        Both are the engine's own names, as :meth:`table_columns` gives them. ``True`` promises
+        that ``ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`` with ``str(column_type(new))``
+        works on a table with rows, and leaves every value as it is. ``False`` is always a right
+        answer, and this default: continuo then needs a new table with all the rows.
+        """
+        return False
+
+    @abstractmethod
+    def is_view(self, schema: str, table: str) -> bool:
+        """Whether ``schema.table`` is a view: it keeps no rows a run adds to, and ``table_columns`` answers for it too.
+
+        False for a table, and for a name that nothing has.
+        """
 
 
 class AppendCapable(TableIntrospection):

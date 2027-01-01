@@ -15,6 +15,7 @@ from continuo_engine_contract.testing.conformance import (
     COLUMNS,
     FX_COLUMNS,
     NAMES,
+    TYPE_CHANGES,
     AppendConformance,
     CheckBindsConformance,
     ConformanceBase,
@@ -24,6 +25,7 @@ from continuo_engine_contract.testing.conformance import (
     LoadConformance,
     QueryTimingConformance,
     StartupConformance,
+    TypeChange,
     TypeComparisonConformance,
     UpsertConformance,
     table_of,
@@ -94,7 +96,35 @@ class TestPostgresIntrospection(IntrospectionConformance):
 
 
 class TestPostgresTypeComparison(TypeComparisonConformance):
-    pass
+    def storage_of(self, adapter, schema, table):
+        """postgres writes every row of a changed table into a new file."""
+        return adapter.fetch(f"SELECT pg_relation_filenode('\"{schema}\".\"{table}\"') AS node").to_pylist()
+
+    @pytest.mark.parametrize("name", TYPE_CHANGES)
+    def test_it_says_in_place_for_exactly_the_changes_postgres_makes_without_writing_the_rows_again(
+        self, adapter, schema, name
+    ):
+        in_place = {"a longer text", "a text that loses its size", "a larger number"}
+        assert self.need_of(adapter, schema, TYPE_CHANGES[name]) == ("in place" if name in in_place else "a new table")
+        assert self.done_in_place(adapter, schema, TYPE_CHANGES[name]) is (name in in_place)
+
+    @pytest.mark.parametrize(("change", "in_place"), [
+        (TypeChange("NUMERIC(5,2)", "NUMERIC", "999.99", "9999999999.9999"), True),
+        (TypeChange("VARCHAR(2)", "TEXT", "'ab'", "'abcdefghij'"), True),
+        (TypeChange("NUMERIC", "NUMERIC(12,2)", "1.50"), False),
+        (TypeChange("CHAR(2)", "CHAR(10)", "'ab'", "'abcdefghij'"), False),  # stored with its blanks
+        (TypeChange("CHAR(2)", "VARCHAR(10)", "'ab'", "'abcdefghij'"), False),
+        (TypeChange("TIMESTAMP(3)", "TIMESTAMP(6)", "'2026-10-08 10:00:00.123'"), False),  # not compared
+    ], ids=lambda value: f"{value.old} to {value.new}" if isinstance(value, TypeChange) else None)
+    def test_the_changes_only_postgres_knows(self, adapter, schema, change, in_place):
+        assert self.need_of(adapter, schema, change) == ("in place" if in_place else "a new table")
+        if in_place:
+            assert self.done_in_place(adapter, schema, change)
+
+    def test_is_view_counts_a_materialized_view(self, adapter, schema):
+        adapter.ensure_schema(schema)
+        adapter.fetch(f'CREATE MATERIALIZED VIEW "{schema}"."stored" AS SELECT 1 AS id')
+        assert adapter.is_view(schema, "stored")
 
 
 class TestPostgresLoad(LoadConformance):

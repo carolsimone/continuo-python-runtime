@@ -29,10 +29,15 @@ ops run before and after it in the same Job:
   when the warehouse answers that it cannot be read there, and the log says why. A table that
   the SQL names without its schema, and that both sessions find in different schemas, is read
   where this session finds it, so its sizes can be other ones than dbt's.
+  Given ``PROD_SCHEMA``, which continuo sets for an incremental model, it also compares the
+  table with production's of the same name
+  (:mod:`~continuo_python_runtime.validation.table_changes`), and needs ``CANDIDATE_TABLES``, the
+  upstreams the release check built too. A difference fails nothing.
 
 Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns`` adds
 ``columns``, a list of ``{"name", "data_type", "nullable"}`` in the engine's own type
-names, and ``warnings``, a list of sentences. ``columns`` is empty when the list is too long
+names, ``warnings``, a list of sentences, and ``column_changes``, one entry for each column that
+differs from production's table. ``columns`` is empty when the list is too long
 for the block, which the log then says. Exit 0 when the op ran to its end; 1 when the
 warehouse cannot be reached (``reason`` ``warehouse_unreachable``), when it fails a lookup, the
 copy or the read of the SQL's columns, and when the table is not there (``reason``
@@ -59,13 +64,16 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 from continuo_python_runtime.validation.candidate_inputs import candidate_tables, read_local_file
 from continuo_python_runtime.validation.candidate_sql import move_to_candidate_schema, split_last_semicolon
 from continuo_python_runtime.validation.contract_fit import Comparison, compare
+from continuo_python_runtime.validation.table_changes import changes_to_production
 from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
+    LookupFailed,
     close_quietly,
     discover_and_check_env,
     emit,
     first_line,
+    live_columns,
 )
 
 logger = logging.getLogger("validation_empty_run")
@@ -76,8 +84,9 @@ _MAX_LINES = 10
 # The most other columns that the last of those lines names.
 _MAX_OTHERS = 50
 
-# The most characters a block's list of a table's columns takes: 500 to 1,100 columns, by the length
-# of their names. continuo's worker drops a whole block over 96 KiB, and its sentences with it.
+# The most characters a block's list of a table's columns takes, with its list of changes: 500 to 1,100
+# columns that do not change, by the length of their names. continuo's worker drops a whole block over
+# 96 KiB, and its sentences with it.
 _MAX_COLUMNS_TEXT = 64 * 1024
 
 
@@ -108,6 +117,8 @@ def _run(op: str, env: Mapping[str, str], nothing: dict[str, Any], do: Callable[
         fields = do()
     except _Failed as exc:
         code, message, reason, answered = 1, str(exc), exc.reason, {**nothing, **exc.fields}
+    except LookupFailed as exc:
+        code, message, reason = 1, str(exc), ""
     except (InputError, ValueError) as exc:
         code, message, reason = 2, str(exc), ""
     except Exception as exc:
@@ -155,7 +166,7 @@ def _copy_if_exists(env: Mapping[str, str], discover: Discover) -> dict[str, Any
     prod_schema = _required(env, "PROD_SCHEMA")
 
     def _copy(adapter: Any) -> dict[str, Any]:
-        if _columns(adapter, prod_schema, table) is None:
+        if live_columns(adapter, prod_schema, table) is None:
             logger.info("%s.%s does not exist yet: nothing to copy", prod_schema, table)
             return {"copied": False}
         try:
@@ -169,37 +180,42 @@ def _copy_if_exists(env: Mapping[str, str], discover: Discover) -> dict[str, Any
 
 def run_read_columns(env: Mapping[str, str], discover: Discover = discover_adapter) -> int:
     """Run ``read_columns`` against *env*; print its one block and return the exit code."""
-    return _run("read_columns", env, {"columns": [], "warnings": []}, lambda: _read_columns(env, discover))
+    nothing: dict[str, Any] = {"columns": [], "warnings": [], "column_changes": []}
+    return _run("read_columns", env, nothing, lambda: _read_columns(env, discover))
 
 
 def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
     schema, table = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "TABLE_NAME")
     sql = read_local_file(env, "EMPTY_SQL_PATH") if env.get("EMPTY_SQL_PATH") else None
+    prod_schema = env.get("PROD_SCHEMA", "")
+    tables = candidate_tables(env) if prod_schema else []
 
-    def _read(adapter: Any) -> tuple[list[LiveColumn], Comparison]:
-        columns = _columns(adapter, schema, table)
+    def _read(adapter: Any) -> tuple[list[LiveColumn], Comparison, list[dict[str, Any]]]:
+        columns = live_columns(adapter, schema, table)
         if columns is None:
             raise _Failed(
                 f"the project's dbt command ended well but built no table or view {table} in the candidate "
                 f"schema {schema}: it selected no node, or gave the table another name or place",
                 "table_not_built",
             )
-        return columns, Comparison({}, {}) if sql is None else _compared(adapter, table, sql, columns)
+        found = Comparison({}, {}) if sql is None else _compared(adapter, table, sql, columns)
+        changes = changes_to_production(adapter, prod_schema, schema, table, tables, columns) if prod_schema else []
+        return columns, found, changes
 
-    columns, found = _signed_in(env, discover, _read)
+    columns, found, changes = _signed_in(env, discover, _read)
     warnings = _limit_and_log_the_rest(table, found.warnings)
     for warning in warnings:
         logger.warning("%s", warning)
-    fields = {"columns": _listed(table, columns), "warnings": warnings}
+    fields = {"columns": _listed(table, columns, changes), "warnings": warnings, "column_changes": changes}
     if found.refused:
         raise _Failed("\n".join(_limit_and_log_the_rest(table, found.refused)), "contract_too_small", fields)
     return fields
 
 
-def _listed(table: str, columns: list[LiveColumn]) -> list[dict[str, Any]]:
-    """*table*'s *columns* as its block lists them, or none when the list is too long for a block."""
+def _listed(table: str, columns: list[LiveColumn], changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*table*'s *columns* as its block lists them, or none when they and *changes* are too long for a block."""
     listed = [{"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in columns]
-    if len(json.dumps(listed)) <= _MAX_COLUMNS_TEXT:
+    if len(json.dumps(listed)) + len(json.dumps(changes)) <= _MAX_COLUMNS_TEXT:
         return listed
     logger.warning("%s: the result block holds none of its %d columns, because the list is too long for it",
                    table, len(columns))
@@ -254,13 +270,3 @@ def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[Any]
         return do(adapter)
     finally:
         close_quietly(adapter)
-
-
-def _columns(adapter: TableIntrospection, schema: str, table: str) -> list[LiveColumn] | None:
-    """The columns of a table or view, or None when the login sees none of that name."""
-    try:
-        return list(adapter.table_columns(schema, table))
-    except LookupError:
-        return None
-    except Exception as exc:
-        raise _Failed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc

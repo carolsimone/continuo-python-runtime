@@ -4,7 +4,8 @@ Proves the suite's own cases agree with each other before any engine runs them,
 shows a bring-your-own adapter how to use it, and checks with broken adapters
 that the suite really catches what it is there for: an empty build that a last
 comment breaks, a load that keeps the old columns, a non-atomic append, an upsert that loses rows,
-a type that is said to fit where its largest value does not.
+a type that is said to fit where its largest value does not, a change that is said to write no row
+again and does.
 """
 import contextlib
 import dataclasses
@@ -35,6 +36,7 @@ from continuo_engine_contract.sizes import TypeKind, column_type
 from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
     CONTRACT_CHANGES,
+    TYPE_CHANGES,
     TYPE_PAIRS,
     AppendConformance,
     CheckBindsConformance,
@@ -343,6 +345,23 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
             raise ValueError(f"{value} is too large for {held}")
         return value
 
+    def is_view(self, schema, table):
+        return (schema, table) in self.views
+
+    def changes_in_place(self, old, new):
+        was, now = column_type(old), column_type(new)
+        return was.kind in (TypeKind.TEXT, TypeKind.NUMBER) and now.holds(was) and was.decimals == now.decimals
+
+    def change_type(self, schema, table, column, new):
+        """Change the type in the catalog alone where that is enough, else write every row again."""
+        new = sqlglot.parse_one(f"CAST(NULL AS {new})").to.sql()  # as build_empty_from_sql names it
+        held = self.tables[(schema, table)]
+        columns = [{**c, "type": new} if c["name"] == column else c for c in held["columns"]]
+        (old,) = (c["type"] for c in held["columns"] if c["name"] == column)
+        if not _SizedWarehouse.changes_in_place(self, old, new):
+            held["rows"] = self._rows_of(columns, held["rows"])
+        held["columns"] = columns
+
 
 class _RemoteWarehouse(_SizedWarehouse):
     """Asks its server before it answers for a query, as an engine's driver does."""
@@ -363,6 +382,16 @@ class _RemoteWarehouse(_SizedWarehouse):
 
 
 class TestMemoryTypeComparison(_ReadsMemory, TypeComparisonConformance):
+    def storage_of(self, adapter, schema, table):
+        """The list that holds the rows: rows that are written again are in another one."""
+        return id(adapter.tables[(schema, table)]["rows"])
+
+    def insert_row(self, adapter, schema, table, select, times=1):
+        adapter.append(schema, table, pa.concat_tables([adapter.fetch(select)] * times))
+
+    def change_type(self, adapter, schema, table, column, new):
+        adapter.change_type(schema, table, column, new)
+
     @pytest.fixture
     def adapter(self):
         return _SizedWarehouse()
@@ -400,6 +429,50 @@ def test_the_suite_catches_a_type_that_is_said_to_fit_and_does_not(broken, pair,
 def test_the_suite_catches_a_float_that_is_said_to_fit_in_a_shorter_one():
     with pytest.raises(AssertionError, match="expected Fit.TOO_LARGE"):
         TestMemoryTypeComparison().test_a_longer_float_does_not_fit_in_a_shorter_one(_SizeLosingWarehouse(), "conf")
+
+
+class _YesSayingWarehouse(_SizedWarehouse):
+    """Says of every change that it writes no row again."""
+
+    def changes_in_place(self, old, new):
+        return True
+
+
+class _NoSayingWarehouse(_SizedWarehouse):
+    """Gives the answer that an adapter may always give."""
+
+    def changes_in_place(self, old, new):
+        return False
+
+
+def test_the_suite_catches_a_change_that_is_said_to_write_no_row_again_and_does():
+    case = TestMemoryTypeComparison().test_a_change_in_place_keeps_the_rows_and_writes_none_again
+    caught = set()
+    for name, change in TYPE_CHANGES.items():
+        case(_NoSayingWarehouse(), "conf", change)
+        try:
+            case(_YesSayingWarehouse(), "conf", change)
+        except AssertionError as exc:
+            assert "changes_in_place says yes" in str(exc)
+            caught.add(name)
+    assert set(TYPE_CHANGES) - caught == {"a longer text", "a text that loses its size", "a larger number"}
+
+
+class _ViewBlindWarehouse(_SizedWarehouse):
+    """Takes a view for a table."""
+
+    def is_view(self, schema, table):
+        return False
+
+
+def test_the_suite_catches_an_adapter_that_takes_a_view_for_a_table():
+    with pytest.raises(AssertionError, match="is_view says"):
+        TestMemoryTypeComparison().test_is_view_tells_a_view_from_a_table(_ViewBlindWarehouse(), "conf")
+
+
+def test_the_suite_names_an_adapters_tests_that_do_not_say_where_a_table_keeps_its_rows():
+    with pytest.raises(NotImplementedError, match="must say where"):
+        TypeComparisonConformance().storage_of(_SizedWarehouse(), "conf", "t")
 
 
 class _RowReadingWarehouse(_SizedWarehouse):

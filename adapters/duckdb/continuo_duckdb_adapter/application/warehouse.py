@@ -207,6 +207,21 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparis
         ensure_single_read(sql, dialect="duckdb")
         return self._gateway.query_columns(sql)
 
+    def changes_in_place(self, old: str, new: str) -> bool:
+        """A larger number, with more decimals too, a larger integer, and float to double.
+
+        Only DuckLake's catalog changes: a file written before is read with the new type. DuckLake
+        also makes an integer a decimal and a date a timestamp. The answer for those is no: another
+        kind of type is another column for a release check, on every engine.
+        """
+        was, now = self.column_type(old), self.column_type(new)
+        return was is not None and now is not None and now.holds(was)
+
+    def is_view(self, schema: str, table: str) -> bool:
+        """Whether ``schema.table`` is a view: it has columns, and is no table."""
+        relation = QualifiedTable.of(schema, table)
+        return not self._gateway.table_exists(relation) and bool(self._gateway.columns(relation))
+
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.
 

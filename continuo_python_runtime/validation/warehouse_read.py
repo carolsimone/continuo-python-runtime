@@ -26,6 +26,8 @@ from typing import Any, cast
 from continuo_engine_contract import result  # type: ignore[import-untyped]
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AdapterDiscoveryError,
+    LiveColumn,
+    TableIntrospection,
     WarehouseAdapter,
 )
 
@@ -39,6 +41,10 @@ MAX_TEXT = 500
 
 class InputError(Exception):
     """An input of the op is missing or malformed."""
+
+
+class LookupFailed(Exception):
+    """The warehouse did not answer a question about a table, which the message names."""
 
 
 def seed_node_id(env: Mapping[str, str]) -> str:
@@ -66,6 +72,20 @@ def first_line(exc: BaseException) -> str:
     text = str(exc).strip()
     line = text.splitlines()[0] if text else ""
     return (line or type(exc).__name__)[:MAX_TEXT]
+
+
+def live_columns(adapter: TableIntrospection, schema: str, table: str) -> list[LiveColumn] | None:
+    """The columns of a table or view, or None when the login sees none of that name.
+
+    Raises:
+        LookupFailed: If the lookup fails for any other reason.
+    """
+    try:
+        return list(adapter.table_columns(schema, table))
+    except LookupError:
+        return None
+    except Exception as exc:
+        raise LookupFailed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc
 
 
 def json_list(env: Mapping[str, str], name: str, *, required: bool) -> list[str]:

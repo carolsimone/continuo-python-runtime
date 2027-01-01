@@ -263,3 +263,48 @@ def test_read_columns_compares_the_table_of_a_contract_with_the_columns_its_sql_
         "report.amount: the SQL gives decimal(12,2), the contract allows decimal(5,2). Make the contract decimal(12,2)."
     )
     assert block["warnings"] == warnings
+
+
+def test_read_columns_names_each_column_that_differs_from_productions_table(warehouse, request):
+    """Every kind of change, in a table with a row; the other order of the columns is none."""
+    adapter, prod, _ = warehouse
+    candidate, execute = f"_candidate_{prod}", adapter._execute
+    adapter.ensure_schema(candidate)
+    request.addfinalizer(lambda: _drop_schema(candidate))
+    execute(
+        f'CREATE TABLE "{prod}"."kept" ('
+        "code varchar, label varchar, amount decimal(5,2), ratio decimal(5,2), n integer, "
+        "rate real, small decimal(12,2), kind integer, day date, gone integer"
+        ")"
+    )
+    execute(f"INSERT INTO \"{prod}\".\"kept\" VALUES ('IT', 'a label', 1.50, 2.50, 7, 0.5, 9.99, 3, date '2026-10-08', 1)")
+    execute(
+        f'CREATE TABLE "{candidate}"."kept" ('
+        "fresh decimal(12,2), day date, kind varchar, small decimal(5,2), rate double, n bigint, "
+        "ratio decimal(14,4), amount decimal(12,2), label varchar, code varchar"
+        ")"
+    )
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "kept", "CANDIDATE_TABLES": "[]"}
+
+    code, block = _empty_run("read_columns", **node)
+    assert code == 0 and block["status"] == "success" and block["warnings"] == []
+    changes = sorted(tuple(change.values()) for change in block["column_changes"])
+    assert changes == sorted([
+        ("amount", "wider", "decimal(5,2)", "decimal(12,2)", True),
+        ("ratio", "wider", "decimal(5,2)", "decimal(14,4)", False),
+        ("n", "wider", "integer", "bigint", True),
+        ("rate", "wider", "real", "double", True),
+        ("small", "smaller", "decimal(12,2)", "decimal(5,2)", False),
+        ("kind", "retyped", "integer", "varchar", False),
+        ("fresh", "added", "", "decimal(12,2)", False),
+        ("gone", "removed", "integer", "", False),
+    ])
+
+    # No change when production has no table of the name, a view of it, or a table with the same columns.
+    execute(f'DROP TABLE "{prod}"."kept"')
+    assert _empty_run("read_columns", **node)[1]["column_changes"] == []
+    execute(f'CREATE VIEW "{prod}"."kept" AS SELECT 1 AS id')
+    assert _empty_run("read_columns", **node)[1]["column_changes"] == []
+    execute(f'DROP VIEW "{prod}"."kept"')
+    execute(f'CREATE TABLE "{prod}"."kept" AS SELECT * FROM "{candidate}"."kept"')
+    assert _empty_run("read_columns", **node)[1]["column_changes"] == []

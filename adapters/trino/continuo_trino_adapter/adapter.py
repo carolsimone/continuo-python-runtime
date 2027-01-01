@@ -92,6 +92,7 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
 )
+from continuo_engine_contract.sizes import TypeKind  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
@@ -748,6 +749,26 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
                 raise
             raise UnreadableQueryError(str(exc)) from exc
         return [QueryColumn(column.name, column.type_code) for column in columns]
+
+    def changes_in_place(self, old: str, new: str) -> bool:
+        """A larger number with the same decimals, integer to bigint and real to double.
+
+        Iceberg allows these alone. Only the table's metadata changes: a file written before is
+        read with the new type.
+        """
+        was, now = self.column_type(old), self.column_type(new)
+        if was is None or now is None or not now.holds(was):
+            return False
+        return was.kind is not TypeKind.NUMBER or now.decimals == was.decimals
+
+    def is_view(self, schema: str, table: str) -> bool:
+        """Whether ``schema.table`` is a view."""
+        return bool(self._execute(
+            f"SELECT 1 FROM {_quote(self._catalog)}.information_schema.tables "
+            "WHERE table_schema = ? AND table_name = ? AND table_type = 'VIEW'",
+            [schema.lower(), table.lower()],
+            table="information_schema.tables",
+        ))
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

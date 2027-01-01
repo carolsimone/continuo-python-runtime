@@ -139,6 +139,17 @@ gone while the catalog answers looks like a file that this session does not have
 
 `cast_cuts_text` is false: a type `VARCHAR(3)` is `VARCHAR`, so a cast keeps the whole text.
 
+## A new type for a column in place
+
+`changes_in_place(old, new)` is true for a larger number, with more decimals too
+(`DECIMAL(5,2)` to `DECIMAL(14,4)`), for a larger integer and for `FLOAT` to `DOUBLE`.
+Only DuckLake's catalog changes, and a file written before is read with the new type.
+DuckLake also takes some changes to another kind of type, such as `INTEGER` to
+`DECIMAL(12,0)` and `DATE` to `TIMESTAMP`. The answer for those is no: another kind of
+type is another column for a release check, on every engine.
+
+`is_view(schema, table)` is true for a name that has columns and is no table.
+
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even

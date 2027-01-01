@@ -16,7 +16,7 @@ def _adapter(cast_cuts):
         def table_columns(self, schema, table):
             raise AssertionError("the columns are given")
 
-        has_rows = query_columns = table_columns
+        has_rows = query_columns = is_view = table_columns
 
     return _Adapter()
 

@@ -136,6 +136,16 @@ lock and an internal error of the server keep the driver's own error.
 `cast_cuts_text` is true: `'abcdef'::varchar(3)` is `abc`, without an error,
 where a load of `abcdef` into a `varchar(3)` column fails.
 
+## A new type for a column in place
+
+`changes_in_place(old, new)` is true for a longer text (`varchar(2)` to `varchar(10)` or
+`text`) and for a larger number with the same decimals (`numeric(5,2)` to `numeric(12,2)`
+or `numeric`). Only the catalog changes then. For every other change Postgres writes
+all rows again and locks the table meanwhile, `integer` to `bigint` and more decimals
+included. While a view reads the column, Postgres refuses each change, also one in place.
+
+`is_view(schema, table)` is true for a view and a materialized view.
+
 ## Dependents of a table
 
 `PostgresAdapter` declares `drop_semantics = "cascade"` and is a

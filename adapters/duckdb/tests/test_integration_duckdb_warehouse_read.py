@@ -349,3 +349,77 @@ def test_read_columns_compares_the_table_of_a_contract_with_the_columns_its_sql_
         "report.amount: the SQL gives decimal(12,2), the contract allows decimal(5,2). Make the contract decimal(12,2)."
     )
     assert block["warnings"] == warnings
+
+
+def test_read_columns_names_each_column_that_differs_from_productions_table(lake, lake_env, monkeypatch, request):
+    """Every kind of change, in a table with a row; the other order of the columns is none."""
+    for key, value in lake_env.items():
+        monkeypatch.setenv(key, value)
+    adapter, prod = lake
+    candidate, execute = f"_candidate_{prod}", adapter.fetch
+    adapter.ensure_schema(candidate)
+    request.addfinalizer(lambda: adapter.drop_schema(candidate))
+    execute(
+        f'CREATE TABLE "{prod}"."kept" ('
+        "code varchar, label varchar, amount decimal(5,2), ratio decimal(5,2), n integer, "
+        "rate real, small decimal(12,2), kind integer, day date, gone integer"
+        ")"
+    )
+    execute(f"INSERT INTO \"{prod}\".\"kept\" VALUES ('IT', 'a label', 1.50, 2.50, 7, 0.5, 9.99, 3, date '2026-10-08', 1)")
+    execute(
+        f'CREATE TABLE "{candidate}"."kept" ('
+        "fresh decimal(12,2), day date, kind varchar, small decimal(5,2), rate double, n bigint, "
+        "ratio decimal(14,4), amount decimal(12,2), label varchar, code varchar"
+        ")"
+    )
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "kept", "CANDIDATE_TABLES": "[]"}
+
+    code, block = _empty_run("read_columns", **node)
+    assert code == 0 and block["status"] == "success" and block["warnings"] == []
+    changes = sorted(tuple(change.values()) for change in block["column_changes"])
+    assert changes == sorted([
+        ("amount", "wider", "decimal(5,2)", "decimal(12,2)", True),
+        ("ratio", "wider", "decimal(5,2)", "decimal(14,4)", True),
+        ("n", "wider", "integer", "bigint", True),
+        ("rate", "wider", "float", "double", True),
+        ("small", "smaller", "decimal(12,2)", "decimal(5,2)", False),
+        ("kind", "retyped", "integer", "varchar", False),
+        ("fresh", "added", "", "decimal(12,2)", False),
+        ("gone", "removed", "integer", "", False),
+    ])
+
+    # No change when production has no table of the name, a view of it, or a table with the same columns.
+    execute(f'DROP TABLE "{prod}"."kept"')
+    assert _empty_run("read_columns", **node)[1]["column_changes"] == []
+    execute(f'CREATE VIEW "{prod}"."kept" AS SELECT 1 AS id')
+    assert _empty_run("read_columns", **node)[1]["column_changes"] == []
+    execute(f'DROP VIEW "{prod}"."kept"')
+    execute(f'CREATE TABLE "{prod}"."kept" AS SELECT * FROM "{candidate}"."kept"')
+    assert _empty_run("read_columns", **node)[1]["column_changes"] == []
+
+
+def test_read_columns_knows_the_name_duckdb_gives_a_column_with_no_alias(lake, lake_env, monkeypatch, tmp_path, request):
+    """DuckDB names it after its expression, which holds the schema of each table: here the candidate one."""
+    for key, value in lake_env.items():
+        monkeypatch.setenv(key, value)
+    adapter, prod = lake
+    candidate, execute = f"_candidate_{prod}", adapter.fetch
+    adapter.ensure_schema(candidate)
+    request.addfinalizer(lambda: adapter.drop_schema(candidate))
+    for schema in (prod, candidate):
+        execute(f'CREATE TABLE "{schema}"."orders" (id bigint)')
+    sql = f'select max("lake"."{prod}"."orders".id) from "lake"."{prod}"."orders"'
+    execute(f'CREATE TABLE "{prod}"."last_order" AS {sql}')
+    assert [column.name for column in adapter.table_columns(prod, "last_order")] == [f"max(lake.{prod}.orders.id)"]
+    (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
+    node = {
+        "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "last_order",
+        "CANDIDATE_TABLES": json.dumps([[prod, "orders"]]), "EMPTY_SQL_PATH": str(tmp_path / "empty.sql"),
+    }
+    code, _ = _empty_run("write_empty_sql", CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), **node)
+    assert code == 0
+    execute(f'CREATE TABLE "{candidate}"."last_order" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
+
+    code, block = _empty_run("read_columns", **node)
+    assert code == 0 and block["column_changes"] == []
+    assert [column["name"] for column in block["columns"]] == [f"max(lake.{candidate}.orders.id)"]

@@ -13,6 +13,7 @@ import trino
 from continuo_engine_contract.testing.conformance import (
     ARROW,
     COLUMNS,
+    TYPE_CHANGES,
     AppendConformance,
     CheckBindsConformance,
     ConformanceBase,
@@ -94,7 +95,20 @@ class TestTrinoIntrospection(IntrospectionConformance):
 
 
 class TestTrinoTypeComparison(TypeComparisonConformance):
-    pass
+    def storage_of(self, adapter, schema, table):
+        """Iceberg writes the rows of a table into files, and never changes one."""
+        return adapter.fetch(f'SELECT file_path FROM "{schema}"."{table}$files" ORDER BY 1').to_pylist()
+
+    @pytest.mark.parametrize("name", TYPE_CHANGES)
+    def test_it_says_in_place_for_exactly_the_changes_iceberg_makes_without_writing_the_rows_again(
+        self, adapter, schema, name
+    ):
+        nothing = {"a longer text", "a text that loses its size", "a shorter text"}  # Iceberg keeps no text size
+        in_place = {"a larger number", "an integer that becomes a bigint", "a real that becomes a double"}
+        need = "nothing" if name in nothing else "in place" if name in in_place else "a new table"
+        assert self.need_of(adapter, schema, TYPE_CHANGES[name]) == need
+        if name not in nothing:
+            assert self.done_in_place(adapter, schema, TYPE_CHANGES[name]) is (name in in_place)
 
 
 class TestTrinoLoad(LoadConformance):

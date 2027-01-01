@@ -21,7 +21,10 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   (``CANDIDATE_TABLES``) and bind-checked there, so an upstream
   that dropped a column the script reads fails the release check, then the output
   table is materialized empty from the declared typed columns and the declared
-  physical layout.
+  physical layout. Given ``PROD_SCHEMA``, which continuo sets for a node that appends or
+  upserts, the empty table is compared with production's of the same name
+  (:mod:`~continuo_python_runtime.validation.table_changes`), and the block's
+  ``column_changes`` names each column that differs; a difference fails nothing.
 - ``check_binds``: for a dbt test's compiled SQL (``CANDIDATE_SQL_PATH``, read and
   rewritten the same way as ``build_from_sql``). EXPLAINs it against the candidate schema
   via the engine adapter and creates nothing — a test whose compiled SQL names
@@ -48,7 +51,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   dbt, which builds a changed model or snapshot in a release check
   (:mod:`~continuo_python_runtime.validation.empty_run`): the node's SQL on the
   candidate tables and with no rows, written to a file with no login; an empty copy of
-  a snapshot's production table; and the columns of the table dbt built.
+  a snapshot's production table; and the columns of the table dbt built, beside the ones its
+  SQL gives and the ones of an incremental model's production table.
 - ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
@@ -105,6 +109,7 @@ from continuo_python_runtime.validation.candidate_sql import (
     move_to_candidate_schema,
     split_last_semicolon,
 )
+from continuo_python_runtime.validation.table_changes import changes_to_production
 
 logger = logging.getLogger("validation_runner")
 
@@ -255,6 +260,8 @@ def main() -> None:
     table = None
     candidate_sql = None
     prod_schema = None
+    # The op's own keys of its result block.
+    fields: dict[str, list] = {}
     spec: dict | None = None
     reads: list[str] = []
     tables: list[tuple[str, str]] = []
@@ -296,6 +303,7 @@ def main() -> None:
                 print(result.result_block("error", msg, unique_id=unique_id), flush=True)
                 sys.exit(2)
             config = raw_config or {}
+            prod_schema = os.environ.get("PROD_SCHEMA", "")
             csv_source = spec.get("csv_source", "")
             if "csv_source" in spec and not isinstance(csv_source, str):
                 # Checked by presence, not truthiness: `csv_source: 0` / `false` /
@@ -391,6 +399,8 @@ def main() -> None:
                 for read_sql in reads:
                     adapter.check_binds(read_sql)
                 adapter.build_empty_from_columns(schema, table, spec["output_columns"], config)
+                changes = changes_to_production(adapter, prod_schema, schema, table, tables) if prod_schema else []
+                fields = {"column_changes": changes}
             else:
                 assert prod_schema is not None, "prod_schema must be set for build_from_prod"
                 adapter.build_empty_from_prod(schema, prod_schema, table)
@@ -406,7 +416,7 @@ def main() -> None:
                 logger.error("adapter close failed: %s", close_exc)
 
     logger.info("ran op=%s on schema=%s (engine=%s)", op, schema, engine)
-    print(result.result_block("success", unique_id=unique_id), flush=True)
+    print(result.result_block("success", unique_id=unique_id, fields=fields), flush=True)
 
 
 if __name__ == "__main__":

@@ -217,7 +217,7 @@ def test_capabilities_declare_exactly_their_own_abstract_methods():
     assert TableIntrospection.__abstractmethods__ == frozenset({"table_columns", "has_rows"})
     assert AppendCapable.__abstractmethods__ == frozenset({"table_columns", "has_rows", "append"})
     assert UpsertCapable.__abstractmethods__ == frozenset({"table_columns", "has_rows", "_upsert"})
-    assert TypeComparison.__abstractmethods__ == frozenset({"table_columns", "has_rows", "query_columns"})
+    assert TypeComparison.__abstractmethods__ == frozenset({"table_columns", "has_rows", "query_columns", "is_view"})
 
 
 def test_a_partially_implemented_append_capability_cannot_be_instantiated():
@@ -280,6 +280,9 @@ class _OwnTypeNames(TypeComparison):
     def query_columns(self, sql):
         return []
 
+    def is_view(self, schema, table):
+        return False
+
     def column_type(self, data_type):
         return super().column_type("double" if data_type == "FLOAT" else data_type)
 
@@ -289,6 +292,11 @@ def test_an_adapter_reads_the_shipped_engines_type_names_and_can_give_its_own():
     assert adapter.column_type("VARCHAR(50)").fit_in(adapter.column_type("VARCHAR(10)")) is Fit.TOO_LARGE
     assert adapter.column_type("DOUBLE").fit_in(adapter.column_type("FLOAT")) is Fit.FITS
     assert adapter.column_type("VARIANT") is None
+
+
+def test_an_adapter_that_says_nothing_changes_no_type_in_place():
+    """No is always a right answer: continuo then fills a new table."""
+    assert not _OwnTypeNames().changes_in_place("VARCHAR(2)", "VARCHAR(10)")
 
 
 class _PortOnly(WarehouseAdapter):

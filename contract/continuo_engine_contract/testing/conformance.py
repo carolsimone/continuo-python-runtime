@@ -301,6 +301,10 @@ class ConformanceBase:
             tuple(row[f"c{index}"] for index in range(len(names))) for row in data.to_pylist()
         )
 
+    def create_view_from(self, adapter: Any, view: ViewDefinition) -> None:
+        """Create *view* from its own SQL."""
+        adapter.fetch(f"CREATE VIEW {quote(view.schema)}.{quote(view.name)} AS {view.sql}")
+
     def expect_rows(
         self,
         adapter: Any,
@@ -553,6 +557,35 @@ _STORED = {
 }
 
 
+@dataclass(frozen=True)
+class TypeChange:
+    """A column's type before and after a change, as SQL names both.
+
+    *value* is one of the largest the old type holds. *wanted* is one that only the new type
+    holds, and None where the new type holds no more than the old one.
+    """
+
+    old: str
+    new: str
+    value: str
+    wanted: str | None = None
+
+
+TYPE_CHANGES: dict[str, TypeChange] = {
+    "a longer text": TypeChange("VARCHAR(2)", "VARCHAR(10)", "'ab'", "'abcdefghij'"),
+    "a text that loses its size": TypeChange("VARCHAR(2)", "VARCHAR", "'ab'", f"'{_LONG_TEXT}'"),
+    "a larger number": TypeChange("DECIMAL(5,2)", "DECIMAL(12,2)", "999.99", "9999999999.99"),
+    "a number with more decimals": TypeChange("DECIMAL(5,2)", "DECIMAL(14,4)", "999.99", "9999999999.9999"),
+    "an integer that becomes a bigint": TypeChange("INTEGER", "BIGINT", "2147483647", "9223372036854775807"),
+    "a real that becomes a double": TypeChange("REAL", "DOUBLE PRECISION", "1.5", "1.7976931348623157e308"),
+    "a shorter text": TypeChange("VARCHAR(10)", "VARCHAR(2)", "'abcdefghij'"),
+    "a smaller number": TypeChange("DECIMAL(12,2)", "DECIMAL(5,2)", "9999999999.99"),
+    "more decimals in as many digits": TypeChange("DECIMAL(12,2)", "DECIMAL(12,4)", "9999999999.99"),
+    "a bigint that becomes an integer": TypeChange("BIGINT", "INTEGER", "9223372036854775807"),
+    "a number that becomes a text": TypeChange("INTEGER", "VARCHAR(20)", "7"),
+}
+
+
 class TypeComparisonConformance(ConformanceBase):
     """For an adapter that is a ``TypeComparison``.
 
@@ -560,8 +593,25 @@ class TypeComparisonConformance(ConformanceBase):
     takes one read query and nothing else, and tells a query that only another session can
     read from a warehouse that is gone. A type fits in a column exactly when the engine
     stores the type's largest value there unchanged, and ``cast_cuts_text`` says what a cast
-    does. The class also takes the fixtures of :class:`StartupConformance`.
+    does. A change that ``changes_in_place`` names is made in a table with rows: it keeps them
+    and writes none of them again. ``is_view`` tells a view from a table. The class also takes the
+    fixtures of :class:`StartupConformance`.
+
+    An adapter's suite supplies :meth:`storage_of`, and overrides :meth:`insert_row` and
+    :meth:`change_type` when its engine writes those statements in another way.
     """
+
+    def storage_of(self, adapter: Any, schema: str, table: str) -> Any:
+        """What the engine gives a new value when it writes the rows of a table again, such as the names of its files."""
+        raise NotImplementedError(f"{type(self).__name__} must say where {schema}.{table} keeps its rows")
+
+    def insert_row(self, adapter: Any, schema: str, table: str, select: str, times: int = 1) -> None:
+        """Add the row that *select* gives to ``schema.table``, *times* times in one statement."""
+        adapter.fetch(f"INSERT INTO {quote(schema)}.{quote(table)} {' UNION ALL '.join([select] * times)}")
+
+    def change_type(self, adapter: Any, schema: str, table: str, column: str, new: str) -> None:
+        """Give a column of ``schema.table`` the type *new*."""
+        adapter.fetch(f"ALTER TABLE {quote(schema)}.{quote(table)} ALTER COLUMN {quote(column)} SET DATA TYPE {new}")
 
     def test_query_columns_gives_the_columns_of_a_table_built_from_the_query(self, adapter, schema):
         sql = (
@@ -688,6 +738,66 @@ class TypeComparisonConformance(ConformanceBase):
                                  f"and a cast of a text that is too long {'cuts it' if cuts else 'does not cut it'}")
 
 
+    def need_of(self, adapter: Any, schema: str, change: TypeChange) -> str:
+        """What the adapter answers for *change*: ``nothing``, ``in place`` or ``a new table``."""
+        old, new = self._types_of(adapter, schema, change)
+        if old == new:
+            return "nothing"
+        return "in place" if adapter.changes_in_place(old, new) else "a new table"
+
+    def _types_of(self, adapter: Any, schema: str, change: TypeChange) -> list[str]:
+        """What the engine calls both types of *change* in a table that has them."""
+        adapter.ensure_schema(schema)
+        types = []
+        for type_ in (change.old, change.new):
+            table = f"conf_{uuid.uuid4().hex[:12]}"
+            adapter.build_empty_from_sql(schema, table, f"SELECT CAST(NULL AS {type_}) AS {quote('v')}")
+            types.append(adapter.table_columns(schema, table)[0].data_type)
+        return types
+
+    def done_in_place(self, adapter: Any, schema: str, change: TypeChange) -> bool:
+        """Whether the engine makes *change* in a table with rows, keeps them, and writes none of them again."""
+        _, new = self._types_of(adapter, schema, change)
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        row = f"SELECT CAST({change.value} AS {change.old}) AS {quote('v')}"
+        adapter.build_empty_from_sql(schema, table, row)
+        # More rows than an engine keeps beside its files.
+        self.insert_row(adapter, schema, table, row, times=20)
+        rows, stored = self.read_rows(adapter, schema, table, ["v"]), self.storage_of(adapter, schema, table)
+        if not stored:
+            raise AssertionError(f"storage_of says nothing of {schema}.{table}, which holds {len(rows)} rows")
+        # The short name of the new type, which continuo gives an ALTER TABLE.
+        try:
+            self.change_type(adapter, schema, table, "v", str(adapter.column_type(new)))
+        except Exception:  # each driver raises its own error
+            return False
+        if adapter.table_columns(schema, table)[0].data_type != new:
+            raise AssertionError(f"the column is {adapter.table_columns(schema, table)[0].data_type!r} and not {new!r}")
+        if self.storage_of(adapter, schema, table) != stored or self.read_rows(adapter, schema, table, ["v"]) != rows:
+            return False
+        if change.wanted is not None:
+            self.insert_row(adapter, schema, table, f"SELECT CAST({change.wanted} AS {change.new}) AS {quote('v')}")
+            held = self.read_rows(adapter, schema, table, ["v"])
+            if len(held) != len(rows) + 1 or len(set(held)) != 2:
+                raise AssertionError(f"the changed column holds {set(held)} after {change.wanted} was added")
+        return True
+
+    @pytest.mark.parametrize("change", TYPE_CHANGES.values(), ids=TYPE_CHANGES)
+    def test_a_change_in_place_keeps_the_rows_and_writes_none_again(self, adapter, schema, change):
+        """An adapter may always answer no: continuo then builds a new table."""
+        if self.need_of(adapter, schema, change) == "in place" and not self.done_in_place(adapter, schema, change):
+            raise AssertionError(f"changes_in_place says yes to {change.old} -> {change.new}, "
+                                 "and the engine refuses it, loses a value or writes the rows again")
+
+    def test_is_view_tells_a_view_from_a_table(self, adapter, schema):
+        table = self.new_table(adapter, schema, COLUMNS)
+        view = ViewDefinition(schema, f"{table}_view", f"SELECT * FROM {quote(schema)}.{quote(table)}")
+        self.create_view_from(adapter, view)
+        answers = [adapter.is_view(schema, name) for name in (table, view.name, "conf_missing")]
+        if answers != [False, True, False]:
+            raise AssertionError(f"is_view says {answers} of a table, a view and a name that nothing has")
+
+
 def _require_fit(adapter: Any, given: str, held: str, fit: Fit) -> None:
     """AssertionError unless the adapter answers *fit* for a value of type *given* in a column of type *held*."""
     value_type, column_type = adapter.column_type(given), adapter.column_type(held)
@@ -805,10 +915,6 @@ class LoadConformance(ConformanceBase):
         )
         (row,) = listed.to_pylist()
         return row["name"]
-
-    def create_view_from(self, adapter: Any, view: ViewDefinition) -> None:
-        """Create *view* from its own SQL."""
-        adapter.fetch(f"CREATE VIEW {quote(view.schema)}.{quote(view.name)} AS {view.sql}")
 
     def expect_shape(
         self, adapter: Any, schema: str, table: str, columns: list[dict[str, Any]]

@@ -108,6 +108,15 @@ every other failure.
 
 `cast_cuts_text` is true: `CAST('abcdef' AS varchar(3))` is `abc`, without an error.
 
+## A new type for a column in place
+
+`changes_in_place(old, new)` is true for a larger number with the same decimals
+(`decimal(5,2)` to `decimal(12,2)`), for `integer` to `bigint` and for `real` to
+`double`: the changes Iceberg allows. Only the table's metadata changes, and a file
+written before is read with the new type. Iceberg refuses every other change.
+
+`is_view(schema, table)` reads `information_schema.tables`.
+
 ## Dependents of a table
 
 Trino declares `drop_semantics = "late_binding"`: a drop of a table destroys

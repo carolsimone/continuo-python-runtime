@@ -24,6 +24,7 @@ from continuo_engine_contract.testing.conformance import (
     LoadConformance,
     QueryTimingConformance,
     StartupConformance,
+    TypeChange,
     TypeComparisonConformance,
     UpsertConformance,
     bulk_rows,
@@ -104,11 +105,21 @@ class TestTrinoTypeComparison(TypeComparisonConformance):
         self, adapter, schema, name
     ):
         nothing = {"a longer text", "a text that loses its size", "a shorter text"}  # Iceberg keeps no text size
-        in_place = {"a larger number", "an integer that becomes a bigint", "a real that becomes a double"}
+        in_place = {"a larger number", "an integer that becomes a bigint"}
         need = "nothing" if name in nothing else "in place" if name in in_place else "a new table"
         assert self.need_of(adapter, schema, TYPE_CHANGES[name]) == need
         if name not in nothing:
             assert self.done_in_place(adapter, schema, TYPE_CHANGES[name]) is (name in in_place)
+
+    @pytest.mark.parametrize(("old", "new", "in_place"), [
+        (18, 19, False),  # from 8 bytes to 16: trino no longer finds a row by the column
+        (20, 38, True),
+    ])
+    def test_a_larger_number_is_in_place_when_trino_holds_it_in_as_many_bytes(self, adapter, schema, old, new, in_place):
+        largest = ["9" * (digits - 2) + ".99" for digits in (old, new)]
+        change = TypeChange(f"DECIMAL({old},2)", f"DECIMAL({new},2)", *largest)
+        assert self.need_of(adapter, schema, change) == ("in place" if in_place else "a new table")
+        assert self.done_in_place(adapter, schema, change) is in_place
 
 
 class TestTrinoLoad(LoadConformance):

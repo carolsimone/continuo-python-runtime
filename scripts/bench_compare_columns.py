@@ -1,4 +1,4 @@
-"""Time the two ops that give a release check the empty table of a node that keeps its rows.
+"""Time the two ops that give a release check the empty table of a node with an incremental table.
 
 ``read_columns`` reads the table a team's own dbt built, and ``build_from_columns``
 builds the one of a Python node. Each sample runs one op as its Job does, with a
@@ -25,17 +25,15 @@ import json
 import logging
 import os
 import shlex
-import statistics
 import subprocess
 import sys
 import tempfile
-import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from bench_load import connect
+from bench_load import connect, line_of, samples_of
 
 from continuo_engine_contract.queries import listening_to_queries
 from continuo_python_runtime.validation import empty_run, runner
@@ -79,18 +77,12 @@ def ops_of(engine: str, adapter: Any, prod: str, candidate: str, folder: Path, w
     return {"read_columns": read_columns, "build_from_columns": build_from_columns}
 
 
-def samples_of(count: int, op: Callable[[], None]) -> tuple[list[float], int]:
-    """How long each of *count* runs of *op* took, and how many statements one sent."""
+def statements_of(op: Callable[[], None]) -> int:
+    """How many statements one run of *op* sends to the warehouse."""
     sent: list[Any] = []
-    with contextlib.redirect_stdout(io.StringIO()):
-        with listening_to_queries(sent.append):
-            op()  # warm-up
-        times = []
-        for _ in range(count):
-            started = time.perf_counter()
-            op()
-            times.append(time.perf_counter() - started)
-    return times, len(sent)
+    with listening_to_queries(sent.append):
+        op()
+    return len(sent)
 
 
 def main() -> None:
@@ -111,13 +103,9 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as folder:
             for width in WIDTHS:
                 for op, run in ops_of(args.engine, adapter, prod, candidate, Path(folder), width).items():
-                    times, statements = samples_of(args.samples, run)
-                    millis = [value * 1000 for value in times]
-                    lines.append(
-                        f"{args.engine} {op}, {width} columns: median {statistics.median(millis):.1f} ms, "
-                        f"min {min(millis):.1f}, max {max(millis):.1f}; statements {statements}; "
-                        f"samples {' '.join(f'{value:.1f}' for value in millis)}"
-                    )
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        statements, times = statements_of(run), samples_of(args.samples, run)
+                    lines.append(line_of(f"{args.engine} {op}, {width} columns, {statements} statements", times))
     finally:
         adapter.drop_schema(prod)
         adapter.drop_schema(candidate)

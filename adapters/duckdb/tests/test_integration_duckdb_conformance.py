@@ -78,7 +78,8 @@ class TestDuckDBTypeComparison(TypeComparisonConformance):
     ):
         nothing = {"a longer text", "a text that loses its size", "a shorter text"}  # DuckLake keeps no text size
         in_place = {
-            "a larger number", "a number with more decimals", "an integer that becomes a bigint", "a real that becomes a double",
+            "a larger number", "a number of more than 18 digits", "a number with more decimals",
+            "an integer that becomes a bigint", "a real that becomes a double",
         }
         need = "nothing" if name in nothing else "in place" if name in in_place else "a new table"
         assert self.need_of(adapter, schema, TYPE_CHANGES[name]) == need

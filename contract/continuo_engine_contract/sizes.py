@@ -14,8 +14,9 @@ from enum import Enum
 
 # The most digits a number has on Trino and DuckDB. Both give this size to a number whose
 # size they do not know, such as a sum(), where Postgres gives a number with no size. A
-# release check tells a team to write this size in the dbt contract of such a number, so on
-# every engine a number this large counts as one with no known size.
+# release check tells a team to write this size in the dbt contract of such a number. So on
+# every engine ColumnType.fit_in takes a number this large, among the values of a query, for
+# one with no known size. In the column of a table it is a size like any other.
 LARGEST_DIGITS = 38
 
 
@@ -80,7 +81,7 @@ class ColumnType:
         """
         if self.kind is not other.kind:
             return False
-        if self.name != other.name and self.kind is TypeKind.TEXT and {self.name, other.name} != _ONE_TEXT:
+        if self.name != other.name and self.kind is TypeKind.TEXT and {self.name, other.name} not in _ONE_TEXT:
             return False
         if self.size is None or other.size is None:
             return self.size is None
@@ -115,10 +116,11 @@ class ColumnType:
 # The names Postgres, Trino and DuckDB give the types that are compared, in lower case.
 _TEXTS = {
     "character varying": "varchar", "varchar": "varchar", "text": "text", "name": "name",
-    "character": "char", "char": "char", "bpchar": "char",
+    "character": "char", "char": "char", "bpchar": "bpchar",
 }
-# Postgres has two names for one type: a text is a varchar with no size.
-_ONE_TEXT = {"varchar", "text"}
+# Postgres has two names for each of these types: a text is a varchar with no size, and a bpchar
+# a char with none. The word char alone is a char(1) there.
+_ONE_TEXT = ({"varchar", "text"}, {"char", "bpchar"})
 _INTEGER_BITS = {"tinyint": 8, "smallint": 16, "integer": 32, "bigint": 64, "hugeint": 128}
 _FLOAT_BITS = {"real": 32, "float": 32, "double": 64, "double precision": 64}
 _TYPE_NAME = re.compile(r"([a-z ]+?)(?:\((\d+)(?:, ?(-?\d+))?\))?")

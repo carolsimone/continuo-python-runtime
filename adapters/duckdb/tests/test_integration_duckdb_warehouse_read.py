@@ -360,19 +360,19 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(lake
     adapter.ensure_schema(candidate)
     request.addfinalizer(lambda: adapter.drop_schema(candidate))
     execute(
-        f'CREATE TABLE "{prod}"."kept" ('
+        f'CREATE TABLE "{prod}"."payments" ('
         "code varchar, label varchar, amount decimal(5,2), ratio decimal(5,2), n integer, "
         "rate real, small decimal(12,2), kind integer, day date, gone integer"
         ")"
     )
-    execute(f"INSERT INTO \"{prod}\".\"kept\" VALUES ('IT', 'a label', 1.50, 2.50, 7, 0.5, 9.99, 3, date '2026-10-08', 1)")
+    execute(f"INSERT INTO \"{prod}\".\"payments\" VALUES ('IT', 'a label', 1.50, 2.50, 7, 0.5, 9.99, 3, date '2026-10-08', 1)")
     execute(
-        f'CREATE TABLE "{candidate}"."kept" ('
+        f'CREATE TABLE "{candidate}"."payments" ('
         "fresh decimal(12,2), day date, kind varchar, small decimal(5,2), rate double, n bigint, "
         "ratio decimal(14,4), amount decimal(12,2), label varchar, code varchar"
         ")"
     )
-    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "kept", "CANDIDATE_TABLES": "[]"}
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments", "CANDIDATE_TABLES": "[]"}
 
     code, block = _empty_run("read_columns", **node)
     assert code == 0 and block["status"] == "success" and block["warnings"] == []
@@ -389,12 +389,12 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(lake
     ])
 
     # No change when production has no table of the name, a view of it, or a table with the same columns.
-    execute(f'DROP TABLE "{prod}"."kept"')
+    execute(f'DROP TABLE "{prod}"."payments"')
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
-    execute(f'CREATE VIEW "{prod}"."kept" AS SELECT 1 AS id')
+    execute(f'CREATE VIEW "{prod}"."payments" AS SELECT 1 AS id')
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
-    execute(f'DROP VIEW "{prod}"."kept"')
-    execute(f'CREATE TABLE "{prod}"."kept" AS SELECT * FROM "{candidate}"."kept"')
+    execute(f'DROP VIEW "{prod}"."payments"')
+    execute(f'CREATE TABLE "{prod}"."payments" AS SELECT * FROM "{candidate}"."payments"')
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
 
 
@@ -407,10 +407,11 @@ def test_read_columns_knows_the_name_duckdb_gives_a_column_with_no_alias(lake, l
     adapter.ensure_schema(candidate)
     request.addfinalizer(lambda: adapter.drop_schema(candidate))
     for schema in (prod, candidate):
-        execute(f'CREATE TABLE "{schema}"."orders" (id bigint)')
-    sql = f'select max("lake"."{prod}"."orders".id) from "lake"."{prod}"."orders"'
+        execute(f'CREATE TABLE "{schema}"."Orders" (id bigint)')
+    # continuo lists the table in lower case, whatever the letter case it has
+    sql = f'select max("lake"."{prod}"."Orders".id) from "lake"."{prod}"."Orders"'
     execute(f'CREATE TABLE "{prod}"."last_order" AS {sql}')
-    assert [column.name for column in adapter.table_columns(prod, "last_order")] == [f"max(lake.{prod}.orders.id)"]
+    assert [column.name for column in adapter.table_columns(prod, "last_order")] == [f"max(lake.{prod}.Orders.id)"]
     (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
     node = {
         "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "last_order",
@@ -422,4 +423,4 @@ def test_read_columns_knows_the_name_duckdb_gives_a_column_with_no_alias(lake, l
 
     code, block = _empty_run("read_columns", **node)
     assert code == 0 and block["column_changes"] == []
-    assert [column["name"] for column in block["columns"]] == [f"max(lake.{candidate}.orders.id)"]
+    assert [column["name"] for column in block["columns"]] == [f"max(lake.{candidate}.Orders.id)"]

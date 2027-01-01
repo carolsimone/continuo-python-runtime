@@ -56,7 +56,8 @@ separate validation-side port, adapter class, entry-point group or image: one
 `ensure_table` / `load`, plus the opt-in `table_columns` / `has_rows` / `append` / `upsert`
 capabilities) and validation (`ensure_schema` / `drop_schema` /
 `build_empty_from_sql` / `build_empty_from_columns` / `build_empty_from_prod` /
-`check_binds`, plus the opt-in `query_columns`), and one image per engine runs both roles.
+`check_binds`, plus the opt-in `query_columns`, `changes_in_place` and `is_view`), and one image
+per engine runs both roles.
 
 | Package (distribution name) | Module | Lives in | Role |
 | --- | --- | --- | --- |
@@ -432,11 +433,13 @@ schema:
 - Before an `append` or `upsert` the harness compares the live table with
   the contract's columns — names case-insensitively, nullability exactly; order and
   types are not compared — and fails with `LoadError` naming every missing
-  column, unexpected column and nullability mismatch. Changing an `append` or
-  `upsert` table (columns, types, nullability, key or mode) needs a new table
-  name (`_v2`) under a new contract; continuo rejects the release otherwise.
-  Adding a nullable column is no exception: the existing rows cannot be
-  backfilled.
+  column, unexpected column and nullability mismatch. So a contract that changes
+  the columns, types or nullability of an `append` or `upsert` table needs the
+  table changed too, or a new table with all its rows: a run never changes it. A
+  new nullable column is no exception. A release check lists each column
+  that differs (see
+  [What a release changes in an incremental table](#what-a-release-changes-in-an-incremental-table)),
+  and continuo warns of it. It does not compare the nullability.
 - The installed engine must support the mode; all three shipped adapters do.
   A bring-your-own adapter declares `AppendCapable` / `UpsertCapable` from
   `continuo-engine-contract` (and can run its conformance suite); without them
@@ -980,45 +983,52 @@ with it.
 | a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 10 lines at most, as above: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns`, `warnings` and `column_changes` |
 | a missing or malformed input, SQL that `write_empty_sql` refuses because it is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
-### What a release changes in a table that keeps its rows
+### What a release changes in an incremental table
 
-The table of a dbt incremental model, and the one of a Python node that appends or
-upserts, keeps its rows from run to run. It keeps its old columns and types too when
-the node's code changes, so a run of the new code can fail on it. The empty table in
-the candidate schema is what a new table would look like. `read_columns` (a dbt
-model) and `build_from_columns` (a Python node) compare it with production's table
-when `PROD_SCHEMA` is set. continuo sets it for a node that keeps its rows alone. A
-snapshot is never compared.
+An incremental table is the one of a dbt incremental model, or of a Python node that
+appends or upserts. It keeps its rows from run to run, and its old columns and types
+too when the node's code changes, so a run of the new code can fail on it. The empty
+table in the candidate schema is what a new table would look like. `read_columns` (a
+dbt model) and `build_from_columns` (a Python node) compare it with production's table
+when `PROD_SCHEMA` is set, which continuo does for these nodes alone. The table of a
+dbt snapshot is never compared.
 
-Nothing is compared when production holds no table of that name, or a view has the
-name: dbt drops such a view and creates the table new. The order of the columns is no
-difference, and neither is whether a column may be empty.
+Nothing is compared when the login sees no table of that name in production. In the
+place of a dbt model's table, production can have a view, because the model was one
+until now. dbt drops it and creates the table new, so nothing is compared either. A
+materialized view, or a view in the place of a Python node's table, is compared like a
+table: no run drops it. The order of the columns is no difference, and neither is
+whether a column may be empty.
 
 The block lists each column that differs in `column_changes`, a list of
-`{name, change, production_type, release_type, in_place}`:
+`{name, kind, production_type, release_type, in_place}`:
 
-| `change` | Example | `in_place`: Postgres | Trino (Iceberg) | DuckDB (DuckLake) |
+| `kind` | Example | `in_place`: Postgres | Trino (Iceberg) | DuckDB (DuckLake) |
 |---|---|---|---|---|
 | `wider`: the new type holds every value of the old one | `varchar(2)` to `varchar(10)` | yes | keeps no text size, so nothing differs | the same |
 | | `decimal(5,2)` to `decimal(12,2)` | yes | yes | yes |
+| | `decimal(12,2)` to `decimal(38,2)`, from at most 18 digits to more | yes | no | yes |
 | | `decimal(5,2)` to `decimal(14,4)` | no | no | yes |
-| | `integer` to `bigint`, `real` to `double` | no | yes | yes |
+| | `integer` to `bigint` | no | yes | yes |
+| | `real` to `double` | no | no | yes |
 | `smaller`: the old type holds every value of the new one | `decimal(12,2)` to `decimal(5,2)` | no | no | no |
-| `retyped`: neither does | `integer` to `varchar(20)`, `decimal(12,2)` to `decimal(12,4)` | no | no | no |
+| `retyped`: every other change of the type | `integer` to `varchar(20)`, `decimal(12,2)` to `decimal(12,4)`, `date` to `timestamp`, a field of a struct | no | no | no |
 | `added`: production has no such column | | no | no | no |
 | `removed`: the release has no such column | | no | no | no |
 
 - `in_place` says whether the warehouse gives production's column the new type without
-  writing a row again. The adapter answers it (`TypeComparison.changes_in_place`), and
-  may always answer no.
+  writing a row again, and still answers every query of the table at once. The adapter
+  answers it (`TypeComparison.changes_in_place`), and may always answer no.
 - `name` is the column as production's table spells it. Columns are matched by their
-  exact name, then whatever the letter case.
+  exact name, and on Trino and DuckDB then whatever the letter case. On Postgres `Code`
+  and `code` are two columns.
 - A type is its short name, such as `varchar(10)`, which an `ALTER TABLE` takes too, or
-  the warehouse's own name for a type with no size. It is empty on the side that has no
-  such column.
+  the warehouse's own name for a type that has none, such as `date` or a struct. A name
+  over 200 characters is cut, around the place where the two types differ. It is empty on
+  the side that has no such column.
 - The op never fails on a difference: continuo decides what a change needs. It fails,
   with exit 1 and `could not look up <schema>.<table>: ...`, when the warehouse does not
-  answer.
+  answer, or cannot load production's table.
 - A list over 56 KiB, about 400 columns, holds the first ones, each with `in_place`
   false: continuo changes a table only when it knows every change. The log says so, and
   names each column.

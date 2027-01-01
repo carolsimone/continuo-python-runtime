@@ -23,6 +23,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     UpsertCapable,
     WarehouseAdapter,
 )
+from continuo_engine_contract.sizes import ColumnType  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
     ViewDefinition,
@@ -207,15 +208,14 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparis
         ensure_single_read(sql, dialect="duckdb")
         return self._gateway.query_columns(sql)
 
-    def changes_in_place(self, old: str, new: str) -> bool:
+    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
         """A larger number, with more decimals too, a larger integer, and float to double.
 
         Only DuckLake's catalog changes: a file written before is read with the new type. DuckLake
         also makes an integer a decimal and a date a timestamp. The answer for those is no: another
         kind of type is another column for a release check, on every engine.
         """
-        was, now = self.column_type(old), self.column_type(new)
-        return was is not None and now is not None and now.holds(was)
+        return True
 
     def is_view(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` is a view: it has columns, and is no table."""

@@ -1,8 +1,8 @@
-"""What a release changes in the table of a node that keeps its rows: one entry for each column that differs."""
+"""What a release changes in an incremental table: one entry for each column that differs."""
 import pytest
 
 from continuo_engine_contract.port import LiveColumn, TypeComparison
-from continuo_python_runtime.validation.table_changes import ColumnChange, changed_columns
+from continuo_python_runtime.validation.table_changes import CandidateSchema, ColumnChange, changed_columns
 
 CANDIDATE = "_candidate_rel_1"
 
@@ -15,19 +15,19 @@ class _Engine(TypeComparison):
     def table_columns(self, schema, table):
         raise AssertionError("the columns are given")
 
-    has_rows = query_columns = is_view = table_columns
+    has_rows = query_columns = table_columns
 
-    def changes_in_place(self, old, new):
-        return (old, new) == ("character varying(2)", "character varying(10)")
+    def _changes_in_place(self, old, new):
+        return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
 
 
 def _columns(types):
     return [LiveColumn(name, True, data_type) for name, data_type in types.items()]
 
 
-def _changed(production, built, tables=()):
+def _changed(production, built, tables=(), engine="postgres"):
     """Each side maps a column's name to the type the engine gives it."""
-    return changed_columns(_Engine(), _columns(production), _columns(built), CANDIDATE, tables)
+    return changed_columns(_Engine(), engine, _columns(production), _columns(built), CandidateSchema(CANDIDATE, tables))
 
 
 @pytest.mark.parametrize(("production", "built", "expected"), [
@@ -81,17 +81,16 @@ def test_new_and_removed_columns_are_named():
     ]
 
 
-def test_a_column_is_matched_by_its_exact_name_first_and_then_whatever_its_letter_case():
-    # trino gives every name in lower case, and postgres can hold two names that differ only in case
-    assert _changed(
-        {"CODE": "integer", "Code": "bigint", "total": "numeric(5,2)"},
-        {"Total": "numeric(5,2)", "Code": "bigint", "code": "date"},
-    ) == [ColumnChange("CODE", "retyped", "integer", "date")]
+def test_a_name_in_another_letter_case_is_another_column_on_postgres():
+    # A run writes the column "code" there, and the table with the column "Code" refuses it.
+    assert _changed({"id": "bigint", "Code": "integer"}, {"id": "bigint", "code": "integer"}) == [
+        ColumnChange("code", "added", "", "integer"), ColumnChange("Code", "removed", "integer", ""),
+    ]
 
 
-def test_a_column_of_each_side_is_matched_once():
-    assert _changed({"code": "integer"}, {"Code": "integer", "CODE": "integer"}) == [
-        ColumnChange("CODE", "added", "", "integer")
+def test_a_name_in_another_letter_case_is_the_same_column_on_duckdb():
+    assert _changed({"Code": "INTEGER", "total": "DECIMAL(5,2)"}, {"code": "BIGINT", "Total": "DECIMAL(5,2)"}, engine="duckdb") == [
+        ColumnChange("Code", "wider", "integer", "bigint")
     ]
 
 
@@ -103,21 +102,64 @@ def test_duckdbs_name_of_an_unnamed_column_is_read_in_the_schema_of_production()
             f"max(lake.{CANDIDATE}.orders.id)": "BIGINT", f"min(lake.{CANDIDATE}.refunds.id)": "HUGEINT",
             "count_star()": "BIGINT", f"sum(lake.{CANDIDATE}.orders.amount)": "DECIMAL(38,2)",
         },
-        [("analytics", "orders"), ("My-Sales", "refunds")],
+        [("analytics", "orders"), ("My-Sales", "refunds")], "duckdb",
     ) == [
         ColumnChange('min(lake."My-Sales".refunds.id)', "wider", "bigint", "hugeint"),
         ColumnChange("sum(lake.analytics.orders.amount)", "added", "", "decimal(38,2)"),
     ]
 
 
+def test_duckdbs_name_of_an_unnamed_column_keeps_the_letter_case_the_sql_gives_the_table():
+    # continuo lists every table in lower case
+    assert _changed(
+        {'max(lake.analytics.Orders.id)': "BIGINT", 'max(lake.analytics."Daily Orders".id)': "BIGINT"},
+        {f"max(lake.{CANDIDATE}.Orders.id)": "BIGINT", f'max(lake.{CANDIDATE}."Daily Orders".id)': "BIGINT"},
+        [("analytics", "orders"), ("analytics", "daily orders")], "duckdb",
+    ) == []
+
+
 def test_a_table_whose_name_starts_with_anothers_keeps_its_own_schema():
     assert _changed(
-        {"max(lake.sales.orders_daily.id)": "BIGINT"}, {f"max(lake.{CANDIDATE}.orders_daily.id)": "BIGINT"},
-        [("analytics", "orders"), ("sales", "orders_daily")],
+        {"max(lake.sales.orders_daily.id)": "BIGINT", 'max(lake.sales."orders-new".id)': "BIGINT"},
+        {f"max(lake.{CANDIDATE}.orders_daily.id)": "BIGINT", f'max(lake.{CANDIDATE}."orders-new".id)': "BIGINT"},
+        [("analytics", "orders"), ("sales", "orders_daily"), ("sales", "orders-new")], "duckdb",
     ) == []
 
 
 def test_a_quote_in_a_name_is_a_part_of_it():
-    assert _changed({'a"b': "integer"}, {"ab": "integer"}) == [
+    assert _changed({'a"b': "INTEGER"}, {"ab": "INTEGER"}, engine="duckdb") == [
         ColumnChange("ab", "added", "", "integer"), ColumnChange('a"b', "removed", "integer", ""),
     ]
+
+
+@pytest.mark.parametrize(("production", "built"), [
+    ("analytics.orders", f"{CANDIDATE}.orders"),
+    ("analytics.orders[]", f"{CANDIDATE}.orders[]"),
+    ('"My-Sales"."Refunds"', f'{CANDIDATE}."Refunds"'),
+    ("orders", f"{CANDIDATE}.orders"),  # the schema is on the login's search path
+])
+def test_the_row_of_a_table_is_one_type_in_both_schemas(production, built):
+    # postgres has a type for the rows of each table, so `select o as whole_order from orders o` has one
+    tables = [("analytics", "orders"), ("My-Sales", "Refunds")]
+    assert _changed({"whole_order": production}, {"whole_order": built}, tables) == []
+
+
+def test_the_type_of_another_tables_row_is_shown_in_the_schema_of_production():
+    assert _changed({"o": "analytics.orders"}, {"o": f"{CANDIDATE}.refunds"}, [("sales", "refunds")]) == [
+        ColumnChange("o", "retyped", "analytics.orders", "sales.refunds")
+    ]
+
+
+def test_a_long_type_is_shown_around_the_place_where_it_differs():
+    def payload(type_of_the_last):
+        fields = [f"field_{i} INTEGER" for i in range(900)] + [f"last {type_of_the_last}", *(f"more_{i} DATE" for i in range(90))]
+        return f"STRUCT({', '.join(fields)})"
+
+    change, added = _changed(
+        {"payload": payload("INTEGER")}, {"payload": payload("VARCHAR"), "other": payload("DATE")}, engine="duckdb"
+    )
+    assert change.kind == "retyped" and "last INTEGER, more_0 DATE" in change.production_type
+    assert "last VARCHAR, more_0 DATE" in change.release_type
+    assert added.release_type.startswith("STRUCT(field_0 INTEGER, field_1 INTEGER")
+    for shown in (change.production_type, change.release_type, added.release_type):
+        assert len(shown) < 250 and shown.endswith("...")

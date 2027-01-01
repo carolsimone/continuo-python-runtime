@@ -11,7 +11,7 @@ import contextlib
 import dataclasses
 import logging
 import socket
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal
 
 import pyarrow as pa
 import pytest
@@ -312,6 +312,8 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
     def value_of(self, value, row):
         if isinstance(value, exp.Sum):
             value = value.this
+        if isinstance(value.this, exp.Cast):
+            value.this.replace(exp.Literal.string(str(self.value_of(value.this, row))))
         text = row[value.name] if isinstance(value.this, exp.Column) else value.this.name
         wanted = column_type(self.type_of(value))
         if wanted.kind is TypeKind.INTEGER:
@@ -335,8 +337,8 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         if value is None or held.size is None:
             return value
         if held.kind is TypeKind.NUMBER:
-            value = value.quantize(Decimal(1).scaleb(-held.decimals), rounding=ROUND_HALF_UP)
-            fits = abs(value) < Decimal(10) ** (held.size - held.decimals)
+            value = value.quantize(Decimal(1).scaleb(-held.decimals), ROUND_HALF_UP, Context(prec=held.size + 1))
+            fits = value.copy_abs() < Decimal(10) ** (held.size - held.decimals)  # abs() rounds to 28 digits
         elif held.kind is TypeKind.FLOAT:
             fits = held.size == 64 or abs(value) < 2.0 ** 128
         else:
@@ -348,9 +350,13 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
     def is_view(self, schema, table):
         return (schema, table) in self.views
 
-    def changes_in_place(self, old, new):
-        was, now = column_type(old), column_type(new)
-        return was.kind in (TypeKind.TEXT, TypeKind.NUMBER) and now.holds(was) and was.decimals == now.decimals
+    def table_columns(self, schema, table):
+        if (schema, table) in self.view_columns:
+            return [LiveColumn(name, True, "text") for name in self.view_columns[(schema, table)]]
+        return super().table_columns(schema, table)
+
+    def _changes_in_place(self, old, new):
+        return old.kind in (TypeKind.TEXT, TypeKind.NUMBER) and old.decimals == new.decimals
 
     def change_type(self, schema, table, column, new):
         """Change the type in the catalog alone where that is enough, else write every row again."""
@@ -361,6 +367,10 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         if not _SizedWarehouse.changes_in_place(self, old, new):
             held["rows"] = self._rows_of(columns, held["rows"])
         held["columns"] = columns
+
+    def count_equal(self, schema, table, column, value):
+        (wanted,) = self.fetch(f"SELECT {value} AS v").to_pylist()
+        return sum(row[column] == wanted["v"] for row in self.tables[(schema, table)]["rows"])
 
 
 class _RemoteWarehouse(_SizedWarehouse):
@@ -391,6 +401,9 @@ class TestMemoryTypeComparison(_ReadsMemory, TypeComparisonConformance):
 
     def change_type(self, adapter, schema, table, column, new):
         adapter.change_type(schema, table, column, new)
+
+    def count_equal(self, adapter, schema, table, column, value):
+        return [adapter.count_equal(schema, table, column, value)]
 
     @pytest.fixture
     def adapter(self):
@@ -455,7 +468,28 @@ def test_the_suite_catches_a_change_that_is_said_to_write_no_row_again_and_does(
         except AssertionError as exc:
             assert "changes_in_place says yes" in str(exc)
             caught.add(name)
-    assert set(TYPE_CHANGES) - caught == {"a longer text", "a text that loses its size", "a larger number"}
+    assert set(TYPE_CHANGES) - caught == {
+        "a longer text", "a text that loses its size", "a larger number", "a number of more than 18 digits",
+    }
+
+
+class _RowLosingWarehouse(_SizedWarehouse):
+    """Reads the type of a column from the notes it made of the rows, and no change updates those."""
+
+    def change_type(self, schema, table, column, new):
+        super().change_type(schema, table, column, new)
+        self.changed = (schema, table)
+
+    def count_equal(self, schema, table, column, value):
+        if (schema, table) == self.changed:
+            raise TypeError("the smallest value of a file is no longer of the column's type")
+        return super().count_equal(schema, table, column, value)
+
+
+def test_the_suite_catches_a_change_in_place_after_which_no_query_finds_a_row_by_the_column():
+    case = TestMemoryTypeComparison().test_a_change_in_place_keeps_the_rows_and_writes_none_again
+    with pytest.raises(AssertionError, match="no longer finds them by the column"):
+        case(_RowLosingWarehouse(), "conf", TYPE_CHANGES["a larger number"])
 
 
 class _ViewBlindWarehouse(_SizedWarehouse):

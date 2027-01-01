@@ -561,8 +561,8 @@ _STORED = {
 class TypeChange:
     """A column's type before and after a change, as SQL names both.
 
-    *value* is one of the largest the old type holds. *wanted* is one that only the new type
-    holds, and None where the new type holds no more than the old one.
+    *value* is one that the old type holds. *wanted* is one that only the new type holds, and None
+    where the new type holds no more than the old one.
     """
 
     old: str
@@ -575,6 +575,9 @@ TYPE_CHANGES: dict[str, TypeChange] = {
     "a longer text": TypeChange("VARCHAR(2)", "VARCHAR(10)", "'ab'", "'abcdefghij'"),
     "a text that loses its size": TypeChange("VARCHAR(2)", "VARCHAR", "'ab'", f"'{_LONG_TEXT}'"),
     "a larger number": TypeChange("DECIMAL(5,2)", "DECIMAL(12,2)", "999.99", "9999999999.99"),
+    "a number of more than 18 digits": TypeChange(
+        "DECIMAL(12,2)", "DECIMAL(38,2)", "9999999999.99", "999999999999999999999999999999999999.99"
+    ),
     "a number with more decimals": TypeChange("DECIMAL(5,2)", "DECIMAL(14,4)", "999.99", "9999999999.9999"),
     "an integer that becomes a bigint": TypeChange("INTEGER", "BIGINT", "2147483647", "9223372036854775807"),
     "a real that becomes a double": TypeChange("REAL", "DOUBLE PRECISION", "1.5", "1.7976931348623157e308"),
@@ -593,12 +596,13 @@ class TypeComparisonConformance(ConformanceBase):
     takes one read query and nothing else, and tells a query that only another session can
     read from a warehouse that is gone. A type fits in a column exactly when the engine
     stores the type's largest value there unchanged, and ``cast_cuts_text`` says what a cast
-    does. A change that ``changes_in_place`` names is made in a table with rows: it keeps them
-    and writes none of them again. ``is_view`` tells a view from a table. The class also takes the
-    fixtures of :class:`StartupConformance`.
+    does. A change that ``changes_in_place`` names is made in a table with rows: it keeps them,
+    writes none of them again, and a query still finds them by the changed column. ``is_view``
+    tells a view from a table. The class also takes the fixtures of :class:`StartupConformance`.
 
-    An adapter's suite supplies :meth:`storage_of`, and overrides :meth:`insert_row` and
-    :meth:`change_type` when its engine writes those statements in another way.
+    An adapter's suite supplies :meth:`storage_of`, and overrides :meth:`insert_row`,
+    :meth:`change_type` and :meth:`count_equal` when its engine writes those statements in
+    another way.
     """
 
     def storage_of(self, adapter: Any, schema: str, table: str) -> Any:
@@ -612,6 +616,14 @@ class TypeComparisonConformance(ConformanceBase):
     def change_type(self, adapter: Any, schema: str, table: str, column: str, new: str) -> None:
         """Give a column of ``schema.table`` the type *new*."""
         adapter.fetch(f"ALTER TABLE {quote(schema)}.{quote(table)} ALTER COLUMN {quote(column)} SET DATA TYPE {new}")
+
+    def count_equal(self, adapter: Any, schema: str, table: str, column: str, value: str) -> list[int]:
+        """How many rows of ``schema.table`` hold *value*, as SQL, in *column*: by a filter and by a join."""
+        source = f"{quote(schema)}.{quote(table)} t"
+        return [adapter.fetch(f"SELECT COUNT(*) AS {quote('n')} FROM {source} {found_by}").to_pylist()[0]["n"] for found_by in (
+            f"WHERE t.{quote(column)} = {value}",
+            f"JOIN (SELECT {value} AS {quote('w')}) o ON t.{quote(column)} = o.{quote('w')}",
+        )]
 
     def test_query_columns_gives_the_columns_of_a_table_built_from_the_query(self, adapter, schema):
         sql = (
@@ -747,16 +759,22 @@ class TypeComparisonConformance(ConformanceBase):
 
     def _types_of(self, adapter: Any, schema: str, change: TypeChange) -> list[str]:
         """What the engine calls both types of *change* in a table that has them."""
+        return [self._type_in_a_table(adapter, schema, type_) for type_ in (change.old, change.new)]
+
+    def _type_in_a_table(self, adapter: Any, schema: str, type_: str) -> str:
+        """What the engine calls *type_*, as SQL names it, in a table that has a column of it."""
         adapter.ensure_schema(schema)
-        types = []
-        for type_ in (change.old, change.new):
-            table = f"conf_{uuid.uuid4().hex[:12]}"
-            adapter.build_empty_from_sql(schema, table, f"SELECT CAST(NULL AS {type_}) AS {quote('v')}")
-            types.append(adapter.table_columns(schema, table)[0].data_type)
-        return types
+        table = f"conf_{uuid.uuid4().hex[:12]}"
+        adapter.build_empty_from_sql(schema, table, f"SELECT CAST(NULL AS {type_}) AS {quote('v')}")
+        return str(adapter.table_columns(schema, table)[0].data_type)
 
     def done_in_place(self, adapter: Any, schema: str, change: TypeChange) -> bool:
-        """Whether the engine makes *change* in a table with rows, keeps them, and writes none of them again."""
+        """Whether the engine makes *change* in a table with rows, keeps and still finds them, and writes none of them again.
+
+        An engine notes the smallest and the largest value of a column beside the rows, and reads
+        them to find a row. A change that leaves those notes unreadable breaks every query that
+        filters or joins on the column, and a query of all rows does not show it.
+        """
         _, new = self._types_of(adapter, schema, change)
         table = f"conf_{uuid.uuid4().hex[:12]}"
         row = f"SELECT CAST({change.value} AS {change.old}) AS {quote('v')}"
@@ -775,19 +793,42 @@ class TypeComparisonConformance(ConformanceBase):
             raise AssertionError(f"the column is {adapter.table_columns(schema, table)[0].data_type!r} and not {new!r}")
         if self.storage_of(adapter, schema, table) != stored or self.read_rows(adapter, schema, table, ["v"]) != rows:
             return False
+
+        def finds_the_rows() -> bool:
+            value = f"CAST(CAST({change.value} AS {change.old}) AS {change.new})"
+            try:
+                return set(self.count_equal(adapter, schema, table, "v", value)) == {len(rows)}
+            except Exception:  # each driver raises its own error
+                return False
+
+        if not finds_the_rows():
+            return False
         if change.wanted is not None:
             self.insert_row(adapter, schema, table, f"SELECT CAST({change.wanted} AS {change.new}) AS {quote('v')}")
             held = self.read_rows(adapter, schema, table, ["v"])
             if len(held) != len(rows) + 1 or len(set(held)) != 2:
                 raise AssertionError(f"the changed column holds {set(held)} after {change.wanted} was added")
-        return True
+        return finds_the_rows()
 
     @pytest.mark.parametrize("change", TYPE_CHANGES.values(), ids=TYPE_CHANGES)
     def test_a_change_in_place_keeps_the_rows_and_writes_none_again(self, adapter, schema, change):
         """An adapter may always answer no: continuo then builds a new table."""
         if self.need_of(adapter, schema, change) == "in place" and not self.done_in_place(adapter, schema, change):
             raise AssertionError(f"changes_in_place says yes to {change.old} -> {change.new}, "
-                                 "and the engine refuses it, loses a value or writes the rows again")
+                                 "and the engine refuses it, loses a value, writes the rows again "
+                                 "or no longer finds them by the column")
+
+    @pytest.mark.parametrize("name", sorted({name for change in TYPE_CHANGES.values() for name in (change.old, change.new)}))
+    def test_the_engine_takes_the_short_name_of_a_type_for_the_type(self, adapter, schema, name):
+        """continuo shows a type by this name, and gives it to an ``ALTER TABLE``."""
+        self.expect_the_short_name_taken(adapter, schema, name)
+
+    def expect_the_short_name_taken(self, adapter: Any, schema: str, name: str) -> None:
+        """AssertionError unless the engine reads ``str(column_type(...))`` of the type *name* as the same type."""
+        given = self._type_in_a_table(adapter, schema, name)
+        short = str(adapter.column_type(given))
+        if (read := self._type_in_a_table(adapter, schema, short)) != given:
+            raise AssertionError(f"the short name of {given!r} is {short!r}, which the engine reads as {read!r}")
 
     def test_is_view_tells_a_view_from_a_table(self, adapter, schema):
         table = self.new_table(adapter, schema, COLUMNS)
@@ -796,6 +837,9 @@ class TypeComparisonConformance(ConformanceBase):
         answers = [adapter.is_view(schema, name) for name in (table, view.name, "conf_missing")]
         if answers != [False, True, False]:
             raise AssertionError(f"is_view says {answers} of a table, a view and a name that nothing has")
+        columns = sorted(column.name for column in adapter.table_columns(schema, view.name))
+        if columns != sorted(column["name"] for column in COLUMNS):
+            raise AssertionError(f"table_columns reports {columns} of a view of the table {table}")
 
 
 def _require_fit(adapter: Any, given: str, held: str, fit: Fit) -> None:

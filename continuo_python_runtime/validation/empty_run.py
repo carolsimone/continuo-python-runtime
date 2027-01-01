@@ -64,7 +64,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 from continuo_python_runtime.validation.candidate_inputs import candidate_tables, read_local_file
 from continuo_python_runtime.validation.candidate_sql import move_to_candidate_schema, split_last_semicolon
 from continuo_python_runtime.validation.contract_fit import Comparison, compare
-from continuo_python_runtime.validation.table_changes import changes_to_production
+from continuo_python_runtime.validation.table_changes import CandidateSchema, changes_to_production
 from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
@@ -165,7 +165,7 @@ def _copy_if_exists(env: Mapping[str, str], discover: Discover) -> dict[str, Any
     schema, table = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "TABLE_NAME")
     prod_schema = _required(env, "PROD_SCHEMA")
 
-    def _copy(adapter: Any) -> dict[str, Any]:
+    def _copy(_engine: str, adapter: Any) -> dict[str, Any]:
         if live_columns(adapter, prod_schema, table) is None:
             logger.info("%s.%s does not exist yet: nothing to copy", prod_schema, table)
             return {"copied": False}
@@ -188,9 +188,9 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
     schema, table = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "TABLE_NAME")
     sql = read_local_file(env, "EMPTY_SQL_PATH") if env.get("EMPTY_SQL_PATH") else None
     prod_schema = env.get("PROD_SCHEMA", "")
-    tables = candidate_tables(env) if prod_schema else []
+    candidate = CandidateSchema(schema, candidate_tables(env) if prod_schema else [])
 
-    def _read(adapter: Any) -> tuple[list[LiveColumn], Comparison, list[dict[str, Any]]]:
+    def _read(engine: str, adapter: Any) -> tuple[list[LiveColumn], Comparison, list[dict[str, Any]]]:
         columns = live_columns(adapter, schema, table)
         if columns is None:
             raise _Failed(
@@ -199,7 +199,9 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
                 "table_not_built",
             )
         found = Comparison({}, {}) if sql is None else _compared(adapter, table, sql, columns)
-        changes = changes_to_production(adapter, prod_schema, schema, table, tables, columns) if prod_schema else []
+        if not prod_schema:
+            return columns, found, []
+        changes = changes_to_production(adapter, engine, prod_schema, candidate, table, columns, drops_a_view=True)
         return columns, found, changes
 
     columns, found, changes = _signed_in(env, discover, _read)
@@ -257,8 +259,8 @@ def _limit_and_log_the_rest(table: str, said: Mapping[str, str]) -> list[str]:
     return [*shown, f"{table}: {len(others)} more columns like these: {names}"]
 
 
-def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[Any], T]) -> T:
-    """What *do* returns for an adapter signed in to the warehouse, which is closed after it."""
+def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[str, Any], T]) -> T:
+    """What *do* returns for the engine's name and its adapter, signed in to the warehouse and closed after it."""
     engine, adapter_cls = discover_and_check_env(env, discover)
     if not issubclass(adapter_cls, TableIntrospection):
         raise InputError(f"the {engine!r} adapter cannot read a table's columns (table_columns)")
@@ -267,6 +269,6 @@ def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[Any]
     except Exception as exc:
         raise _Failed(f"warehouse_unreachable: {first_line(exc)}", "warehouse_unreachable") from exc
     try:
-        return do(adapter)
+        return do(engine, adapter)
     finally:
         close_quietly(adapter)

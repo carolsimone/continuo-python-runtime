@@ -60,7 +60,8 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
 
 ``CANDIDATE_TABLES`` is a JSON array of ``[schema, table]`` pairs: the node's
 upstreams that the release check built in the candidate schema. It is required by
-``build_from_sql``, ``check_binds`` and ``build_from_columns``, and may be ``[]``.
+``build_from_sql``, ``check_binds`` and ``build_from_columns``, and by ``read_columns``
+beside ``PROD_SCHEMA``, and may be ``[]``.
 The node's SQL, and each read of a spec, must be one read query in which the schema
 of each listed table is found; anything else, and a dbt test that ends in a ``;``, is
 refused with exit 2 before the warehouse is connected. The SQL is the node's own,
@@ -109,7 +110,7 @@ from continuo_python_runtime.validation.candidate_sql import (
     move_to_candidate_schema,
     split_last_semicolon,
 )
-from continuo_python_runtime.validation.table_changes import changes_to_production
+from continuo_python_runtime.validation.table_changes import CandidateSchema, changes_to_production
 
 logger = logging.getLogger("validation_runner")
 
@@ -399,8 +400,10 @@ def main() -> None:
                 for read_sql in reads:
                     adapter.check_binds(read_sql)
                 adapter.build_empty_from_columns(schema, table, spec["output_columns"], config)
-                changes = changes_to_production(adapter, prod_schema, schema, table, tables) if prod_schema else []
-                fields = {"column_changes": changes}
+                candidate = CandidateSchema(schema, tables)
+                fields = {"column_changes": (
+                    changes_to_production(adapter, engine, prod_schema, candidate, table) if prod_schema else []
+                )}
             else:
                 assert prod_schema is not None, "prod_schema must be set for build_from_prod"
                 adapter.build_empty_from_prod(schema, prod_schema, table)

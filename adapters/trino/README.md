@@ -110,12 +110,21 @@ every other failure.
 
 ## A new type for a column in place
 
-`changes_in_place(old, new)` is true for a larger number with the same decimals
-(`decimal(5,2)` to `decimal(12,2)`), for `integer` to `bigint` and for `real` to
-`double`: the changes Iceberg allows. Only the table's metadata changes, and a file
-written before is read with the new type. Iceberg refuses every other change.
+`changes_in_place(old, new)` is true for `integer` to `bigint`, and for a larger number with
+the same decimals when both have at most 18 digits (`decimal(5,2)` to `decimal(12,2)`) or both
+have more (`decimal(20,2)` to `decimal(38,2)`). Only the table's metadata changes, and a file
+written before is read with the new type.
 
-`is_view(schema, table)` reads `information_schema.tables`.
+Iceberg allows two more, and the answer for them is no: `real` to `double`, and a number that
+goes from at most 18 digits to more (`decimal(12,2)` to `decimal(38,2)`). Trino makes the
+change, and a query of all rows works. But every query that filters or joins on the column
+then fails with `Error processing metadata for table ...`, because Trino reads the smallest
+and the largest value that Iceberg keeps for each file as the new type. For a number this lasts
+until the next write, and for a `real` in a Parquet file as long as the file is there (seen
+with Trino 483). Iceberg refuses every other change.
+
+`is_view(schema, table)` reads `information_schema.tables`, which lists a materialized view as
+a table.
 
 ## Dependents of a table
 

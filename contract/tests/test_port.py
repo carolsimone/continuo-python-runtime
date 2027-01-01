@@ -217,7 +217,7 @@ def test_capabilities_declare_exactly_their_own_abstract_methods():
     assert TableIntrospection.__abstractmethods__ == frozenset({"table_columns", "has_rows"})
     assert AppendCapable.__abstractmethods__ == frozenset({"table_columns", "has_rows", "append"})
     assert UpsertCapable.__abstractmethods__ == frozenset({"table_columns", "has_rows", "_upsert"})
-    assert TypeComparison.__abstractmethods__ == frozenset({"table_columns", "has_rows", "query_columns", "is_view"})
+    assert TypeComparison.__abstractmethods__ == frozenset({"table_columns", "has_rows", "query_columns"})
 
 
 def test_a_partially_implemented_append_capability_cannot_be_instantiated():
@@ -280,9 +280,6 @@ class _OwnTypeNames(TypeComparison):
     def query_columns(self, sql):
         return []
 
-    def is_view(self, schema, table):
-        return False
-
     def column_type(self, data_type):
         return super().column_type("double" if data_type == "FLOAT" else data_type)
 
@@ -294,9 +291,29 @@ def test_an_adapter_reads_the_shipped_engines_type_names_and_can_give_its_own():
     assert adapter.column_type("VARIANT") is None
 
 
-def test_an_adapter_that_says_nothing_changes_no_type_in_place():
-    """No is always a right answer: continuo then fills a new table."""
+def test_an_adapter_that_says_nothing_changes_no_type_in_place_and_knows_no_view():
+    """No is always a safe answer: continuo then fills a new table."""
     assert not _OwnTypeNames().changes_in_place("VARCHAR(2)", "VARCHAR(10)")
+    assert not _OwnTypeNames().is_view("analytics", "orders")
+
+
+class _ChangesAll(_OwnTypeNames):
+    """An engine that makes each change it is asked about in place."""
+
+    def _changes_in_place(self, old, new):
+        return True
+
+
+@pytest.mark.parametrize(("old", "new", "asked"), [
+    ("VARCHAR(2)", "VARCHAR(10)", True),
+    ("FLOAT", "DOUBLE", True),  # both have 8 bytes here
+    ("VARCHAR(10)", "VARCHAR(2)", False),
+    ("DECIMAL(12,2)", "DECIMAL(12,4)", False),
+    ("INTEGER", "VARCHAR(20)", False),
+    ("DATE", "TIMESTAMP", False),
+])
+def test_an_engine_is_only_asked_about_a_type_that_holds_every_value_of_the_old_one(old, new, asked):
+    assert _ChangesAll().changes_in_place(old, new) is asked
 
 
 class _PortOnly(WarehouseAdapter):

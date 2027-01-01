@@ -444,20 +444,20 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(empt
     prod, candidate, _ = empty_run_schemas
     execute = _execute
     execute(
-        f'CREATE TABLE "{prod}"."kept" ('
+        f'CREATE TABLE "{prod}"."payments" ('
         "code varchar(2), label varchar(10), amount decimal(5,2), ratio decimal(5,2), n integer, "
         "rate real, small decimal(12,2), kind integer, day date, gone integer"
         ")"
     )
-    execute(f"INSERT INTO \"{prod}\".\"kept\" VALUES ('IT', 'a label', 1.50, 2.50, 7, 0.5, 9.99, 3, date '2026-10-08', 1)")
+    execute(f"INSERT INTO \"{prod}\".\"payments\" VALUES ('IT', 'a label', 1.50, 2.50, 7, 0.5, 9.99, 3, date '2026-10-08', 1)")
     execute(
-        f'CREATE TABLE "{candidate}"."kept" ('
+        f'CREATE TABLE "{candidate}"."payments" ('
         "fresh decimal(12,2), day date, kind varchar(20), small decimal(5,2), "
         "rate double precision, n bigint, ratio decimal(14,4), amount decimal(12,2), label text, "
         "code varchar(10)"
         ")"
     )
-    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "kept", "CANDIDATE_TABLES": "[]"}
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments", "CANDIDATE_TABLES": "[]"}
 
     code, block = _empty_run("read_columns", **node)
     assert code == 0 and block["status"] == "success" and block["warnings"] == []
@@ -476,10 +476,51 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(empt
     ])
 
     # No change when production has no table of the name, a view of it, or a table with the same columns.
-    execute(f'DROP TABLE "{prod}"."kept" CASCADE')
+    execute(f'DROP TABLE "{prod}"."payments" CASCADE')
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
-    execute(f'CREATE VIEW "{prod}"."kept" AS SELECT 1 AS id')
+    execute(f'CREATE VIEW "{prod}"."payments" AS SELECT 1 AS id')
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
-    execute(f'DROP VIEW "{prod}"."kept"')
-    execute(f'CREATE TABLE "{prod}"."kept" AS SELECT * FROM "{candidate}"."kept"')
+    execute(f'DROP VIEW "{prod}"."payments"')
+    execute(f'CREATE TABLE "{prod}"."payments" AS SELECT * FROM "{candidate}"."payments"')
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
+
+
+def test_read_columns_takes_a_name_in_another_letter_case_for_another_column(empty_run_schemas):
+    """It is one on postgres: a run that writes the column "code" fails on a table with the column "Code"."""
+    prod, candidate, _ = empty_run_schemas
+    _execute(f'CREATE TABLE "{prod}"."payments" ("Code" varchar(2))')
+    _execute(f'CREATE TABLE "{candidate}"."payments" (code varchar(2))')
+    code, block = _empty_run(
+        "read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="payments", CANDIDATE_TABLES="[]")
+    assert code == 0
+    assert [(change["name"], change["kind"]) for change in block["column_changes"]] == [("code", "added"), ("Code", "removed")]
+
+
+def test_read_columns_compares_a_materialized_view_which_dbt_does_not_drop(empty_run_schemas):
+    prod, candidate, _ = empty_run_schemas
+    _execute(f'CREATE MATERIALIZED VIEW "{prod}"."payments" AS SELECT 1 AS id')
+    _execute(f'CREATE TABLE "{candidate}"."payments" (id bigint)')
+    code, block = _empty_run(
+        "read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="payments", CANDIDATE_TABLES="[]")
+    assert code == 0 and [change["name"] for change in block["column_changes"]] == ["id"]
+
+
+def test_read_columns_knows_the_type_of_an_upstreams_rows_in_both_schemas(empty_run_schemas, tmp_path):
+    """Postgres gives the rows of each table a type of their own, whose name holds the table's schema."""
+    prod, candidate, _ = empty_run_schemas
+    for schema in (prod, candidate):
+        _execute(f'CREATE TABLE "{schema}"."orders" (id integer, code varchar(2))')
+    sql = f'select o as whole_order, array_agg(o) as all_of_them from "{prod}"."orders" o group by o'
+    _execute(f'CREATE TABLE "{prod}"."payments" AS {sql}')
+    (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
+    node = {
+        "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments",
+        "CANDIDATE_TABLES": json.dumps([[prod, "orders"]]), "EMPTY_SQL_PATH": str(tmp_path / "empty.sql"),
+    }
+    code, _ = _empty_run("write_empty_sql", CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), **node)
+    assert code == 0
+    _execute(f'CREATE TABLE "{candidate}"."payments" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
+
+    code, block = _empty_run("read_columns", **node)
+    assert code == 0 and block["column_changes"] == []
+    assert block["columns"][0]["data_type"] == f"{candidate}.orders"

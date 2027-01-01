@@ -11,7 +11,7 @@ from continuo_engine_contract.sizes import Fit, TypeKind, column_type
     ("text", TypeKind.TEXT, None, None, "text"),
     ("name", TypeKind.TEXT, None, None, "name"),
     ("character(5)", TypeKind.TEXT, 5, None, "char(5)"),
-    ("bpchar", TypeKind.TEXT, None, None, "char"),
+    ("bpchar", TypeKind.TEXT, None, None, "bpchar"),
     ("numeric(12,2)", TypeKind.NUMBER, 12, 2, "decimal(12,2)"),
     ("numeric(3,-2)", TypeKind.NUMBER, 3, -2, "decimal(3,-2)"),
     ("numeric", TypeKind.NUMBER, None, None, "decimal"),
@@ -90,6 +90,7 @@ def test_a_type_fits_when_every_value_does(given, allowed, fit):
     ("varchar(10)", "varchar"),
     ("varchar(10)", "text"),
     ("char(2)", "char(10)"),
+    ("char(10)", "bpchar"),
     ("numeric(5,2)", "numeric(12,2)"),
     ("numeric(5,2)", "numeric(14,4)"),
     ("numeric(12,2)", "numeric(38,2)"),  # a size like any other: the column was declared with it

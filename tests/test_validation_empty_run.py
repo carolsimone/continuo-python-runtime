@@ -253,13 +253,16 @@ def test_a_table_dbt_did_not_build_fails_the_op():
     assert block["columns"] == []
 
 
-def _comparing(built, given=None, *, production=None, view=False, query_error=None, production_error=None):
+def _comparing(
+    built, given=None, *, production=None, view=False, query_error=None, production_error=None, missing_error=None
+):
     """The warehouse holds the table with the columns *built*, and a query gives the columns *given*.
 
     *production*, when given, holds the columns of production's table of the same name, or of the
     *view* that has it. Each maps a column's name to its type. ``cls.asked`` holds each query as it
     was asked, and ``cls.looked_up`` the schema of each table it was asked for. A lookup in
-    production raises *production_error* when it is set.
+    production raises *production_error* when it is set, and a query of a table that the catalog
+    does not list there *missing_error*.
     """
     tables = {SCHEMA: built, **({} if production is None else {"analytics": production})}
     held = {(schema, "orders"): [LiveColumn(n, True, t) for n, t in columns.items()] for schema, columns in tables.items()}
@@ -277,12 +280,14 @@ def _comparing(built, given=None, *, production=None, view=False, query_error=No
 
         def query_columns(self, sql):
             type(self).asked.append(sql)
+            if sql == 'SELECT * FROM "analytics"."orders"' and production is None:
+                raise missing_error or UnreadableQueryError('relation "analytics.orders" does not exist')
             if query_error is not None:
                 raise query_error
             return [QueryColumn(n, t) for n, t in given.items()]
 
-        def changes_in_place(self, old, new):
-            return (old, new) == ("character varying(2)", "character varying(10)")
+        def _changes_in_place(self, old, new):
+            return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
 
         def is_view(self, schema, table):
             return view and schema == "analytics"
@@ -432,10 +437,10 @@ def test_each_column_that_differs_from_productions_table_is_listed_and_fails_not
         code, block = _read_beside_production(cls)
     assert code == 0 and block["status"] == "success" and block["warnings"] == [] and cls.closed == 1
     assert block["column_changes"] == [
-        {"name": "code", "change": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
-        {"name": "total", "change": "wider", "production_type": "integer", "release_type": "bigint", "in_place": False},
-        {"name": "amount", "change": "added", "production_type": "", "release_type": "decimal(12,2)", "in_place": False},
-        {"name": "old", "change": "removed", "production_type": "date", "release_type": "", "in_place": False},
+        {"name": "code", "kind": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
+        {"name": "total", "kind": "wider", "production_type": "integer", "release_type": "bigint", "in_place": False},
+        {"name": "amount", "kind": "added", "production_type": "", "release_type": "decimal(12,2)", "in_place": False},
+        {"name": "old", "kind": "removed", "production_type": "date", "release_type": "", "in_place": False},
     ]
     assert "analytics.orders: the column code is varchar(2), and varchar(10) in this release" in caplog.text
     assert "analytics.orders: the column amount is new in this release" in caplog.text
@@ -451,6 +456,14 @@ def test_a_table_like_productions_lists_no_change():
 def test_a_table_that_production_does_not_hold_lists_no_change():
     code, block = _read_beside_production(_comparing(built={"id": "bigint"}))
     assert code == 0 and block["column_changes"] == []
+
+
+def test_a_table_that_the_warehouse_cannot_load_is_no_missing_table():
+    # trino lists no column of such a table, as if it was not there
+    cls = _comparing(built={"id": "bigint"}, missing_error=RuntimeError("Metadata not found in metadata location\nmore"))
+    code, block = _read_beside_production(cls)
+    assert code == 1 and block["status"] == "error" and block["column_changes"] == [] and cls.closed == 1
+    assert block["message"] == "could not look up analytics.orders: Metadata not found in metadata location"
 
 
 def test_a_view_in_the_place_of_productions_table_lists_no_change():

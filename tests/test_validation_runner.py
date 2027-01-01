@@ -11,6 +11,7 @@ from continuo_engine_contract.port import (
     AdapterDiscoveryError,
     LiveColumn,
     TypeComparison,
+    UnreadableQueryError,
     WarehouseAdapter,
 )
 from continuo_python_runtime.validation import runner
@@ -861,17 +862,17 @@ class _TypedWarehouse(FakeWarehouseAdapter, TypeComparison):
             raise LookupError(f"table {schema}.{table} does not exist")
         return self.tables[(schema, table)]
 
-    def changes_in_place(self, old, new):
-        return (old, new) == ("VARCHAR(2)", "VARCHAR(10)")
+    def _changes_in_place(self, old, new):
+        return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
 
     def is_view(self, schema, table):
-        return False
+        raise AssertionError("no run of a Python node drops a view, so its columns are compared like a table's")
 
     def has_rows(self, schema, table):
         raise AssertionError("no op here asks whether a table holds rows")
 
     def query_columns(self, sql):
-        raise AssertionError("no op here asks for the columns of a query")
+        raise UnreadableQueryError(f"no such table: {sql}")
 
 
 def _build_beside_production(monkeypatch, capsys, adapter, prod_schema="analytics"):
@@ -896,8 +897,8 @@ def test_main_build_from_columns_lists_what_a_contract_changes_in_productions_ta
     code, block = _build_beside_production(monkeypatch, capsys, adapter)
     assert code == 0 and block["status"] == "success" and adapter.closed
     assert block["column_changes"] == [
-        {"name": "code", "change": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
-        {"name": "old", "change": "removed", "production_type": "DATE", "release_type": "", "in_place": False},
+        {"name": "code", "kind": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
+        {"name": "old", "kind": "removed", "production_type": "DATE", "release_type": "", "in_place": False},
     ]
 
 

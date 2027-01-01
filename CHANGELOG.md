@@ -7,25 +7,28 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- A release check can name what a release changes in the table of a node that keeps its
-  rows: a dbt incremental model, or a Python node that appends or upserts. Such a table
-  keeps its old columns and types when the node's code changes. Given `PROD_SCHEMA`,
-  `read_columns` and `build_from_columns` compare the empty table with production's and list
-  each column that differs in `column_changes`: new, removed, wider, smaller or of another
-  type, with both types, and whether the warehouse makes the change in place, without writing
-  a row again. Nothing is compared when production has no such table, or a view has its name.
-  A difference never fails the op.
-- For adapter authors: `TypeComparison` asks two more questions. `changes_in_place` says
-  whether the engine gives a column another type and writes no row again; the default answer
-  is no, which is always right. `is_view` tells a view from a table, and an adapter that
-  declares `TypeComparison` must implement it. `ColumnType.holds` compares the types of two
-  tables. `TypeComparisonConformance` makes each change in a table with rows and checks the
-  answer against what the warehouse does. An adapter's suite supplies `storage_of`, which says
-  where the engine keeps a table's rows. All three adapters answer both questions.
+- A release check can name what a release changes in an incremental table: the one of a dbt
+  incremental model, or of a Python node that appends or upserts. Such a table keeps its old
+  columns and types when the node's code changes. Given `PROD_SCHEMA`, `read_columns` and
+  `build_from_columns` compare the empty table with production's and list each column that
+  differs in `column_changes`: new, removed, wider, smaller or of another type, with both
+  types, and whether the warehouse makes the change in place, without writing a row again.
+  Nothing is compared when production has no such table. A difference never fails the op.
+- For adapter authors: `TypeComparison` asks two more questions, and an adapter need answer
+  neither. `changes_in_place` says whether the engine gives a column another type, writes no
+  row again and still answers every query of the table. The default answer is no, which is
+  always safe; an adapter overrides `_changes_in_place`, which is asked only about a type that
+  holds every value of the old one. `is_view` tells a view, which dbt drops to create a table
+  of that name, and its default is no too. `ColumnType.holds` compares the types of two
+  tables. `TypeComparisonConformance` makes each change in a table with rows, finds the rows
+  by the changed column, and checks the answer against what the warehouse does. An adapter's
+  suite supplies `storage_of`, which says where the engine keeps a table's rows. All three
+  adapters answer both questions.
 
 ### Changed
 
-- `str()` of a `ColumnType` keeps the names `text` and `name`, where it gave `varchar`.
+- `str()` of a `ColumnType` keeps the names `text`, `name` and `bpchar`, where it gave
+  `varchar` and `char`.
 
 ## [0.29.0] - 2027-01-01
 

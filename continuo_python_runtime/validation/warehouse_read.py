@@ -74,6 +74,11 @@ def first_line(exc: BaseException) -> str:
     return (line or type(exc).__name__)[:MAX_TEXT]
 
 
+def quoted(schema: str, table: str) -> str:
+    """``schema.table`` with both names in quotes, as Postgres, Trino and DuckDB read them."""
+    return ".".join('"' + name.replace('"', '""') + '"' for name in (schema, table))
+
+
 def live_columns(adapter: TableIntrospection, schema: str, table: str) -> list[LiveColumn] | None:
     """The columns of a table or view, or None when the login sees none of that name.
 

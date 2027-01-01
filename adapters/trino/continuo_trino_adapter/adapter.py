@@ -5,7 +5,8 @@ One class covers both roles Continuo asks of an engine: validation DDL
 and Python node data-plane I/O (``fetch`` executes one declared read and returns
 an Arrow table; ``ensure_table`` creates a table when it is absent, ``load``
 builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape,
-and ``query_columns`` the columns a query gives),
+and ``query_columns`` the columns a query gives; ``_changes_in_place`` says which type a
+column gets with no row written again, and ``is_view`` tells a view from a table),
 plus the views that read a table: ``dependents`` lists them and
 ``_drop_dependent`` drops one.
 
@@ -92,7 +93,7 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
 )
-from continuo_engine_contract.sizes import TypeKind  # type: ignore[import-untyped]
+from continuo_engine_contract.sizes import ColumnType, TypeKind  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
@@ -289,6 +290,11 @@ def _swap_name(prefix: str, table: str, token: str = "") -> str:
     Without a *token* it is the part every load of *table* gives its names.
     """
     return f"{prefix}{hashlib.sha256(table.lower().encode()).hexdigest()[:16]}_{token}"
+
+
+def _in_eight_bytes(number: ColumnType) -> bool:
+    """Whether Trino holds the numbers of a column in 8 bytes; one of more than 18 digits takes 16."""
+    return (number.size or 0) <= 18
 
 
 def _append_statement(target_ref: str, stage_ref: str, columns: Sequence[str]) -> str:
@@ -750,16 +756,18 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
             raise UnreadableQueryError(str(exc)) from exc
         return [QueryColumn(column.name, column.type_code) for column in columns]
 
-    def changes_in_place(self, old: str, new: str) -> bool:
-        """A larger number with the same decimals, integer to bigint and real to double.
+    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
+        """Integer to bigint, and a larger number with the same decimals that Trino holds in as many bytes.
 
-        Iceberg allows these alone. Only the table's metadata changes: a file written before is
-        read with the new type.
+        Only the table's metadata changes: a file written before is read with the new type. Iceberg
+        also allows real to double, and a number of 18 digits or less to get more than 18. After
+        those two, Trino cannot read the smallest and the largest value that Iceberg keeps of the
+        column for each file, so every query that filters or joins on the column fails (seen with
+        Trino 483).
         """
-        was, now = self.column_type(old), self.column_type(new)
-        if was is None or now is None or not now.holds(was):
-            return False
-        return was.kind is not TypeKind.NUMBER or now.decimals == was.decimals
+        if old.kind is TypeKind.NUMBER:
+            return new.decimals == old.decimals and _in_eight_bytes(new) == _in_eight_bytes(old)
+        return old.kind is TypeKind.INTEGER
 
     def is_view(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` is a view."""

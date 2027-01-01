@@ -14,7 +14,7 @@ validation runner alike — and every engine adapter library. Ten modules:
 | `continuo_engine_contract.config` | `ensure_known_keys`, the fail-closed gate `build_empty_from_columns` runs before it lets a node's physical-layout `config` block reach DDL |
 | `continuo_engine_contract.queries` | `timed_query`, the context manager an adapter wraps each query in, and `listening_to_queries`, through which the runtime hears each one twice: as a `SentQuery` (id, system, kind, table, when it was sent) and, once it ended, as a `TimedQuery` (the same, with when it was answered, rows, failed) |
 | `continuo_engine_contract.result` | The sentinel-framed result-block wire format the runner emits and the k8s-controller parses |
-| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `EmptyBuildConformance`, which every adapter runs too (`build_empty_from_sql` takes SQL that ends in a comment; fixtures `adapter` and `schema`), `CheckBindsConformance`, which every adapter runs too (`check_binds` takes one read query and nothing else, and a last `;` where `fetch` does; the same fixtures), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the owned views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of`, `catalog_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `TypeComparisonConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`, and for `TypeComparisonConformance` also the ones of `StartupConformance` and the method `storage_of`, which says where the engine keeps a table's rows; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
+| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `EmptyBuildConformance`, which every adapter runs too (`build_empty_from_sql` takes SQL that ends in a comment; fixtures `adapter` and `schema`), `CheckBindsConformance`, which every adapter runs too (`check_binds` takes one read query and nothing else, and a last `;` where `fetch` does; the same fixtures), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the owned views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of`, `catalog_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `TypeComparisonConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`, and for `TypeComparisonConformance` also the ones of `StartupConformance`, the method `storage_of`, which says where the engine keeps a table's rows, and the overridable hooks `insert_row`, `change_type`, `count_equal` and `create_view_from`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
 
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
@@ -131,7 +131,7 @@ and scale, never translated), and `has_rows` whether it holds a row, reading at
 most one; both raise `LookupError` for a missing table. continuo's seed check
 (`check_seed`) reads a changed seed's candidate table through both. `ensure_table` takes an optional
 keyword-only `primary_key`, passed only for upsert nodes. An adapter that
-inherits `TypeComparison` (`table_columns`, `has_rows`, `query_columns`, `is_view`, and the
+inherits `TypeComparison` (`table_columns`, `has_rows`, `query_columns`, and the
 class attribute `cast_cuts_text`) lets a release check find an enforced dbt contract
 that is too small for its model's SQL, and a column that production's table has in another
 way than the release. `query_columns` gives the columns of a query,
@@ -142,8 +142,10 @@ a model whose SQL is unreadable, and fails on the rest. `column_type`, which
 an adapter may override, reads the size in a type's name. `cast_cuts_text` says
 whether a cast of a text to a shorter size cuts it without an error: the check
 warns a team against a cast only where it does. `changes_in_place` says whether the
-engine gives a column of one type another one and writes no row again. An adapter may
-always answer no, which is the default. `is_view` tells a view from a table. An adapter that
+engine gives a column of one type another one, writes no row again and still answers every
+query of the table. An adapter may always answer no, which is the default; to answer, it
+overrides `_changes_in_place`, which is asked only about a type that holds every value of the
+old one. `is_view` tells a view from a table, and its default is no too. An adapter that
 inherits `DependentsIntrospection` (`dependents`) lists every object a drop of
 a table would destroy or leave reading a missing table, at its depth, and gives
 none for a missing table or schema. A `late_binding` adapter that also inherits

@@ -290,7 +290,7 @@ def test_a_run_writes_one_span_per_query_into_continuos_folder(tmp_path: Path, e
     assert "select id" not in next((tmp_path / "node-telemetry").iterdir()).read_text().lower()
 
 
-def test_build_from_columns_compares_a_contract_with_the_table_its_runs_keep(tmp_path, monkeypatch):
+def test_build_from_columns_compares_a_contract_with_its_incremental_table(tmp_path, monkeypatch):
     """The same contract gives the same table. Every other one names what it changes, and never touches production's."""
     for key, value in _ENGINE_ENV.items():
         monkeypatch.setenv(key, value)
@@ -301,8 +301,8 @@ def test_build_from_columns_compares_a_contract_with_the_table_its_runs_keep(tmp
         "note": "TEXT", "tag": "CHAR(3)", "day": "DATE", "at": "TIMESTAMP",
     }
     node = {
-        "VALIDATION_OP": "build_from_columns", "NODE_ID": "svc.kept", "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod,
-        "TABLE_NAME": "kept", "CANDIDATE_TABLES": "[]",
+        "VALIDATION_OP": "build_from_columns", "NODE_ID": "svc.payments", "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod,
+        "TABLE_NAME": "payments", "CANDIDATE_TABLES": "[]",
     }
 
     def columns_of(types):
@@ -318,19 +318,23 @@ def test_build_from_columns_compares_a_contract_with_the_table_its_runs_keep(tmp
 
     try:
         assert changes_of(contract) == []  # no run has built the table yet
-        adapter.ensure_table(prod, "kept", columns_of(contract), config={}, primary_key=["id"])
-        before = adapter.table_columns(prod, "kept")
+        adapter.ensure_table(prod, "payments", columns_of(contract), config={}, primary_key=["id"])
+        before = adapter.table_columns(prod, "payments")
         assert changes_of(contract) == []
         del contract["ok"]
         contract.update(code="VARCHAR(10)", amount="DECIMAL(12,2)", n="BIGINT", currency="VARCHAR(3)")
         assert changes_of(contract) == [
-        ("code", "wider", "varchar(2)", "varchar(10)", True),
-        ("amount", "wider", "decimal(5,2)", "decimal(12,2)", True),
-        ("n", "wider", "integer", "bigint", False),
-        ("currency", "added", "", "varchar(3)", False),
-        ("ok", "removed", "boolean", "", False),
+            ("code", "wider", "varchar(2)", "varchar(10)", True),
+            ("amount", "wider", "decimal(5,2)", "decimal(12,2)", True),
+            ("n", "wider", "integer", "bigint", False),
+            ("currency", "added", "", "varchar(3)", False),
+            ("ok", "removed", "boolean", "", False),
         ]
-        assert adapter.table_columns(prod, "kept") == before
+        assert adapter.table_columns(prod, "payments") == before
+        adapter.fetch(f'ALTER TABLE "{prod}"."payments" RENAME TO "stored"')
+        adapter.fetch(f'CREATE VIEW "{prod}"."payments" AS SELECT id, code FROM "{prod}"."stored"')
+        # no run of a Python node drops a view
+        assert [change[:2] for change in changes_of({"id": "BIGINT", "code": "VARCHAR(10)"})] == [("code", "wider")]
     finally:
         adapter.drop_schema(prod)
         adapter.drop_schema(candidate)

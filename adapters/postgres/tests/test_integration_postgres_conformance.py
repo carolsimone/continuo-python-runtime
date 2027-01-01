@@ -104,7 +104,9 @@ class TestPostgresTypeComparison(TypeComparisonConformance):
     def test_it_says_in_place_for_exactly_the_changes_postgres_makes_without_writing_the_rows_again(
         self, adapter, schema, name
     ):
-        in_place = {"a longer text", "a text that loses its size", "a larger number"}
+        in_place = {
+            "a longer text", "a text that loses its size", "a larger number", "a number of more than 18 digits",
+        }
         assert self.need_of(adapter, schema, TYPE_CHANGES[name]) == ("in place" if name in in_place else "a new table")
         assert self.done_in_place(adapter, schema, TYPE_CHANGES[name]) is (name in in_place)
 
@@ -121,10 +123,15 @@ class TestPostgresTypeComparison(TypeComparisonConformance):
         if in_place:
             assert self.done_in_place(adapter, schema, change)
 
-    def test_is_view_counts_a_materialized_view(self, adapter, schema):
+    @pytest.mark.parametrize("name", ["BPCHAR", "CHAR(3)", "TEXT", "NAME", "SMALLINT", "NUMERIC(3,-2)"])
+    def test_the_short_names_only_postgres_has(self, adapter, schema, name):
+        self.expect_the_short_name_taken(adapter, schema, name)
+
+    def test_is_view_counts_no_materialized_view(self, adapter, schema):
         adapter.ensure_schema(schema)
         adapter.fetch(f'CREATE MATERIALIZED VIEW "{schema}"."stored" AS SELECT 1 AS id')
-        assert adapter.is_view(schema, "stored")
+        assert not adapter.is_view(schema, "stored")
+        assert [column.name for column in adapter.table_columns(schema, "stored")] == ["id"]
 
 
 class TestPostgresLoad(LoadConformance):

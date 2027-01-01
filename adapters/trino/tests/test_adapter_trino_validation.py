@@ -8,7 +8,7 @@ connection stands for a server that ends a query, which the live stack cannot sh
 from typing import Any
 
 import pytest
-from trino.exceptions import TrinoQueryError, TrinoUserError
+from trino.exceptions import TrinoExternalError, TrinoQueryError, TrinoUserError
 
 from continuo_trino_adapter.adapter import (
     TrinoAdapter,
@@ -45,7 +45,8 @@ class _FailingConnection:
     TrinoUserError({"errorType": "USER_ERROR", "errorName": "QUERY_REJECTED", "message": "No resource group"}),
     TrinoUserError({"errorType": "USER_ERROR", "errorName": "CATALOG_UNAVAILABLE", "message": "Catalog is down"}),
     TrinoQueryError({"errorType": "INSUFFICIENT_RESOURCES", "errorName": "QUERY_QUEUE_FULL", "message": "Too many"}),
-], ids=["killed", "rejected", "no catalog", "not started"])
+    TrinoExternalError({"errorType": "EXTERNAL", "errorName": "ICEBERG_CATALOG_ERROR", "message": "Failed to load table"}),
+], ids=["killed", "rejected", "no catalog", "not started", "a table it cannot load"])
 def test_query_columns_keeps_the_drivers_error_of_a_query_trino_did_not_answer(error) -> None:
     with pytest.raises(type(error)) as caught:
         TrinoAdapter(_FailingConnection(error), "iceberg").query_columns("select 1 as id")

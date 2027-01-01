@@ -14,6 +14,8 @@ One class covers both roles Continuo asks of an engine:
   key as its ``PRIMARY KEY``), ``append`` adds rows and ``_upsert`` inserts or
   overwrites by key. All write through one insert helper; ``table_columns``
   reads a table's shape, and ``query_columns`` the columns a query gives.
+* **What a change of a column needs** — ``_changes_in_place`` says which type a
+  column gets with no row written again, and ``is_view`` tells a view from a table.
 * **Drop impact** — ``dependents`` lists every object a drop of a table would
   cascade to, from ``pg_depend`` (:mod:`.dependents`).
 
@@ -62,7 +64,7 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
 )
-from continuo_engine_contract.sizes import TypeKind  # type: ignore[import-untyped]
+from continuo_engine_contract.sizes import ColumnType, TypeKind  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
@@ -911,27 +913,24 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
             )
         return [QueryColumn(column.name, name) for column, (name,) in zip(columns, types, strict=True)]
 
-    def changes_in_place(self, old: str, new: str) -> bool:
+    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
         """A longer text, and a larger number with the same decimals: only the catalog changes.
 
         For every other change postgres writes all rows again and locks the table meanwhile. A
         number is stored with its decimals, and an integer, a float and a ``char`` in the bytes
         of their own type.
         """
-        was, now = self.column_type(old), self.column_type(new)
-        if was is None or now is None or not now.holds(was):
-            return False
-        if was.kind is TypeKind.TEXT:
-            return was.name in ("varchar", "text")
-        return was.kind is TypeKind.NUMBER and (now.size is None or now.decimals == was.decimals)
+        if old.kind is TypeKind.TEXT:
+            return old.name in ("varchar", "text")
+        return old.kind is TypeKind.NUMBER and (new.size is None or new.decimals == old.decimals)
 
     def is_view(self, schema: str, table: str) -> bool:
-        """Whether ``schema.table`` is a view or a materialized view."""
+        """Whether ``schema.table`` is a view, and not a materialized one."""
         with self._cursor("pg_class") as cur:
             cur.execute(
                 "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind IN ('v', 'm'))",
+                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'v')",
                 (schema, table),
             )
             (view,) = cur.fetchone()

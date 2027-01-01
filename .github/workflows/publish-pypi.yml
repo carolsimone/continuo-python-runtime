@@ -138,7 +138,8 @@ jobs:
         # default `set -e` fails the gate if any invocation fails.
         run: |
           uv sync --all-packages --all-groups
-          uv run pytest tests contract/tests -m "not image and not integration" -q
+          uv run pytest tests -m "not image and not integration" -q
+          uv run pytest contract/tests -m "not image and not integration" -q
           uv run pytest adapters/postgres/tests -m "not image and not integration" -q
           uv run pytest adapters/trino/tests -m "not image and not integration" -q
           uv run pytest adapters/duckdb/tests -m "not image and not integration" -q

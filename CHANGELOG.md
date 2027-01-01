@@ -5,6 +5,24 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Removed
+
+- A release check compares no column sizes and no column types any more. `read_columns` and
+  `build_from_columns` read the columns of the table that was built and nothing else, as in
+  0.28.0: they never fail with `contract_too_small`, their block has no `warnings` and no
+  `column_changes`, and they no longer read `EMPTY_SQL_PATH` and `PROD_SCHEMA` for it. The
+  comparison could mostly only guess, because Postgres gives no size for a calculated number
+  or text. No continuo release uses 0.29.0 or 0.30.0, which had it.
+- For adapter authors: the capability `TypeComparison` with all its questions, `QueryColumn`,
+  `UnreadableQueryError`, the module `continuo_engine_contract.sizes` and
+  `TypeComparisonConformance`. The three adapters no longer declare the capability.
+
+### Changed
+
+- The message of an append or upsert run whose table no longer matches its contract is the one
+  of 0.29.0 again: the table keeps its rows, so its shape cannot change, and a new table under a
+  new contract is the way. Nothing in continuo changes such a table.
+
 ## [0.30.0] - 2027-01-01
 
 **TL;DR**

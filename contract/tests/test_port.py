@@ -291,33 +291,6 @@ def test_an_adapter_reads_the_shipped_engines_type_names_and_can_give_its_own():
     assert adapter.column_type("VARIANT") is None
 
 
-def test_an_adapter_that_says_nothing_changes_no_type_in_place_and_knows_no_view():
-    """No is always a safe answer: continuo then fills a new table."""
-    assert _OwnTypeNames().changes_in_place("analytics", "orders", {"code": ("VARCHAR(2)", "VARCHAR(10)")}) == set()
-    assert _OwnTypeNames().relation_kind("analytics", "orders") == "table"
-
-
-class _ChangesAll(_OwnTypeNames):
-    """An engine that makes each change it is asked about in place."""
-
-    def _changes_in_place(self, old, new):
-        return True
-
-
-@pytest.mark.parametrize(("old", "new", "asked"), [
-    ("VARCHAR(2)", "VARCHAR(10)", True),
-    ("FLOAT", "DOUBLE", True),  # both have 8 bytes here
-    ("VARCHAR(10)", "VARCHAR(2)", False),
-    ("DECIMAL(12,2)", "DECIMAL(12,4)", False),
-    ("INTEGER", "VARCHAR(20)", False),
-    ("DATE", "TIMESTAMP", False),
-])
-def test_an_engine_is_only_asked_about_a_type_that_holds_every_value_of_the_old_one(old, new, asked):
-    others = {"id": ("BIGINT", "INTEGER"), "code": ("VARCHAR(2)", "VARCHAR(10)")}
-    in_place = _ChangesAll().changes_in_place("analytics", "orders", {**others, "c": (old, new)})
-    assert in_place == ({"code", "c"} if asked else {"code"})
-
-
 class _PortOnly(WarehouseAdapter):
     @classmethod
     def required_env(cls):

@@ -20,11 +20,9 @@ declares a capability must implement all of it to be instantiated.
 a drop of a table would destroy or leave reading a missing table.
 ``DependentsRemoval`` extends it for a ``late_binding`` engine: it drops the
 listed objects an operator acknowledged, which such an engine's drop leaves.
-``TypeComparison`` tells which columns a query gives, whether the values of one
-type fit in a column of another, and which type an existing column can be given
-without writing its rows again: through it a release check compares a dbt
-model's SQL with the model's enforced dbt contract, and the table a release
-would create with the one production has.
+``TypeComparison`` tells which columns a query gives, and whether their values
+fit in the columns of a table: a release check compares a dbt model's SQL with
+the model's enforced dbt contract through it.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
 the objects that read it. It decides the rules continuo applies to a seed's
@@ -39,7 +37,7 @@ discovery — not configuration — selects the adapter.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -341,33 +339,19 @@ class UnreadableQueryError(Exception):
     """
 
 
-RelationKind = Literal["table", "view", "materialized_view"]
-"""What a name of the warehouse is, as :meth:`TypeComparison.relation_kind` says it."""
-
-
 class TypeComparison(TableIntrospection):
-    """Compares the columns of a query and of tables: their types, their sizes, and what a change of them needs.
+    """Tells which columns a query gives, and whether their values fit in the columns of a table.
 
     dbt creates the table of a model with an enforced dbt contract with the types it declares,
     then loads the rows of the model's SQL into it. A release check builds that table with no
-    row, so it asks the adapter whether a row could be too large. And an incremental table, one
-    that keeps its rows from run to run, keeps its old columns and types too when the node's code
-    changes, so the check asks what production's table needs before it takes the new rows.
-    Declare it by inheritance. An adapter answers three questions:
+    row, so it asks the adapter whether a row could be too large. Declare it by inheritance. An
+    adapter answers three questions:
 
     * Which columns, types and sizes does this SQL give? :meth:`query_columns`.
-    * Does every value of type A fit in type B? :meth:`column_type` reads each engine name, and
-      one rule holds for every engine (:mod:`continuo_engine_contract.sizes`): ``a.fit_in(b)``
-      for the values of a query, ``b.holds(a)`` for the columns of two tables.
+    * Does every value of type A fit in type B? :meth:`column_type` reads each engine name,
+      and ``a.fit_in(b)`` is the one rule for every engine (:mod:`continuo_engine_contract.sizes`).
     * What happens to a text that is too long when it is cast? ``cast_cuts_text``: the check
       warns a team against a cast only where a cast loses a part of the text.
-
-    It may answer two more. Without the first no column changes in place, and without the second
-    the check takes each name for a table:
-
-    * Which columns of this table can get their new type in place? :meth:`changes_in_place`,
-      through :meth:`_changes_in_place` when the types alone decide it.
-    * Is this a table, a view or a materialized view? :meth:`relation_kind`.
     """
 
     cast_cuts_text: ClassVar[bool]
@@ -393,47 +377,9 @@ class TypeComparison(TableIntrospection):
         """The type the engine calls *data_type*; None for one that is not compared.
 
         Reads the names Postgres, Trino and DuckDB use. An adapter whose engine names a type
-        otherwise, or gives one of these names to another type, overrides it. ``str()`` of the
-        type is a name the engine takes too.
+        otherwise, or gives one of these names to another type, overrides it.
         """
         return column_type(data_type)
-
-    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
-        """The columns of ``schema.table`` that get their new type with no row written again.
-
-        *changes* holds the type of each column and its new one, both in the engine's own names,
-        as :meth:`table_columns` gives them. A column in the answer is a promise:
-        ``ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`` with ``str(column_type(new))`` works
-        while nothing else, such as a view, reads the column. It leaves every value as it is, and
-        every query that filters or joins on the column still finds each row by its value. To
-        leave a column out is always safe: continuo then needs a new table with all the rows.
-
-        This default asks :meth:`_changes_in_place` for each column. An adapter overrides it when
-        something of the table itself decides too.
-        """
-        return {name for name, (old, new) in changes.items() if self._is_changed_in_place(old, new)}
-
-    def _is_changed_in_place(self, old: str, new: str) -> bool:
-        was, now = self.column_type(old), self.column_type(new)
-        return was is not None and now is not None and now.holds(was) and self._changes_in_place(was, now)
-
-    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
-        """Whether a column of type *old* gets the type *new* in place, as :meth:`changes_in_place` promises it.
-
-        Asked only for two types of one kind where *new* holds every value of *old*. No, which is
-        this default, is always a safe answer.
-        """
-        return False
-
-    def relation_kind(self, schema: str, table: str) -> RelationKind:
-        """What ``schema.table`` is, for a name that :meth:`table_columns` answers for.
-
-        A model that was a view until now has one in production. dbt drops it when the model
-        becomes incremental, so a release check lists no change of it. And no column of a view or
-        of a materialized view changes in place. With this default, ``"table"``, the check takes
-        each for a table.
-        """
-        return "table"
 
 
 class AppendCapable(TableIntrospection):

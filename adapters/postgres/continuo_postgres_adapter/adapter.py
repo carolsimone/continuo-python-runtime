@@ -14,8 +14,6 @@ One class covers both roles Continuo asks of an engine:
   key as its ``PRIMARY KEY``), ``append`` adds rows and ``_upsert`` inserts or
   overwrites by key. All write through one insert helper; ``table_columns``
   reads a table's shape, and ``query_columns`` the columns a query gives.
-* **What a change of a column needs** — ``_changes_in_place`` says which type a
-  column gets with no row written again, and ``relation_kind`` tells a table from a view.
 * **Drop impact** — ``dependents`` lists every object a drop of a table would
   cascade to, from ``pg_depend`` (:mod:`.dependents`).
 
@@ -42,7 +40,7 @@ import re
 import time
 import uuid
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import psycopg2  # type: ignore[import-untyped]
@@ -55,7 +53,6 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     LiveColumn,
     QueryColumn,
-    RelationKind,
     TypeComparison,
     UnreadableQueryError,
     UpsertCapable,
@@ -65,7 +62,6 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
 )
-from continuo_engine_contract.sizes import ColumnType, TypeKind  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
@@ -913,54 +909,6 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
                 ([column.type_code for column in columns], [_typmod(column) for column in columns]),
             )
         return [QueryColumn(column.name, name) for column, (name,) in zip(columns, types, strict=True)]
-
-    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
-        """As the port says, without each text that has a collation of its own, and each column the table is partitioned by.
-
-        The statement gives a text the collation of its new type. So a column with another one
-        compares and sorts in another way after it: a query can miss a row, and a unique index can
-        take one twice. And postgres refuses to change a column of the partition key.
-        """
-        in_place = super().changes_in_place(schema, table, changes)
-        if not in_place:
-            return in_place
-        with self._cursor("pg_attribute") as cur:
-            cur.execute(
-                "SELECT a.attname FROM pg_catalog.pg_attribute a "
-                "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
-                "LEFT JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid "
-                "WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 "
-                "AND (a.attcollation <> t.typcollation OR a.attnum = ANY (p.partattrs))",
-                (schema, table),
-            )
-            return in_place - {name for (name,) in cur.fetchall()}
-
-    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
-        """A longer text, and a larger number with the same decimals: only the catalog changes.
-
-        For every other change postgres writes all rows again and locks the table meanwhile. A
-        number is stored with its decimals, and an integer, a float and a ``char`` in the bytes
-        of their own type.
-        """
-        if old.kind is TypeKind.TEXT:
-            return old.name in ("varchar", "text")
-        return old.kind is TypeKind.NUMBER and (new.size is None or new.decimals == old.decimals)
-
-    def relation_kind(self, schema: str, table: str) -> RelationKind:
-        """What ``schema.table`` is; a foreign table and a partitioned one are tables."""
-        with self._cursor("pg_class") as cur:
-            cur.execute(
-                "SELECT c.relkind FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind IN ('v', 'm')",
-                (schema, table),
-            )
-            row = cur.fetchone()
-        if row is None:
-            return "table"
-        return "view" if row[0] == "v" else "materialized_view"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

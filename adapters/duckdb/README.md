@@ -139,21 +139,6 @@ gone while the catalog answers looks like a file that this session does not have
 
 `cast_cuts_text` is false: a type `VARCHAR(3)` is `VARCHAR`, so a cast keeps the whole text.
 
-## A new type for a column in place
-
-`changes_in_place` says yes to a larger number, with more decimals too
-(`DECIMAL(5,2)` to `DECIMAL(14,4)`), to a larger integer and to `FLOAT` to `DOUBLE`.
-Only DuckLake's catalog changes, and a file written before is read with the new type.
-DuckLake also takes some changes to another kind of type, such as `INTEGER` to
-`DECIMAL(12,0)` and `DATE` to `TIMESTAMP`. The answer for those is no: another kind of
-type is another column for a release check, on every engine.
-
-An old value of a `FLOAT` column stays what it was. So after the change to `DOUBLE` an old 0.1
-is 0.10000000149011612, and `WHERE x = 0.1` does not find it any more.
-
-`relation_kind(schema, table)` is `view` for a name that is no table. DuckDB has no
-materialized view.
-
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even

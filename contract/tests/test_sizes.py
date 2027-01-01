@@ -8,10 +8,10 @@ from continuo_engine_contract.sizes import Fit, TypeKind, column_type
     # postgres, as format_type writes them
     ("character varying(50)", TypeKind.TEXT, 50, None, "varchar(50)"),
     ("character varying", TypeKind.TEXT, None, None, "varchar"),
-    ("text", TypeKind.TEXT, None, None, "text"),
-    ("name", TypeKind.TEXT, None, None, "name"),
+    ("text", TypeKind.TEXT, None, None, "varchar"),
+    ("name", TypeKind.TEXT, None, None, "varchar"),
     ("character(5)", TypeKind.TEXT, 5, None, "char(5)"),
-    ("bpchar", TypeKind.TEXT, None, None, "bpchar"),
+    ("bpchar", TypeKind.TEXT, None, None, "char"),
     ("numeric(12,2)", TypeKind.NUMBER, 12, 2, "decimal(12,2)"),
     ("numeric(3,-2)", TypeKind.NUMBER, 3, -2, "decimal(3,-2)"),
     ("numeric", TypeKind.NUMBER, None, None, "decimal"),
@@ -83,44 +83,3 @@ def test_a_type_with_no_size_it_compares_is_not_read(name):
 ])
 def test_a_type_fits_when_every_value_does(given, allowed, fit):
     assert column_type(given).fit_in(column_type(allowed)) is fit
-
-
-@pytest.mark.parametrize(("smaller", "larger"), [
-    ("varchar(2)", "varchar(10)"),
-    ("varchar(10)", "varchar"),
-    ("varchar(10)", "text"),
-    ("char(2)", "char(10)"),
-    ("char(10)", "bpchar"),
-    ("numeric(5,2)", "numeric(12,2)"),
-    ("numeric(5,2)", "numeric(14,4)"),
-    ("numeric(12,2)", "numeric(38,2)"),  # a size like any other: the column was declared with it
-    ("numeric(38,2)", "numeric"),
-    ("integer", "bigint"),
-    ("real", "double precision"),
-])
-def test_a_larger_type_holds_every_value_of_a_smaller_one_and_not_the_other_way_round(smaller, larger):
-    assert column_type(larger).holds(column_type(smaller))
-    assert not column_type(smaller).holds(column_type(larger))
-
-
-@pytest.mark.parametrize(("one", "other"), [
-    ("varchar(10)", "character varying(10)"),
-    ("text", "character varying"),  # two names of one type on postgres
-    ("numeric(12,2)", "decimal(12, 2)"),
-    ("bigint", "bigint"),
-])
-def test_two_types_of_one_size_hold_each_others_values(one, other):
-    assert column_type(one).holds(column_type(other)) and column_type(other).holds(column_type(one))
-
-
-@pytest.mark.parametrize(("one", "other"), [
-    ("numeric(12,2)", "numeric(12,4)"),  # two decimals more, two digits before the point less
-    ("numeric(38,2)", "numeric(38,4)"),
-    ("char(10)", "varchar(10)"),  # a char fills each value up with blanks
-    ("name", "text"),  # a name keeps 63 bytes
-    ("integer", "numeric(12,0)"),
-    ("integer", "varchar(20)"),
-    ("bigint", "double precision"),
-])
-def test_two_types_that_each_hold_what_the_other_does_not(one, other):
-    assert not column_type(one).holds(column_type(other)) and not column_type(other).holds(column_type(one))

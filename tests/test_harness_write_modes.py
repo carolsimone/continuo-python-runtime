@@ -268,8 +268,8 @@ def test_append_into_a_table_missing_a_declared_column_fails_naming_it(tmp_path,
     assert run_node(_env(_repo(tmp_path, mode_type="append")), adapter=adapter) == 1
     assert _message(capsys.readouterr().out) == (
         "LoadError: table fx.fx_rates does not match the contract's output_columns: "
-        "missing column(s) ['rate']. An append or upsert table keeps its columns with its rows, and no run "
-        "changes them: change the table to match the contract, or write to a new table under a new contract"
+        "missing column(s) ['rate']. An append or upsert table keeps its rows, so its shape "
+        "cannot change: write to a new table (a _v2 name) under a new contract"
     )
     assert adapter.appended is None
 

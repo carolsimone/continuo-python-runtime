@@ -21,7 +21,6 @@ from continuo_python_runtime.validation.warehouse_read import (
     emit,
     first_line,
     json_list,
-    quoted,
 )
 
 logger = logging.getLogger("validation_probe_views")
@@ -37,6 +36,10 @@ def _probe_views_input(env: Mapping[str, str]) -> list[tuple[str, str]]:
         if (schema, name) not in pairs:
             pairs.append((schema, name))
     return pairs
+
+
+def _quote(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
 
 
 def _finish_probe(
@@ -83,7 +86,7 @@ def _probe_views(env: Mapping[str, str], discover: Discover) -> int:
         for schema, name in pairs:
             error = ""
             try:
-                adapter.fetch(f"SELECT * FROM {quoted(schema, name)} LIMIT 0")
+                adapter.fetch(f"SELECT * FROM {_quote(schema)}.{_quote(name)} LIMIT 0")
             except Exception as exc:
                 error = first_line(exc)
             views.append({"schema": schema, "name": name, "ok": not error, "error": error})

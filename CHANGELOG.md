@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.31.0] - 2027-01-01
+
+**TL;DR**
+
+- Nothing changes for a run of a project, but for one message of an append or upsert run,
+  which is the one of 0.29.0 again.
+- A release check compares no column sizes and no column types any more. 0.29.0 and 0.30.0
+  had that comparison, and this release works like 0.28.0.
+
+Versions: runtime 0.31.0 (pins continuo-contracts 0.6.0), engine contract 0.21.0, postgres adapter 0.11.0, trino adapter 0.13.0, duckdb adapter 0.12.0.
+
 ### Removed
 
 - A release check compares no column sizes and no column types any more. `read_columns` and

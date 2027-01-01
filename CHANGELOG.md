@@ -5,6 +5,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.29.0] - 2027-01-01
+
+**TL;DR**
+
+- Nothing changes for a run of a project.
+- A release check can find an enforced dbt contract that is too small for its model's SQL,
+  such as `varchar(10)` for a column that the SQL gives as `varchar(50)`. The first continuo
+  release after 0.28.0 uses it.
+
+Versions: runtime 0.29.0 (pins continuo-contracts 0.6.0), engine contract 0.19.0, postgres adapter 0.9.0, trino adapter 0.11.0, duckdb adapter 0.10.0.
+
 ### Added
 
 - `read_columns` finds an enforced dbt contract that is too small for its model's SQL. Given

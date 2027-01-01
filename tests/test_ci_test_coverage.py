@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
 IMAGES = (ROOT / ".github/workflows/images.yml").read_text()
+RELEASE = (ROOT / ".github/workflows/publish-pypi.yml").read_text()
 # The image smoke steps live in ONE reusable workflow that images.yml (PR) and
 # publish-pypi.yml (release) both call, so that is where the per-engine
 # `VALIDATION_IMAGE_ENGINE` entries and `-m image` runs are.
@@ -55,13 +56,13 @@ def test_every_test_file_lives_under_a_known_test_root():
     )
 
 
-def _ci_pytest_commands() -> list[str]:
-    return [line.strip() for line in CI.splitlines() if "uv run pytest" in line]
+def _pytest_commands(workflow: str) -> list[str]:
+    return [line.strip() for line in workflow.splitlines() if "uv run pytest" in line]
 
 
 def _runs(root: str, *, marker_expr: str | None) -> bool:
     """Whether some ci.yml pytest command names *root* and (optionally) selects *marker_expr*."""
-    for command in _ci_pytest_commands():
+    for command in _pytest_commands(CI):
         if root in command.split() and (marker_expr is None or f"-m {marker_expr}" in command):
             return True
     return False
@@ -109,6 +110,18 @@ def test_every_adapter_runs_its_unit_tests_in_ci():
             assert _runs(root, marker_expr='"not integration"'), (
                 f'{root} has no `pytest {root} -m "not integration"` step in ci.yml'
             )
+
+
+def test_the_release_gate_runs_every_suite_in_a_process_of_its_own():
+    """Each suite is a package named ``tests``, so two with a ``conftest.py`` both give the module
+    ``tests.conftest``, and pytest stops before the first test when one process loads both."""
+    suites = [
+        [word for word in command.split() if word in _test_roots()] for command in _pytest_commands(RELEASE)
+    ]
+    assert sorted(suites) == sorted([root] for root in _test_roots()), (
+        "publish-pypi.yml must run each of these in one `uv run pytest` command of its own: "
+        f"{_test_roots()}; it runs {suites}"
+    )
 
 
 def test_image_tests_run_in_the_image_workflow_for_every_engine():

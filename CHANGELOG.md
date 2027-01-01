@@ -5,6 +5,21 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.30.0] - 2027-01-01
+
+**TL;DR**
+
+- Nothing changes for a run of a project, but for one message: an append or upsert run whose
+  table no longer matches its contract now says that the table can be changed to match it.
+- A release check can name what a release changes in an incremental table, such as
+  `varchar(2)` to `varchar(10)`, and whether the warehouse makes the change in place. The
+  first continuo release after 0.28.0 uses it.
+- On Trino the answer is no for three changes that Iceberg allows and that break later
+  queries of the column: `real` to `double`, a number that goes over 18 digits, and
+  `integer` to `bigint` in a column with a Parquet bloom filter.
+
+Versions: runtime 0.30.0 (pins continuo-contracts 0.6.0), engine contract 0.20.0, postgres adapter 0.10.0, trino adapter 0.12.0, duckdb adapter 0.11.0.
+
 ### Added
 
 - A release check can name what a release changes in an incremental table of a dbt

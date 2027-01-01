@@ -958,11 +958,12 @@ table) or `columns` and `warnings` (`read_columns`: a list of
 `{name, data_type, nullable}`, and a list of sentences). Each sentence names the
 column, both types and what to do, such as `orders.total: the SQL gives a number
 with no size, the contract allows decimal(12,2). Write decimal(38,2) in the
-contract.` A list has 20 sentences at most; the last one then counts the columns
-that only the log names. `columns` is empty when the list would take more than
-64 KiB, which a table with 500 to 1,100 columns reaches, by the length of their
-names. The log then says so. continuo's worker drops a whole block over 96 KiB,
-and its `warnings` with it.
+contract.` A list has 10 lines at most. For more columns, the last line only names
+the others, up to 50 of them: `orders: 3 more columns like these: tax, fee, tip`.
+The log has the sentence of each. `columns` is empty when the list would take more
+than 64 KiB, which a table with 500 to 1,100 columns reaches, by the length of
+their names. The log then says so. continuo's worker drops a whole block over
+96 KiB, and its `warnings` with it.
 
 | Situation | `reason` | exit | `message` |
 |---|---|---|---|
@@ -972,7 +973,7 @@ and its `warnings` with it.
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
 | the warehouse gave no answer about the SQL's columns: a lost connection, a timeout, a table that stays locked | none | 1 | `could not read the columns the SQL of <table> gives: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
-| a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 20 lines at most: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns` and `warnings` |
+| a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 10 lines at most, as above: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns` and `warnings` |
 | a missing or malformed input, SQL that `write_empty_sql` refuses because it is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop

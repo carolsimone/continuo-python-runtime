@@ -55,7 +55,7 @@ classifiers = [
 continuo-runtime = "continuo_python_runtime.cli:main"
 
 [dependency-groups]
-dev = ["ruff==0.17.8", "mypy==2.5.0", "types-pyyaml==6.0.12.20261220"]
+dev = ["ruff==0.17.8", "mypy==2.5.0", "types-pyyaml==6.0.12.20261229"]
 test = ["pytest==9.2.0", "pytest-cov==7.1.0"]
 
 [build-system]

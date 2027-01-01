@@ -30,15 +30,15 @@ _REFUSED_KINDS = (TypeKind.TEXT, TypeKind.NUMBER)
 
 
 class Comparison(NamedTuple):
-    """One sentence for each column whose values the table may not take as they are.
+    """One sentence, by the column's name, for each column whose values the table may not take as they are.
 
     A column of *refused* is too small for the texts or numbers its SQL can give, by the sizes
     of both. A column of *warnings* most often works in production: it gets values whose size
     is not known, rounds them, or is a narrower integer or float.
     """
 
-    refused: list[str]
-    warnings: list[str]
+    refused: dict[str, str]
+    warnings: dict[str, str]
 
 
 def compare(
@@ -49,7 +49,7 @@ def compare(
     A column is matched by its exact name, else by its name in lower case. One that only one
     side has, or whose type is not compared, is left out.
     """
-    found = Comparison([], [])
+    found = Comparison({}, {})
     by_name = {column.name: column for column in given}
     by_lower = {column.name.lower(): column for column in given}
     for column in built:
@@ -67,7 +67,7 @@ def compare(
             f"{_what_to_do(value, allowed, fit, adapter.cast_cuts_text)}"
         )
         refused = fit is Fit.TOO_LARGE and value.kind in _REFUSED_KINDS
-        (found.refused if refused else found.warnings).append(said)
+        (found.refused if refused else found.warnings)[column.name] = said
     return found
 
 

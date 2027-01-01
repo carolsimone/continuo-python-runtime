@@ -42,7 +42,7 @@ def _compare(sql_type, table_type, *, cast_cuts=True):
 ])
 def test_a_known_size_that_is_larger_is_refused(sql_type, table_type, said):
     found = _compare(sql_type, table_type)
-    assert found.refused == [f"payments.amount: {said}"] and found.warnings == []
+    assert found.refused == {"amount": f"payments.amount: {said}"} and found.warnings == {}
 
 
 @pytest.mark.parametrize(("sql_type", "table_type", "said"), [
@@ -71,13 +71,16 @@ def test_a_known_size_that_is_larger_is_refused(sql_type, table_type, said):
 ])
 def test_a_value_that_most_often_fits_only_warns(sql_type, table_type, said):
     found = _compare(sql_type, table_type)
-    assert found.warnings == [f"payments.amount: {said}"] and found.refused == []
+    assert found.warnings == {"amount": f"payments.amount: {said}"} and found.refused == {}
 
 
 @pytest.mark.parametrize("sql_type", ["character varying(50)", "text"])
 def test_it_warns_against_a_cast_only_where_a_cast_cuts_the_text(sql_type):
-    (cut,) = sum(_compare(sql_type, "character varying(10)"), [])
-    (kept,) = sum(_compare(sql_type, "character varying(10)", cast_cuts=False), [])
+    def said(cast_cuts):
+        refused, warnings = _compare(sql_type, "character varying(10)", cast_cuts=cast_cuts)
+        return {**refused, **warnings}["amount"]
+
+    cut, kept = said(True), said(False)
     assert cut == kept + CAST_CUTS and "cast" not in kept
 
 
@@ -91,7 +94,7 @@ def test_it_warns_against_a_cast_only_where_a_cast_cuts_the_text(sql_type):
     ("integer", "timestamp(6)"),
 ])
 def test_a_column_that_fits_or_is_not_compared_says_nothing(sql_type, table_type):
-    assert _compare(sql_type, table_type) == ([], [])
+    assert _compare(sql_type, table_type) == ({}, {})
 
 
 def test_each_column_is_matched_by_its_name_and_a_column_of_one_side_is_left_out():
@@ -102,4 +105,5 @@ def test_each_column_is_matched_by_its_name_and_a_column_of_one_side_is_left_out
         [LiveColumn("total", True, "numeric(5,2)"), LiveColumn("code", True, "varchar(5)"),
          LiveColumn("Code", True, "varchar(9)"), LiveColumn("dbt_scd_id", True, "varchar(1)")],
     )
-    assert [said.split(":")[0] for said in found.refused] == ["t.total", "t.Code"] and found.warnings == []
+    assert list(found.refused) == ["total", "Code"] and found.warnings == {}
+    assert [said.split(":")[0] for said in found.refused.values()] == ["t.total", "t.Code"]

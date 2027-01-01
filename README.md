@@ -1019,17 +1019,19 @@ The block lists each column that differs in `column_changes`, a list of
 - `in_place` says whether the warehouse gives production's column the new type without
   writing a row again, and still finds every row by the column. The adapter answers it
   (`TypeComparison.changes_in_place`), and may always answer no. On Trino the answer for
-  an integer is no when the column has a Parquet bloom filter. On Postgres the change
-  needs the views that read the column to be dropped first. It is never yes for a view or
-  a materialized view.
+  an integer is no when the column has a Parquet bloom filter. On Postgres it is no for a
+  text with a collation of its own and for a column of the partition key, and every change
+  needs the views that read the column to be dropped first. It is never yes for a view, or
+  for a materialized view on Postgres. Trino lists a materialized view as a table.
 - `name` is the column as production's table spells it. Columns are matched by their
-  exact name, and on Trino and DuckDB then whatever the letter case. On Postgres `Code`
-  and `code` are two columns.
+  exact name, and on Trino and DuckDB then whatever the letter case of A to Z. On Postgres
+  `Code` and `code` are two columns.
 - Two engines put the schema of a table in another name: DuckDB in the name of a column
   with no alias, and Postgres in the name of the type of a table's rows
   (`select o as whole_order from orders o`). In a release check that is the candidate
   schema, which then counts as any schema of production. A column that is new, and a type
-  that changes, are named without it.
+  that changes, are named without it. So one change is not seen: a column with no alias
+  that now reads a table of the same name in another schema.
 - A type is its short name, such as `varchar(10)`, which an `ALTER TABLE` takes too, or
   the warehouse's own name for a type that has none, such as `date` or a struct. A name
   over 200 characters is cut, around the place where the two types differ. It is empty on

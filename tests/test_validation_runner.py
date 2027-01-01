@@ -903,7 +903,7 @@ def test_main_build_from_columns_lists_what_a_contract_changes_in_productions_ta
     ]
 
 
-@pytest.mark.parametrize("kind", ["view", "materialized view"])
+@pytest.mark.parametrize("kind", ["view", "materialized_view"])
 def test_main_build_from_columns_compares_a_view_which_no_run_of_a_python_node_drops(monkeypatch, capsys, kind):
     adapter = _TypedWarehouse({("analytics", "orders"): {"id": "BIGINT", "code": "VARCHAR(2)"}}, kind=kind)
     code, block = _build_beside_production(monkeypatch, capsys, adapter)

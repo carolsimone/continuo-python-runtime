@@ -341,6 +341,10 @@ class UnreadableQueryError(Exception):
     """
 
 
+RelationKind = Literal["table", "view", "materialized_view"]
+"""What a name of the warehouse is, as :meth:`TypeComparison.relation_kind` says it."""
+
+
 class TypeComparison(TableIntrospection):
     """Compares the columns of a query and of tables: their types, their sizes, and what a change of them needs.
 
@@ -358,7 +362,8 @@ class TypeComparison(TableIntrospection):
     * What happens to a text that is too long when it is cast? ``cast_cuts_text``: the check
       warns a team against a cast only where a cast loses a part of the text.
 
-    It may answer two more, whose default is always a safe answer:
+    It may answer two more. Without the first no column changes in place, and without the second
+    the check takes each name for a table:
 
     * Which columns of this table can get their new type in place? :meth:`changes_in_place`,
       through :meth:`_changes_in_place` when the types alone decide it.
@@ -400,8 +405,8 @@ class TypeComparison(TableIntrospection):
         as :meth:`table_columns` gives them. A column in the answer is a promise:
         ``ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`` with ``str(column_type(new))`` works
         while nothing else, such as a view, reads the column. It leaves every value as it is, and
-        every query that filters or joins on the column still finds its rows. To leave a column
-        out is always safe: continuo then needs a new table with all the rows.
+        every query that filters or joins on the column still finds each row by its value. To
+        leave a column out is always safe: continuo then needs a new table with all the rows.
 
         This default asks :meth:`_changes_in_place` for each column. An adapter overrides it when
         something of the table itself decides too.
@@ -420,7 +425,7 @@ class TypeComparison(TableIntrospection):
         """
         return False
 
-    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+    def relation_kind(self, schema: str, table: str) -> RelationKind:
         """What ``schema.table`` is, for a name that :meth:`table_columns` answers for.
 
         A model that was a view until now has one in production. dbt drops it when the model

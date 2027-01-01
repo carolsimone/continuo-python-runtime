@@ -145,6 +145,11 @@ all rows again and locks the table meanwhile, `integer` to `bigint` and more dec
 included. While a view reads the column, Postgres refuses every change of its type, also
 one in place: the view must go first.
 
+Two columns get the answer no whatever their types, which the adapter reads from
+`pg_attribute`. A text with a collation of its own would lose it: the statement gives it the
+collation of the new type, and then it compares and sorts in another way. And Postgres
+refuses to change a column that the table is partitioned by.
+
 `relation_kind(schema, table)` reads `pg_class`. A foreign table and a partitioned one are
 tables.
 

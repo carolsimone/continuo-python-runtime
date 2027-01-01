@@ -127,9 +127,10 @@ An `integer` with a Parquet bloom filter (`parquet_bloom_filter_columns`) gets n
 place either. The filter tells Trino which files do not hold a value, and it is made from the 4
 bytes of an integer. Trino looks for a `bigint` by its 8 bytes. So after the change a query
 finds no old row by the column, without an error, and a merge adds the row a second time. The
-adapter reads the setting of each column from `"<table>$properties"`. It does not see a filter
-in an old file when the table no longer has the setting. Trino makes no such filter for a
-number, and an ORC file's keeps working.
+adapter reads the setting of each column from `"<table>$properties"`, and says no to every
+integer when the login may not read that. It does not see a filter in an old file when the
+table no longer has the setting. Trino makes no such filter for a number, and an ORC file's
+keeps working.
 
 `relation_kind(schema, table)` reads `information_schema.tables`, which lists a materialized
 view as a table.

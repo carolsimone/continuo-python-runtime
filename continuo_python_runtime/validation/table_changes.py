@@ -192,7 +192,7 @@ class _Names:
             return None
         flags = re.ASCII | re.IGNORECASE if self.any_letter_case else 0
         name = re.compile(self._ANY_SCHEMA.join(map(re.escape, parts)), flags)
-        return next((candidate for candidate in names if name.fullmatch(candidate)), None)
+        return next((known for known in names if name.fullmatch(known)), None)
 
 
 def _changed_columns(
@@ -232,8 +232,8 @@ def _matched(
     """Each column *built* with production's of the same name, or None, and production's that are left.
 
     The exact name comes first, so two columns whose names differ only in their letter case find
-    their own. Then any letter case does, where the engine takes it, and then a name that holds the
-    candidate schema.
+    their own. Then any letter case of A to Z does, where the engine takes it, and then a name that
+    holds the candidate schema.
     """
     left = {column.name: column for column in production}
     found: dict[str, LiveColumn] = {}

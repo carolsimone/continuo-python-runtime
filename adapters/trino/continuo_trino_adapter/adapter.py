@@ -71,7 +71,7 @@ import time
 import uuid
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pyarrow as pa  # type: ignore[import-untyped]
@@ -84,6 +84,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     DependentsRemoval,
     LiveColumn,
     QueryColumn,
+    RelationKind,
     TypeComparison,
     UnreadableQueryError,
     UpsertCapable,
@@ -763,6 +764,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         an integer, and Trino looks for a bigint by its 8 bytes. So after the change a query finds
         no old row by the column, without an error, and a merge adds the row a second time (seen
         with Trino 483). Trino makes no such filter for a number, and the one of ORC keeps working.
+        No integer is in the answer when this login may not read the table's properties.
         """
         in_place = super().changes_in_place(schema, table, changes)
         integers = {name for name in in_place if self.column_type(changes[name][0]).kind is TypeKind.INTEGER}
@@ -794,7 +796,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
             return new.decimals == old.decimals and _in_eight_bytes(new) == _in_eight_bytes(old)
         return old.kind is TypeKind.INTEGER
 
-    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+    def relation_kind(self, schema: str, table: str) -> RelationKind:
         """What ``schema.table`` is; Trino lists a materialized view as a table."""
         views = self._execute(
             f"SELECT 1 FROM {_quote(self._catalog)}.information_schema.tables "

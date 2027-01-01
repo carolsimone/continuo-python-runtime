@@ -53,6 +53,18 @@ def test_query_columns_keeps_the_drivers_error_of_a_query_trino_did_not_answer(e
     assert caught.value is error
 
 
+def test_an_integer_is_not_changed_in_place_when_the_login_may_not_read_the_tables_settings() -> None:
+    denied = TrinoUserError({"errorType": "USER_ERROR", "errorName": "PERMISSION_DENIED", "message": "Access Denied"})
+    changes = {"id": ("integer", "bigint"), "amount": ("decimal(5,2)", "decimal(12,2)")}
+    assert TrinoAdapter(_FailingConnection(denied), "iceberg").changes_in_place("analytics", "orders", changes) == {"amount"}
+
+
+def test_a_warehouse_that_does_not_answer_for_the_tables_settings_keeps_the_drivers_error() -> None:
+    gone = TrinoExternalError({"errorType": "EXTERNAL", "errorName": "ICEBERG_CATALOG_ERROR", "message": "Failed to load table"})
+    with pytest.raises(TrinoExternalError):
+        TrinoAdapter(_FailingConnection(gone), "iceberg").changes_in_place("analytics", "orders", {"id": ("integer", "bigint")})
+
+
 def test_dropping_a_table_leaves_its_dependents_reading_a_missing_table():
     assert TrinoAdapter.drop_semantics == "late_binding"
 

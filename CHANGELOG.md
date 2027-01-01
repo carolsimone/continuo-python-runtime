@@ -15,8 +15,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   types, and whether the warehouse makes the change in place, without writing a row again.
   Nothing is compared when production has no such table. A difference never fails the op.
 - For adapter authors: `TypeComparison` asks two more questions, and an adapter need answer
-  neither. `changes_in_place` says which columns of a table get another type with no row
-  written again, so that every query still finds its rows by the column. The default answer is
+  neither. `changes_in_place` says which columns of a table get another type in place: no row
+  is written again, and every query still finds its rows by the column. The default answer is
   none, which is always safe. An adapter overrides `_changes_in_place`, which is asked only
   about a type that holds every value of the old one, and the method itself when something of
   the table decides too. `relation_kind` says whether a name is a table, a view or a

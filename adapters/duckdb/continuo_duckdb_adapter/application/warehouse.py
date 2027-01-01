@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AppendCapable,
@@ -19,6 +19,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     DependentsRemoval,
     LiveColumn,
     QueryColumn,
+    RelationKind,
     TypeComparison,
     UpsertCapable,
     WarehouseAdapter,
@@ -217,7 +218,7 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparis
         """
         return True
 
-    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+    def relation_kind(self, schema: str, table: str) -> RelationKind:
         """What ``schema.table`` is; DuckDB has no materialized view."""
         return "table" if self._gateway.table_exists(QualifiedTable.of(schema, table)) else "view"
 

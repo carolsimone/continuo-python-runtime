@@ -42,8 +42,8 @@ import re
 import time
 import uuid
 
-from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Literal
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any
 
 import psycopg2  # type: ignore[import-untyped]
 import pyarrow as pa  # type: ignore[import-untyped]
@@ -55,6 +55,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     LiveColumn,
     QueryColumn,
+    RelationKind,
     TypeComparison,
     UnreadableQueryError,
     UpsertCapable,
@@ -913,6 +914,29 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
             )
         return [QueryColumn(column.name, name) for column, (name,) in zip(columns, types, strict=True)]
 
+    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
+        """As the port says, without each text that has a collation of its own, and each column the table is partitioned by.
+
+        The statement gives a text the collation of its new type. So a column with another one
+        compares and sorts in another way after it: a query can miss a row, and a unique index can
+        take one twice. And postgres refuses to change a column of the partition key.
+        """
+        in_place = super().changes_in_place(schema, table, changes)
+        if not in_place:
+            return in_place
+        with self._cursor("pg_attribute") as cur:
+            cur.execute(
+                "SELECT a.attname FROM pg_catalog.pg_attribute a "
+                "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
+                "LEFT JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid "
+                "WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 "
+                "AND (a.attcollation <> t.typcollation OR a.attnum = ANY (p.partattrs))",
+                (schema, table),
+            )
+            return in_place - {name for (name,) in cur.fetchall()}
+
     def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
         """A longer text, and a larger number with the same decimals: only the catalog changes.
 
@@ -924,7 +948,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
             return old.name in ("varchar", "text")
         return old.kind is TypeKind.NUMBER and (new.size is None or new.decimals == old.decimals)
 
-    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+    def relation_kind(self, schema: str, table: str) -> RelationKind:
         """What ``schema.table`` is; a foreign table and a partitioned one are tables."""
         with self._cursor("pg_class") as cur:
             cur.execute(
@@ -936,7 +960,7 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
             row = cur.fetchone()
         if row is None:
             return "table"
-        return "view" if row[0] == "v" else "materialized view"
+        return "view" if row[0] == "v" else "materialized_view"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

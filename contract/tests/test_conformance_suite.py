@@ -504,6 +504,28 @@ def test_the_suite_catches_an_adapter_that_takes_a_view_for_a_table():
         TestMemoryTypeComparison().test_relation_kind_tells_a_view_from_a_table(_ViewBlindWarehouse(), "conf")
 
 
+class _StoringWarehouse(_SizedWarehouse):
+    """Creates a materialized view too, and calls it *kind*."""
+
+    def __init__(self, kind):
+        super().__init__()
+        self.kind = kind
+
+    def fetch(self, sql):
+        return None if "MATERIALIZED VIEW" in sql else super().fetch(sql)
+
+    def relation_kind(self, schema, table):
+        return self.kind if table.endswith("_stored") else super().relation_kind(schema, table)
+
+
+def test_the_suite_catches_an_adapter_that_takes_a_materialized_view_for_a_view():
+    case = TestMemoryTypeComparison().test_relation_kind_takes_no_materialized_view_for_a_view
+    for kind in ("materialized_view", "table"):
+        case(_StoringWarehouse(kind), "conf")
+    with pytest.raises(AssertionError, match="takes a materialized view for a view"):
+        case(_StoringWarehouse("view"), "conf")
+
+
 class _SilentWarehouse(_SizedWarehouse):
     """Answers neither of the two questions an adapter may leave to the port."""
 

@@ -148,6 +148,9 @@ DuckLake also takes some changes to another kind of type, such as `INTEGER` to
 `DECIMAL(12,0)` and `DATE` to `TIMESTAMP`. The answer for those is no: another kind of
 type is another column for a release check, on every engine.
 
+An old value of a `FLOAT` column stays what it was. So after the change to `DOUBLE` an old 0.1
+is 0.10000000149011612, and `WHERE x = 0.1` does not find it any more.
+
 `relation_kind(schema, table)` is `view` for a name that is no table. DuckDB has no
 materialized view.
 

@@ -340,6 +340,23 @@ def test_of_very_many_columns_the_block_holds_the_first_and_the_log_all(read_wit
     assert all(caplog.text.count(f"orders.{name}: ") == 1 for name in names)
 
 
+def test_the_columns_of_a_very_wide_table_stay_out_of_the_block_and_its_sentences_stay_in(read_with_sql, caplog):
+    def block_of(width):
+        names = [f"a_column_of_a_wide_table_{i}" for i in range(width)]
+        _, block = read_with_sql(_comparing(
+            built=dict.fromkeys(names, "character varying(10)"),
+            given={name: ("character varying(50)", "text")[i % 2] for i, name in enumerate(names)},
+        ))
+        assert len(block["message"].splitlines()) == len(block["warnings"]) == 20
+        # continuo's worker drops a whole block over 96 KiB, and it counts a quote as two bytes.
+        assert len(json.dumps(json.dumps(block))) < 96 * 1024
+        return block
+
+    assert len(block_of(500)["columns"]) == 500 and "the result block" not in caplog.text
+    assert block_of(2000)["columns"] == []
+    assert "orders: the result block holds none of its 2000 columns, because the list is too long for it" in caplog.text
+
+
 def test_sql_that_only_dbts_own_session_can_read_is_not_compared(read_with_sql, caplog):
     # dbt has just built the model from this SQL, so the model is right. The session of the op
     # has no search_path of the profile, no sql_header and no database that the profile attaches.

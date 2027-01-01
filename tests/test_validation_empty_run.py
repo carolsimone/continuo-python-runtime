@@ -5,14 +5,7 @@ import stat
 import pytest
 import sqlglot
 
-from continuo_engine_contract.port import (
-    AdapterDiscoveryError,
-    LiveColumn,
-    QueryColumn,
-    TableIntrospection,
-    TypeComparison,
-    UnreadableQueryError,
-)
+from continuo_engine_contract.port import AdapterDiscoveryError, LiveColumn, TableIntrospection
 from continuo_python_runtime.validation import empty_run
 from tests.warehouse_read_fakes import run_op, with_env
 
@@ -251,125 +244,6 @@ def test_a_table_dbt_did_not_build_fails_the_op():
         f"{SCHEMA}: it selected no node, or gave the table another name or place"
     )
     assert block["columns"] == []
-
-
-def _comparing(built, given, *, query_error=None):
-    """The warehouse holds the table with the columns *built*, and a query gives the columns *given*.
-
-    Both map a column's name to its type. ``cls.asked`` holds each query as it was asked.
-    """
-
-    class _Comparing(_warehouse({(SCHEMA, "orders"): [LiveColumn(n, True, t) for n, t in built.items()]}), TypeComparison):
-        cast_cuts_text = True
-        asked = []
-
-        def query_columns(self, sql):
-            type(self).asked.append(sql)
-            if query_error is not None:
-                raise query_error
-            return [QueryColumn(n, t) for n, t in given.items()]
-
-    return _Comparing
-
-
-@pytest.fixture
-def read_with_sql(tmp_path):
-    """Runs read_columns with the SQL write_empty_sql wrote, ending in *end*."""
-    def _read_with_sql(cls, *, end=""):
-        path = tmp_path / "node.sql"
-        path.write_text(f"select * from (\nselect 1 as id -- ;\n) as continuo_no_rows where 1 = 0{end}\n", encoding="utf-8")
-        return _read(cls, EMPTY_SQL_PATH=str(path))
-    return _read_with_sql
-
-
-def test_a_column_too_small_for_its_sql_fails_the_op_and_names_the_others_that_can_fail(read_with_sql):
-    cls = _comparing(
-        built={"code": "character varying(10)", "amount": "numeric(5,2)", "total": "numeric(7,2)", "id": "bigint"},
-        given={"code": "character varying(50)", "amount": "numeric(12,2)", "total": "numeric", "id": "bigint"},
-    )
-    code, block = read_with_sql(cls)
-    assert code == 1 and block["status"] == "error" and block["reason"] == "contract_too_small"
-    assert block["message"].splitlines() == [
-        "orders.code: the SQL gives varchar(50), the contract allows varchar(10). Make the size in the contract 50, "
-        "or remove the size. Do not cast: a cast cuts long values without an error.",
-        "orders.amount: the SQL gives decimal(12,2), the contract allows decimal(5,2). Make the contract decimal(12,2).",
-    ]
-    assert block["warnings"] == [
-        "orders.total: the SQL gives a number with no size, the contract allows decimal(7,2). "
-        "Write decimal(38,2) in the contract."
-    ]
-    assert [c["name"] for c in block["columns"]] == ["code", "amount", "total", "id"] and cls.closed == 1
-
-
-def test_a_size_that_is_not_known_only_warns(read_with_sql, caplog):
-    code, block = read_with_sql(_comparing(built={"code": "character varying(10)"}, given={"code": "text"}))
-    assert code == 0 and block["status"] == "success" and block["message"] == ""
-    (warning,) = block["warnings"]
-    assert warning.startswith("orders.code: the SQL gives text with no size, the contract allows varchar(10).")
-    assert warning in caplog.text
-
-
-@pytest.mark.parametrize("end", ["", ";"])
-def test_the_adapter_gets_the_sql_as_one_query_with_no_semicolon_at_its_end(read_with_sql, end):
-    # A last semicolon of the team's SQL reaches this op for a view on Trino, which refuses one.
-    cls = _comparing(built={"id": "bigint"}, given={"id": "bigint"})
-    code, block = read_with_sql(cls, end=end)
-    assert code == 0 and block["warnings"] == []
-    assert cls.asked == ["select * from (\nselect 1 as id -- ;\n) as continuo_no_rows where 1 = 0"]
-
-
-def test_without_the_sql_nothing_is_compared():
-    cls = _comparing(built={"code": "varchar(1)"}, given={"code": "varchar(5)"})
-    code, block = _read(cls)
-    assert code == 0 and block["warnings"] == [] and cls.asked == []
-
-
-def test_an_adapter_that_cannot_compare_says_so_in_the_log(read_with_sql, caplog):
-    code, block = read_with_sql(_warehouse({(SCHEMA, "orders"): ORDERS}))
-    assert code == 0 and block["warnings"] == []
-    assert "cannot compare the table orders with its SQL" in caplog.text
-
-
-@pytest.mark.parametrize(("built", "given"), [("varchar(1)", "varchar(5)"), ("varchar(1)", "varchar")])
-def test_of_very_many_columns_the_block_holds_the_first_and_the_log_all(read_with_sql, caplog, built, given):
-    names = [f"c{i}" for i in range(30)]
-    _, block = read_with_sql(_comparing(built=dict.fromkeys(names, built), given=dict.fromkeys(names, given)))
-    said = block["message"].splitlines() or block["warnings"]
-    assert [s.split(":")[0] for s in said] == [f"orders.c{i}" for i in range(19)] + ["orders"]
-    assert said[-1] == "orders: 11 more columns, which the log names"
-    assert all(caplog.text.count(f"orders.{name}: ") == 1 for name in names)
-
-
-def test_sql_that_only_dbts_own_session_can_read_is_not_compared(read_with_sql, caplog):
-    # dbt has just built the model from this SQL, so the model is right. The session of the op
-    # has no search_path of the profile, no sql_header and no database that the profile attaches.
-    refused = UnreadableQueryError("function fx_rate() does not exist\nmore")
-    cls = _comparing(built={"id": "bigint"}, given={}, query_error=refused)
-    code, block = read_with_sql(cls)
-    assert code == 0 and block["status"] == "success" and block["warnings"] == []
-    assert [c["name"] for c in block["columns"]] == ["id"] and cls.closed == 1
-    assert "orders: its table is not compared with its SQL, because only dbt's own session can read that SQL" in caplog.text
-    assert "function fx_rate() does not exist" in caplog.text
-
-
-def test_a_warehouse_that_gives_no_answer_about_the_sql_fails_the_read(read_with_sql):
-    cls = _comparing(built={"code": "varchar(1)"}, given={}, query_error=RuntimeError("connection reset\nmore"))
-    code, block = read_with_sql(cls)
-    assert code == 1 and block["status"] == "error" and block["warnings"] == [] and cls.closed == 1
-    assert block["message"] == "could not read the columns the SQL of orders gives: connection reset"
-
-
-def test_a_sql_file_that_holds_no_read_query_is_a_bad_input(read_with_sql):
-    cls = _comparing(built={"id": "bigint"}, given={}, query_error=ValueError("expected one read query, got nothing"))
-    code, block = read_with_sql(cls)
-    assert code == 2 and block["status"] == "error" and cls.closed == 1
-    assert block["message"] == "EMPTY_SQL_PATH holds no read query: expected one read query, got nothing"
-
-
-def test_a_missing_sql_file_is_named(tmp_path):
-    cls = _comparing(built={"id": "bigint"}, given={"id": "bigint"})
-    code, block = _read(cls, EMPTY_SQL_PATH=str(tmp_path / "missing.sql"))
-    assert code == 2 and "EMPTY_SQL_PATH" in block["message"] and cls.connected == 0
 
 
 def test_a_lookup_that_fails_fails_the_read():

@@ -91,23 +91,6 @@ regex) admits spellings Trino does not recognize as type names: `TEXT`,
 rejected anything injection-shaped. Every other grammar token is valid Trino DDL
 unchanged.
 
-## The columns a query gives
-
-`TrinoAdapter` is a `TypeComparison`: a release check compares the columns a dbt
-model's SQL gives with the table its enforced dbt contract created.
-`query_columns(sql)` runs the query with `LIMIT 0`, so no row is read, and gives
-each type as Trino names it in a result: `varchar(50)`, `decimal(12, 2)`. A `sum()`
-of decimals has 38 digits, whatever it adds up. A table in Iceberg keeps no text
-size, so only its numbers can be too small.
-
-It raises `UnreadableQueryError` for Trino's user errors, such as a name that this
-session does not know. A query that Trino did not answer, because it was ended from
-outside (`ADMINISTRATIVELY_KILLED`), no resource group took it (`QUERY_REJECTED`) or a
-catalog did not start (`CATALOG_UNAVAILABLE`), keeps the driver's own error, and so does
-every other failure.
-
-`cast_cuts_text` is true: `CAST('abcdef' AS varchar(3))` is `abc`, without an error.
-
 ## Dependents of a table
 
 Trino declares `drop_semantics = "late_binding"`: a drop of a table destroys

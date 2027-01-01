@@ -56,7 +56,7 @@ separate validation-side port, adapter class, entry-point group or image: one
 `ensure_table` / `load`, plus the opt-in `table_columns` / `has_rows` / `append` / `upsert`
 capabilities) and validation (`ensure_schema` / `drop_schema` /
 `build_empty_from_sql` / `build_empty_from_columns` / `build_empty_from_prod` /
-`check_binds`, plus the opt-in `query_columns`), and one image per engine runs both roles.
+`check_binds`), and one image per engine runs both roles.
 
 | Package (distribution name) | Module | Lives in | Role |
 | --- | --- | --- | --- |
@@ -900,7 +900,7 @@ needs no `TABLE_NAME`.
 |---|---|---|
 | `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, with a `;` that ends the SQL at the end of that query, and writes it to `EMPTY_SQL_PATH`, readable by every user |
 | `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when the login sees that table, and nothing when it does not: a table the login holds no right on counts as missing. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
-| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names. Given `EMPTY_SQL_PATH`, the file `write_empty_sql` wrote, it also compares them with the columns that SQL gives |
+| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names |
 
 `write_empty_sql` never connects: it takes the engine from the adapter the image
 installs. The outer query is there for the tables the release check did not
@@ -908,58 +908,8 @@ build, a source above all: the SQL still reads those where they are, and dbt
 would load their rows. Like every op that takes a node's SQL, it refuses
 anything but one read query.
 
-dbt creates the table of a model with an enforced dbt contract with the types it
-declares, and loads the rows of the model's SQL into it. The check loads no row,
-so a value that is too large would first show in a production run. `read_columns`
-finds such a column by its size, the same way on every engine:
-
-| The SQL gives | The dbt contract allows | Result |
-|---|---|---|
-| a larger size: `varchar(50)`, `decimal(12,2)` | `varchar(10)`, `decimal(5,2)` | fails |
-| a text with no size, as `upper(code)` gives on Postgres | `varchar(10)` | warning |
-| a number with no size, or with 38 digits or more, as a `sum()` of decimals gives | `decimal(12,2)` | warning |
-| the same number | `decimal(38,2)` | passes |
-| a number with more decimals: `decimal(14,4)`, as `amount * 0.19` gives on Trino | `decimal(12,2)` | warning: each value is rounded |
-| a wider integer or float: `integer`, `double precision` | `smallint`, `real` | warning |
-| an equal or smaller size: `varchar(2)` | `varchar(10)` | passes |
-
-A number's size is in its digits before the point, then in its decimals. So
-`decimal(12,2)`, with ten digits before the point, is too large for
-`decimal(12,4)`, which has eight. `decimal(14,4)` has ten too, so `decimal(12,2)`
-only rounds it. The very largest values fail even so, because rounding gives them
-one more digit: 9999999999.9999 becomes 10000000000.00.
-
-dbt refuses most differences of type itself, before this comparison: a text in a
-number, and on Trino and DuckDB every other width of an integer or a float. On
-Postgres it takes the two widths of the table. On DuckDB it also refuses every other
-size of a number, a smaller one too, so there a team casts the column in its SQL.
-
-Give `EMPTY_SQL_PATH` for a dbt model alone. A model's view, and its table with no
-enforced dbt contract, have the SQL's own types, so nothing differs there. A
-snapshot's table has production's columns, from no dbt contract. A table format
-that keeps no text size, as Iceberg and DuckLake do, leaves only number sizes to
-compare. Two types of different kinds are not compared, and neither is a date, a
-time, a boolean, an array or a row.
-
-`read_columns` reads the SQL's columns in a session of its own, after dbt built the
-model from the same SQL. SQL that only dbt's own session can read is not compared,
-and the log says why. That is SQL which needs a `sql_header`, the profile's
-`search_path`, a database the profile attaches, or a file of the project. The op
-fails when the warehouse gives no answer about the SQL, as after a lost connection
-or a timeout. An adapter that is no `TypeComparison` compares nothing, and the log
-says so.
-
-One kind of SQL can get a wrong answer: it names a table without its schema, and the
-two sessions find a table of that name in different schemas. The op then compares the
-sizes of the table its own session finds. `ref()` and `source()` always write the schema.
-
 The block has `op`, and `copied` (`copy_if_exists`: whether it copied a
-table) or `columns` and `warnings` (`read_columns`: a list of
-`{name, data_type, nullable}`, and a list of sentences). Each sentence names the
-column, both types and what to do, such as `orders.total: the SQL gives a number
-with no size, the contract allows decimal(12,2). Write decimal(38,2) in the
-contract.` A list has 20 sentences at most; the last one then counts the columns
-that only the log names.
+table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
 
 | Situation | `reason` | exit | `message` |
 |---|---|---|---|
@@ -967,10 +917,8 @@ that only the log names.
 | the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
 | a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
-| the warehouse gave no answer about the SQL's columns: a lost connection, a timeout, a table that stays locked | none | 1 | `could not read the columns the SQL of <table> gives: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
-| a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 20 lines at most: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns` and `warnings` |
-| a missing or malformed input, SQL that `write_empty_sql` refuses because it is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
+| a missing or malformed input, SQL that is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop
 

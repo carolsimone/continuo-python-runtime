@@ -659,18 +659,14 @@ def test_a_reader_that_holds_the_table_and_then_reads_an_owned_view_gets_its_row
     assert waits == [f"another session uses {s}.t, so the swap of the new table {s}.t waits (attempt 1)"]
 
 
-def test_a_reader_that_holds_a_copy_and_then_reads_the_table_gets_its_rows(world, load, in_background, caplog):
+def test_a_reader_that_holds_a_copy_and_then_reads_the_table_gets_its_rows(world, load, waiting_load, caplog):
     """The drop needs both the other way round, and the copy belongs to a person. The rows are loaded once."""
     s, desk = world.s, world.desk
     load(FIRST)
     world.as_node(f"GRANT SELECT ON {s}.t TO {world.person}")
     world.as_person(f"CREATE MATERIALIZED VIEW {desk}.my_copy AS SELECT id FROM {s}.t")
     caplog.set_level(logging.INFO, logger="continuo_postgres_adapter")
-    world.as_person("BEGIN")
-    world.as_person(f"SELECT * FROM {desk}.my_copy")
-    results, loading = in_background(load)
-    # The load asks for the copy's lock for a few milliseconds at a time, too short to be seen for sure.
-    _wait_until(lambda: "waits (attempt" in caplog.text)
+    results, loading = waiting_load(f"{desk}.my_copy")
     time.sleep(1.3)  # longer than deadlock_timeout, as above
     assert world.as_person(f"SELECT id FROM {s}.t ORDER BY 1") == [(1,), (2,)]
     world.as_person("COMMIT")

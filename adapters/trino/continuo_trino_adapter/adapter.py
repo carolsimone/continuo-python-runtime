@@ -4,8 +4,7 @@ One class covers both roles Continuo asks of an engine: validation DDL
 (``ensure_schema``/``drop_schema``, the empty builds, ``check_binds``)
 and Python node data-plane I/O (``fetch`` executes one declared read and returns
 an Arrow table; ``ensure_table`` creates a table when it is absent, ``load``
-builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape,
-and ``query_columns`` the columns a query gives),
+builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape),
 plus the views that read a table: ``dependents`` lists them and
 ``_drop_dependent`` drops one.
 
@@ -82,9 +81,6 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     DependentsRemoval,
     LiveColumn,
-    QueryColumn,
-    TypeComparison,
-    UnreadableQueryError,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -104,18 +100,11 @@ from continuo_engine_contract.views import (  # type: ignore[import-untyped]
 import trino
 
 from trino.auth import BasicAuthentication
-from trino.exceptions import TrinoUserError
 
 logger = logging.getLogger("continuo_trino_adapter")
 
 # The engine's name in OpenTelemetry's database conventions (`db.system.name`).
 _SYSTEM = "trino"
-
-# Trino counts these among the errors of a query's author too, but they say nothing of the query:
-# it was ended from outside, no resource group took it, or a catalog did not start.
-_NOT_ANSWERED = frozenset({
-    "ABANDONED_QUERY", "ADMINISTRATIVELY_KILLED", "CATALOG_UNAVAILABLE", "QUERY_REJECTED", "USER_CANCELED",
-})
 
 # Grammar spellings that are not valid Trino type names, mapped to the Trino
 # spelling with equivalent semantics. Matching is case-insensitive; lookup keys
@@ -404,11 +393,10 @@ def _is_unreachable(exc: BaseException) -> bool:
     return False
 
 
-class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparison, DependentsRemoval):
+class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
     """WarehouseAdapter speaking Trino (Iceberg connector) over the trino DBAPI."""
 
     drop_semantics = "late_binding"
-    cast_cuts_text = True
 
     def __init__(self, conn: "trino.dbapi.Connection", catalog: str) -> None:
         self._conn = conn
@@ -526,8 +514,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         params: "list[Any] | None" = None,
         *,
         table: str | None = None,
-    ) -> tuple[list[Any], list[Any]]:
-        """Run one statement, report it as one timed query, and return its rows and columns.
+    ) -> tuple[list[Any], list[str]]:
+        """Run one statement, report it as one timed query, and return its rows and column names.
 
         The trino DBAPI is lazy: execute() only starts the query, so the results
         must be consumed for DDL/DML to actually take effect, and the query's
@@ -547,7 +535,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
                     answer.rows = len(rows)
                 elif cur.rowcount >= 0:
                     answer.rows = cur.rowcount
-            return rows, list(cur.description or ())
+            return rows, [column.name for column in cur.description or ()]
         finally:
             cur.close()
 
@@ -709,8 +697,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
 
     def fetch(self, sql: str) -> "pa.Table":
         """Execute one declared read and return the result as an Arrow table."""
-        rows, columns = self._query("SELECT", sql)
-        return _arrow_table_from_rows([column.name for column in columns], rows)
+        rows, colnames = self._query("SELECT", sql)
+        return _arrow_table_from_rows(colnames, rows)
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
         """Names, nullability and types of ``schema.table`` from ``information_schema.columns``.
@@ -733,21 +721,6 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist in catalog {self._catalog}")
         return [LiveColumn(name=row[0], nullable=row[1] == "YES", data_type=row[2]) for row in rows]
-
-    def query_columns(self, sql: str) -> list[QueryColumn]:
-        """The columns *sql* gives, each with its type as Trino names it in a result (``decimal(38, 2)``).
-
-        Guarded as :meth:`check_binds` is. A text has the size it has in the query, which a table
-        in Iceberg does not keep.
-        """
-        ensure_single_read(sql, dialect="trino")
-        try:
-            _, columns = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __query_columns__ LIMIT 0")
-        except TrinoUserError as exc:
-            if exc.error_name in _NOT_ANSWERED:
-                raise
-            raise UnreadableQueryError(str(exc)) from exc
-        return [QueryColumn(column.name, column.type_code) for column in columns]
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

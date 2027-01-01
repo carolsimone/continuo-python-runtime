@@ -4,8 +4,8 @@
 :class:`CheckBindsConformance` and :class:`LoadConformance`, which every adapter runs,
 :class:`QueryTimingConformance`, for an adapter that times its
 queries, plus one test class per
-capability (:class:`IntrospectionConformance`, :class:`TypeComparisonConformance`,
-:class:`AppendConformance`, :class:`UpsertConformance`, :class:`DependentsConformance` and
+capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
+:class:`UpsertConformance`, :class:`DependentsConformance` and
 :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
 ``StartupConformance``, ``EmptyBuildConformance``, ``CheckBindsConformance``, ``LoadConformance``,
 ``QueryTimingConformance`` when
@@ -27,8 +27,7 @@ class but ``StartupConformance``:
     A schema name the tests may create tables in (``ensure_table`` creates
     it). The fixture drops it after the test.
 
-``StartupConformance`` takes two others, described on the class, and
-``TypeComparisonConformance`` takes all four.
+``StartupConformance`` takes two others, described on the class.
 
 Rows are read back through ``adapter.fetch`` with ANSI double-quoted
 identifiers; an engine that quotes differently overrides
@@ -42,7 +41,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import socket
-import sys
 import threading
 import time
 import uuid
@@ -61,7 +59,6 @@ from continuo_engine_contract.port import (
     DROP_SEMANTICS,
     Dependents,
     DependentsIntrospection,
-    UnreadableQueryError,
 )
 from continuo_engine_contract.queries import (
     OTHER,
@@ -70,7 +67,6 @@ from continuo_engine_contract.queries import (
     TimedQuery,
     listening_to_queries,
 )
-from continuo_engine_contract.sizes import Fit, TypeKind
 from continuo_engine_contract.views import ViewDefinition
 
 # More rows than one insert statement carries in any shipped adapter (postgres
@@ -147,10 +143,10 @@ class LateOpeningPort:
 
     For *refuse_for* seconds no socket holds the port, so the kernel refuses
     every connection to it, as a NetworkPolicy engine that rejects does; then
-    it listens and forwards each connection to *upstream*. With 0 seconds it is
-    open at once. A port that Docker publishes cannot stand in for the refusal:
-    Docker accepts the connection and then closes it, which a client reports as
-    a dropped connection, not a refused one.
+    it listens and forwards each connection to *upstream*. A port that Docker
+    publishes cannot stand in for the refusal: Docker accepts the connection
+    and then closes it, which a client reports as a dropped connection, not a
+    refused one.
     """
 
     def __init__(self, upstream: tuple[str, int], refuse_for: float) -> None:
@@ -164,10 +160,7 @@ class LateOpeningPort:
         self._sockets: list[socket.socket] = []
         self._timer = threading.Timer(refuse_for, self._open)
         self._timer.daemon = True
-        if refuse_for:
-            self._timer.start()
-        else:
-            self._open()
+        self._timer.start()
 
     def __enter__(self) -> LateOpeningPort:
         return self
@@ -199,12 +192,7 @@ class LateOpeningPort:
                 client.close()
                 continue
             with self._lock:
-                closed = self._closed
                 self._sockets.extend([client, upstream])
-            if closed:  # close() has not seen this connection
-                client.close()
-                upstream.close()
-                return
             threading.Thread(target=_pipe, args=(client, upstream), daemon=True).start()
             threading.Thread(target=_pipe, args=(upstream, client), daemon=True).start()
 
@@ -487,7 +475,7 @@ class IntrospectionConformance(ConformanceBase):
     def test_table_columns_reports_each_columns_type_as_the_engine_names_it(self, adapter, schema):
         table = self.new_table(adapter, schema, FX_COLUMNS)
         types = {column.name: column.data_type for column in adapter.table_columns(schema, table)}
-        folded = {name: _folded(data_type) for name, data_type in types.items()}
+        folded = {name: "".join(data_type.lower().split()) for name, data_type in types.items()}
         if not folded.get("rate", "").endswith("(12,6)"):
             raise AssertionError(f"the type of a DECIMAL(12,6) column is {types.get('rate')!r}: "
                                  "it must name its precision and scale, as (12,6)")
@@ -516,189 +504,6 @@ class IntrospectionConformance(ConformanceBase):
         self.new_table(adapter, schema, COLUMNS)  # the schema exists; only the table is missing
         with pytest.raises(LookupError):
             adapter.has_rows(schema, f"conf_missing_{uuid.uuid4().hex[:8]}")
-
-
-@dataclass(frozen=True)
-class TypePair:
-    """The largest value of a type, as SQL, and what a column of another type does with it.
-
-    *fit* is the answer where the column keeps the size its contract gives it.
-    """
-
-    value: str
-    column: str
-    fit: Fit
-
-
-_LONG_TEXT = "a" * 50
-_LARGE_NUMBER = "CAST(9999999999.99 AS DECIMAL(12,2))"
-TYPE_PAIRS: dict[str, TypePair] = {
-    "a shorter text": TypePair("CAST('ab' AS VARCHAR(2))", "VARCHAR(10)", Fit.FITS),
-    "a longer text": TypePair(f"CAST('{_LONG_TEXT}' AS VARCHAR(50))", "VARCHAR(10)", Fit.TOO_LARGE),
-    "a longer text, in a column with no size": TypePair(f"CAST('{_LONG_TEXT}' AS VARCHAR(50))", "TEXT", Fit.FITS),
-    "a text with no size": TypePair(f"CAST('{_LONG_TEXT}' AS VARCHAR)", "VARCHAR(10)", Fit.SIZE_UNKNOWN),
-    "a smaller number": TypePair("CAST(999.99 AS DECIMAL(5,2))", "DECIMAL(12,2)", Fit.FITS),
-    "a larger number": TypePair(_LARGE_NUMBER, "DECIMAL(5,2)", Fit.TOO_LARGE),
-    "a number with more decimals": TypePair("CAST(99.999 AS DECIMAL(5,3))", "DECIMAL(5,2)", Fit.ROUNDED),
-    "a sum": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(7,2)", Fit.SIZE_UNKNOWN),
-    "a sum, in the largest number": TypePair(f"SUM({_LARGE_NUMBER})", "DECIMAL(38,2)", Fit.FITS),
-    "a shorter integer": TypePair("CAST(2147483647 AS INTEGER)", "BIGINT", Fit.FITS),
-    "a longer integer": TypePair("CAST(9223372036854775807 AS BIGINT)", "INTEGER", Fit.TOO_LARGE),
-    "a shorter float": TypePair("CAST(3.4028235e38 AS REAL)", "DOUBLE PRECISION", Fit.FITS),
-}
-# What the engine does with the value of a pair, by the answer it must give for it.
-_STORED = {
-    Fit.FITS: "stored unchanged", Fit.ROUNDED: "stored rounded",
-    Fit.TOO_LARGE: "refused", Fit.SIZE_UNKNOWN: "refused",
-}
-
-
-class TypeComparisonConformance(ConformanceBase):
-    """For an adapter that is a ``TypeComparison``.
-
-    ``query_columns`` gives the columns a table built from the query has, reads no row,
-    takes one read query and nothing else, and tells a query that only another session can
-    read from a warehouse that is gone. A type fits in a column exactly when the engine
-    stores the type's largest value there unchanged, and ``cast_cuts_text`` says what a cast
-    does. The class also takes the fixtures of :class:`StartupConformance`.
-    """
-
-    def test_query_columns_gives_the_columns_of_a_table_built_from_the_query(self, adapter, schema):
-        sql = (
-            f"SELECT CAST('a' AS VARCHAR(20)) AS {quote('code')}, CAST(1.5 AS DECIMAL(12,6)) AS {quote('rate')}, "
-            f"SUM(CAST(1.5 AS DECIMAL(12,2))) AS {quote('total')}, CAST(1 AS INTEGER) AS {quote('n')}, "
-            f"CAST('2026-10-08' AS DATE) AS {quote('day')} -- the last line"
-        )
-        adapter.ensure_schema(schema)
-        adapter.build_empty_from_sql(schema, "conf_built", sql)
-        given, built = adapter.query_columns(sql), adapter.table_columns(schema, "conf_built")
-        if [column.name for column in given] != ["code", "rate", "total", "n", "day"]:
-            raise AssertionError(f"query_columns gave {given}, expected the columns in the query's order")
-        types = {column.name: column.data_type for column in built}
-        for column in given:
-            if _folded(column.data_type) == _folded(types[column.name]):
-                continue
-            held = adapter.column_type(types[column.name])
-            if held is None or held.kind is not TypeKind.TEXT or held.size is not None:
-                raise AssertionError(f"{column.name} is {column.data_type!r} in the query and "
-                                     f"{types[column.name]!r} in a table built from it")
-
-    def test_query_columns_reads_no_row(self, adapter, schema):
-        table = self.new_table(adapter, schema, COLUMNS)
-        adapter.load(schema, table, table_of(ARROW, [(1, "a", None)]), columns=COLUMNS, config={})
-        fails_on_the_row = (
-            f"SELECT CAST({quote('name')} AS INTEGER) AS {quote('n')} FROM {quote(schema)}.{quote(table)}"
-        )
-        with pytest.raises(Exception):
-            adapter.fetch(fails_on_the_row)
-        if [column.name for column in adapter.query_columns(fails_on_the_row)] != ["n"]:
-            raise AssertionError("query_columns did not give the one column n")
-
-    @pytest.mark.parametrize("sql", [
-        "WITH x AS (DELETE FROM {table} RETURNING *) SELECT * FROM x",
-        "SELECT * INTO {copy} FROM {table}",
-        "SELECT {id} FROM {table}; DELETE FROM {table}",
-    ])
-    def test_query_columns_refuses_what_is_not_one_read_query(self, adapter, schema, sql):
-        table = f"{quote(schema)}.{quote(self.new_table(adapter, schema, COLUMNS))}"
-        copy = f"{quote(schema)}.{quote('conf_copy')}"
-        with pytest.raises(ValueError):
-            adapter.query_columns(sql.format(table=table, copy=copy, id=quote("id")))
-
-    @pytest.mark.parametrize("sql", ["SELECT {a} FROM {schema}.{missing}", "SELECT conf_missing(1) AS {a}"])
-    def test_query_columns_tells_a_query_that_only_another_session_can_read(self, adapter, schema, sql):
-        adapter.ensure_schema(schema)
-        with pytest.raises(UnreadableQueryError):
-            adapter.query_columns(sql.format(a=quote("a"), schema=quote(schema), missing=quote("conf_missing")))
-        if [column.name for column in adapter.query_columns(f"SELECT 1 AS {quote('n')}")] != ["n"]:
-            raise AssertionError("query_columns no longer answers after a query that it could not read")
-
-    def test_query_columns_keeps_the_drivers_error_when_the_warehouse_is_gone(
-        self, warehouse_address, adapter_from_env
-    ):
-        with LateOpeningPort(warehouse_address, refuse_for=0) as port:
-            adapter = adapter_from_env("127.0.0.1", port.port)
-        # The port is closed now, so nothing of the warehouse answers.
-        try:
-            with pytest.raises(Exception) as caught:  # each driver raises its own error
-                adapter.query_columns("SELECT * FROM information_schema.tables")
-        finally:
-            adapter.close()
-        if isinstance(caught.value, UnreadableQueryError):
-            raise AssertionError(f"query_columns says that a warehouse which is gone refused the query: {caught.value}")
-
-    @pytest.mark.parametrize("pair", TYPE_PAIRS.values(), ids=TYPE_PAIRS)
-    def test_a_type_fits_in_a_column_when_its_largest_value_does(self, adapter, schema, pair):
-        columns = [_column("v", pair.column)]
-        table = self.new_table(adapter, schema, columns)
-        read = f"SELECT {pair.value} AS {quote('v')}"
-        (given,), (held,) = adapter.query_columns(read), adapter.table_columns(schema, table)
-        kept = adapter.column_type(held.data_type)
-        fit = Fit.FITS if kept is not None and kept.size is None else pair.fit
-        _require_fit(adapter, given.data_type, held.data_type, fit)
-        data = adapter.fetch(read)
-        value = data.to_pylist()[0]["v"]
-        try:
-            adapter.load(schema, table, data, columns=columns, config={})
-        except Exception:  # each driver raises its own error
-            done = "refused"
-        else:
-            unchanged = self.read_rows(adapter, schema, table, ["v"]) == [(value,)]
-            done = "stored unchanged" if unchanged else "stored rounded"
-        if done != _STORED[fit]:
-            raise AssertionError(f"{given.data_type} in {held.data_type} is {fit}, "
-                                 f"but the value {value!r} was {done}")
-
-    def test_rounding_refuses_only_the_values_that_get_one_more_digit(self, adapter, schema):
-        columns = [_column("v", "DECIMAL(4,2)")]
-        table = self.new_table(adapter, schema, columns)
-        (given,) = adapter.query_columns(f"SELECT CAST(1.5 AS DECIMAL(5,3)) AS {quote('v')}")
-        (held,) = adapter.table_columns(schema, table)
-        _require_fit(adapter, given.data_type, held.data_type, Fit.ROUNDED)
-        largest_kept = adapter.fetch(f"SELECT CAST(99.994 AS DECIMAL(5,3)) AS {quote('v')}")
-        adapter.load(schema, table, largest_kept, columns=columns, config={})
-        if (rows := self.read_rows(adapter, schema, table, ["v"])) != [(Decimal("99.99"),)]:
-            raise AssertionError(f"99.994 was stored as {rows}, expected 99.99")
-        with pytest.raises(Exception):  # rounded, it is 100.00
-            adapter.load(schema, table, adapter.fetch(f"SELECT CAST(99.995 AS DECIMAL(5,3)) AS {quote('v')}"),
-                         columns=columns, config={})
-
-    def test_a_longer_float_does_not_fit_in_a_shorter_one(self, adapter, schema):
-        # A data contract has no REAL, so no load can write one: the type comes from a query,
-        # and a cast shows that a real does not hold the value.
-        largest = "CAST(1.7976931348623157e308 AS DOUBLE PRECISION)"
-        longer, shorter = adapter.query_columns(f"SELECT {largest} AS a, CAST(1.5 AS REAL) AS b")
-        _require_fit(adapter, longer.data_type, shorter.data_type, Fit.TOO_LARGE)
-        try:
-            (row,) = adapter.fetch(f"SELECT CAST({largest} AS REAL) AS v").to_pylist()
-        except Exception:  # each driver raises its own error
-            return
-        if row["v"] == sys.float_info.max:
-            raise AssertionError(f"{shorter.data_type} holds the largest value of {longer.data_type}")
-
-    def test_cast_cuts_text_says_what_a_cast_does_with_a_text_that_is_too_long(self, adapter, schema):
-        try:
-            (row,) = adapter.fetch("SELECT CAST('abcdef' AS VARCHAR(3)) AS v").to_pylist()
-            cuts = row["v"] != "abcdef"
-        except Exception:  # a cast that fails loses nothing without an error
-            cuts = False
-        declared = getattr(type(adapter), "cast_cuts_text", None)
-        if declared is not cuts:
-            raise AssertionError(f"{type(adapter).__name__}.cast_cuts_text is {declared!r}, "
-                                 f"and a cast of a text that is too long {'cuts it' if cuts else 'does not cut it'}")
-
-
-def _require_fit(adapter: Any, given: str, held: str, fit: Fit) -> None:
-    """AssertionError unless the adapter answers *fit* for a value of type *given* in a column of type *held*."""
-    value_type, column_type = adapter.column_type(given), adapter.column_type(held)
-    if value_type is None or column_type is None:
-        raise AssertionError(f"the adapter reads no size in {given!r} or {held!r}")
-    if (answer := value_type.fit_in(column_type)) is not fit:
-        raise AssertionError(f"{given} in {held} is {answer}, expected {fit}")
-
-
-def _folded(data_type: str) -> str:
-    return "".join(data_type.lower().split())
 
 
 def _column(name: str, type_: str, nullable: bool = True) -> dict[str, Any]:

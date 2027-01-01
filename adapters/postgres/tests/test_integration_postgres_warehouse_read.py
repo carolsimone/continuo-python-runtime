@@ -33,15 +33,6 @@ def _connect():
     return conn
 
 
-def _execute(sql: str) -> None:
-    conn = _connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(sql)
-    finally:
-        conn.close()
-
-
 @pytest.fixture
 def estate(monkeypatch) -> Iterator[tuple[str, str]]:
     """A seed with a continuo view in schema ``s``, and a view of another owner in schema ``b``."""
@@ -319,14 +310,23 @@ def empty_run_schemas(estate) -> Iterator[tuple[str, str, PostgresAdapter]]:
 def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_row(empty_run_schemas, tmp_path):
     """The table the written SQL creates has the columns the node's own SQL gives production, and no row."""
     prod, candidate, adapter = empty_run_schemas
-    _execute(f'CREATE TABLE "{prod}"."orders" (id bigint, country varchar(2), amount decimal(10,2))')
-    _execute(f"INSERT INTO \"{prod}\".\"orders\" VALUES (1, 'IT', 9.50)")
+
+    def execute(sql):
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+        finally:
+            conn.close()
+
+    execute(f'CREATE TABLE "{prod}"."orders" (id bigint, country varchar(2), amount decimal(10,2))')
+    execute(f"INSERT INTO \"{prod}\".\"orders\" VALUES (1, 'IT', 9.50)")
     sql = (
         f'with o as (select * from "{prod}"."orders") '
         "select id, country, cast(amount as decimal(12,3)) as amount, 'x' as mark from o "
         "union all select id, country, amount, 'yy' from o order by id"
     )
-    _execute(f'CREATE TABLE "{prod}"."report" AS {sql}')
+    execute(f'CREATE TABLE "{prod}"."report" AS {sql}')
     (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
 
     code, block = _empty_run("copy_if_exists", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="orders")
@@ -342,7 +342,7 @@ def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_
         CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), EMPTY_SQL_PATH=str(tmp_path / "empty.sql"),
     )
     assert code == 0
-    _execute(f'CREATE TABLE "{candidate}"."report" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
+    execute(f'CREATE TABLE "{candidate}"."report" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
     assert adapter.has_rows(prod, "report") and not adapter.has_rows(candidate, "report")
     code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
     assert code == 0
@@ -355,10 +355,15 @@ def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_
 def test_read_columns_reports_every_kind_of_relation_dbt_builds(empty_run_schemas, kind):
     """dbt builds a model as a table, a view or a materialized view; each reports its columns in order."""
     _, candidate, _ = empty_run_schemas
-    _execute(
-        f'CREATE {kind} "{candidate}"."report" AS '
-        "SELECT 1::bigint AS id, 'IT'::varchar(2) AS country, 9.5::numeric(12,3) AS amount WHERE 1 = 0"
-    )
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f'CREATE {kind} "{candidate}"."report" AS '
+                "SELECT 1::bigint AS id, 'IT'::varchar(2) AS country, 9.5::numeric(12,3) AS amount WHERE 1 = 0"
+            )
+    finally:
+        conn.close()
 
     code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, TABLE_NAME="report")
     assert code == 0
@@ -398,42 +403,3 @@ def test_table_columns_lists_only_what_the_login_may_see(estate, monkeypatch):
             cur.execute(f'DROP OWNED BY "{login}"')
             cur.execute(f'DROP ROLE "{login}"')
         conn.close()
-
-
-def test_read_columns_compares_the_table_of_a_contract_with_the_columns_its_sql_gives(empty_run_schemas, tmp_path):
-    """dbt creates the table with its contract's types, and loads the rows of the SQL into it."""
-    _, candidate, _ = empty_run_schemas
-    (tmp_path / "compiled.sql").write_text(
-        "select 'IT'::varchar(50) as code, upper('it') as label, sum(o.amount) as total, sum(o.amount) as largest, "
-        "'IT'::varchar(2) as country from (values (9.5)) as o(amount)",
-        encoding="utf-8",
-    )
-    node = {"DBT_TARGET_SCHEMA": candidate, "TABLE_NAME": "report", "EMPTY_SQL_PATH": str(tmp_path / "empty.sql")}
-    code, _ = _empty_run(
-        "write_empty_sql", CANDIDATE_TABLES="[]", CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), **node
-    )
-    assert code == 0
-    others = "label varchar(10), total numeric(12,2), largest numeric(38,2), country varchar(10)"
-    warnings = [
-        "report.label: the SQL gives text with no size, the contract allows varchar(10). "
-        "Make the size in the contract bigger, or remove the size. "
-        "Do not cast: a cast cuts long values without an error.",
-        "report.total: the SQL gives a number with no size, the contract allows decimal(12,2). "
-        "Write decimal(38,2) in the contract.",
-    ]
-
-    _execute(f'CREATE TABLE "{candidate}"."report" (code varchar(50), {others})')
-    code, block = _empty_run("read_columns", **node)
-    assert code == 0 and block["status"] == "success"
-    assert block["warnings"] == warnings
-
-    _execute(f'DROP TABLE "{candidate}"."report"')
-    _execute(f'CREATE TABLE "{candidate}"."report" (code varchar(10), {others})')
-    code, block = _empty_run("read_columns", **node)
-    assert code == 1 and block["reason"] == "contract_too_small"
-    assert block["message"] == (
-        "report.code: the SQL gives varchar(50), the contract allows varchar(10). "
-        "Make the size in the contract 50, or remove the size. "
-        "Do not cast: a cast cuts long values without an error."
-    )
-    assert block["warnings"] == warnings

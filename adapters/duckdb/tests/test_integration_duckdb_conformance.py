@@ -18,7 +18,6 @@ from continuo_engine_contract.testing.conformance import (
     LoadConformance,
     QueryTimingConformance,
     StartupConformance,
-    TypeComparisonConformance,
     UpsertConformance,
 )
 
@@ -59,10 +58,6 @@ class TestDuckDBQueryTiming(QueryTimingConformance):
 
 
 class TestDuckDBIntrospection(IntrospectionConformance):
-    pass
-
-
-class TestDuckDBTypeComparison(TypeComparisonConformance):
     pass
 
 

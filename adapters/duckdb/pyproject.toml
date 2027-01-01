@@ -1,5 +1,5 @@
 [project]
-version = "0.10.0"
+version = "0.11.0"
 name = "continuo-duckdb-adapter"
 description = "DuckDB (DuckLake) warehouse adapter for Continuo: validation and python-node runtime."
 authors = [{ name = "Simone Carolini" }]
@@ -10,7 +10,7 @@ dependencies = [
     # Pinned exactly for the same reason as the postgres adapter: the
     # [tool.uv.sources] redirect below is uv-only and never reaches built
     # metadata, and this adapter subclasses the contract's port directly.
-    "continuo-engine-contract==0.19.0",
+    "continuo-engine-contract==0.20.0",
     "duckdb==2.0.1",
     "pyarrow==27.0.0",
 ]

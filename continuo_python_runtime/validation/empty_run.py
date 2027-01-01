@@ -32,8 +32,7 @@ ops run before and after it in the same Job:
 
 Each block carries ``op``; ``copy_if_exists`` adds ``copied`` and ``read_columns`` adds
 ``columns``, a list of ``{"name", "data_type", "nullable"}`` in the engine's own type
-names, and ``warnings``, a list of sentences. ``columns`` is empty when the list is too long
-for the block, which the log then says. Exit 0 when the op ran to its end; 1 when the
+names, and ``warnings``, a list of sentences. Exit 0 when the op ran to its end; 1 when the
 warehouse cannot be reached (``reason`` ``warehouse_unreachable``), when it fails a lookup, the
 copy or the read of the SQL's columns, and when the table is not there (``reason``
 ``table_not_built``) or one of its columns is too small (``reason`` ``contract_too_small``); 2
@@ -41,7 +40,6 @@ when the op could not run (a bad input, SQL ``write_empty_sql`` refuses because 
 read query or hides the schema of a listed table, no adapter, missing adapter env, an
 unexpected error).
 """
-import json
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -73,10 +71,6 @@ logger = logging.getLogger("validation_empty_run")
 # The most columns a block names in one list. The block travels with the attempt's result, and
 # the release page shows it.
 _MAX_NAMED = 20
-
-# The most characters a block's list of a table's columns takes: 500 to 1,100 columns, by the length
-# of their names. continuo's worker drops a whole block over 96 KiB, and its sentences with it.
-_MAX_COLUMNS_TEXT = 64 * 1024
 
 
 class _Failed(Exception):
@@ -188,20 +182,13 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
     warnings = _limit_and_log_the_rest(table, found.warnings)
     for warning in warnings:
         logger.warning("%s", warning)
-    fields = {"columns": _listed(table, columns), "warnings": warnings}
+    fields = {
+        "columns": [{"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in columns],
+        "warnings": warnings,
+    }
     if found.refused:
         raise _Failed("\n".join(_limit_and_log_the_rest(table, found.refused)), "contract_too_small", fields)
     return fields
-
-
-def _listed(table: str, columns: list[LiveColumn]) -> list[dict[str, Any]]:
-    """*table*'s *columns* as its block lists them, or none when the list is too long for a block."""
-    listed = [{"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in columns]
-    if len(json.dumps(listed)) <= _MAX_COLUMNS_TEXT:
-        return listed
-    logger.warning("%s: the result block holds none of its %d columns, because the list is too long for it",
-                   table, len(columns))
-    return []
 
 
 def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[LiveColumn]) -> Comparison:

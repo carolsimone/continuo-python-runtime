@@ -81,12 +81,6 @@ Versions: runtime 0.29.0 (pins continuo-contracts 0.6.0), engine contract 0.19.0
   `TypeComparisonConformance`, which checks the rule against what the warehouse does with
   the largest value of each type. All three adapters declare it.
 
-### Changed
-
-- `read_columns` leaves `columns` empty when the list would take more than 64 KiB, which a
-  table with 500 to 1,100 columns reaches, by the length of their names. The log then says so.
-  continuo's worker drops a whole block over 96 KiB, and its `warnings` would be lost with it.
-
 ## [0.28.0] - 2026-12-31
 
 **TL;DR**

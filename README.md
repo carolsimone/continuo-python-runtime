@@ -959,10 +959,7 @@ table) or `columns` and `warnings` (`read_columns`: a list of
 column, both types and what to do, such as `orders.total: the SQL gives a number
 with no size, the contract allows decimal(12,2). Write decimal(38,2) in the
 contract.` A list has 20 sentences at most; the last one then counts the columns
-that only the log names. `columns` is empty when the list would take more than
-64 KiB, which a table with 500 to 1,100 columns reaches, by the length of their
-names. The log then says so. continuo's worker drops a whole block over 96 KiB,
-and its `warnings` with it.
+that only the log names.
 
 | Situation | `reason` | exit | `message` |
 |---|---|---|---|

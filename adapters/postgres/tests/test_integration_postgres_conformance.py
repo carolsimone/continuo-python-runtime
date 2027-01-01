@@ -15,7 +15,6 @@ from continuo_engine_contract.testing.conformance import (
     COLUMNS,
     FX_COLUMNS,
     NAMES,
-    TYPE_CHANGES,
     AppendConformance,
     CheckBindsConformance,
     ConformanceBase,
@@ -25,8 +24,6 @@ from continuo_engine_contract.testing.conformance import (
     LoadConformance,
     QueryTimingConformance,
     StartupConformance,
-    TypeChange,
-    TypeComparisonConformance,
     UpsertConformance,
     table_of,
 )
@@ -93,66 +90,6 @@ class TestPostgresQueryTiming(QueryTimingConformance):
 
 class TestPostgresIntrospection(IntrospectionConformance):
     pass
-
-
-class TestPostgresTypeComparison(TypeComparisonConformance):
-    def storage_of(self, adapter, schema, table):
-        """postgres writes every row of a changed table into a new file."""
-        return adapter.fetch(f"SELECT pg_relation_filenode('\"{schema}\".\"{table}\"') AS node").to_pylist()
-
-    @pytest.mark.parametrize("name", TYPE_CHANGES)
-    def test_it_says_in_place_for_exactly_the_changes_postgres_makes_without_writing_the_rows_again(
-        self, adapter, schema, name
-    ):
-        in_place = {
-            "a longer text", "a text that loses its size", "a larger number", "a number of more than 18 digits",
-        }
-        assert self.need_of(adapter, schema, TYPE_CHANGES[name]) == ("in place" if name in in_place else "a new table")
-        assert self.done_in_place(adapter, schema, TYPE_CHANGES[name]) is (name in in_place)
-
-    @pytest.mark.parametrize(("change", "in_place"), [
-        (TypeChange("NUMERIC(5,2)", "NUMERIC", "999.99", "9999999999.9999"), True),
-        (TypeChange("VARCHAR(2)", "TEXT", "'ab'", "'abcdefghij'"), True),
-        (TypeChange("NUMERIC", "NUMERIC(12,2)", "1.50"), False),
-        (TypeChange("CHAR(2)", "CHAR(10)", "'ab'", "'abcdefghij'"), False),  # stored with its blanks
-        (TypeChange("CHAR(2)", "VARCHAR(10)", "'ab'", "'abcdefghij'"), False),
-        (TypeChange("TIMESTAMP(3)", "TIMESTAMP(6)", "'2026-10-08 10:00:00.123'"), False),  # not compared
-    ], ids=lambda value: f"{value.old} to {value.new}" if isinstance(value, TypeChange) else None)
-    def test_the_changes_only_postgres_knows(self, adapter, schema, change, in_place):
-        assert self.need_of(adapter, schema, change) == ("in place" if in_place else "a new table")
-        if in_place:
-            assert self.done_in_place(adapter, schema, change)
-
-    @pytest.mark.parametrize("name", ["BPCHAR", "CHAR(3)", "TEXT", "NAME", "SMALLINT", "NUMERIC(3,-2)"])
-    def test_the_short_names_only_postgres_has(self, adapter, schema, name):
-        self.expect_the_short_name_taken(adapter, schema, name)
-
-    def test_a_text_with_a_collation_of_its_own_gets_no_new_size_in_place(self, adapter, schema):
-        """The ALTER TABLE gives a text the collation of its type, and then the column compares and sorts otherwise."""
-        adapter.ensure_schema(schema)
-        adapter.fetch(f'CREATE COLLATION "{schema}"."any_case" (provider = icu, locale = \'und-u-ks-level2\', deterministic = false)')
-        adapter.fetch(f'CREATE TABLE "{schema}"."codes" (code varchar(2) COLLATE "{schema}"."any_case", other varchar(2))')
-        adapter.fetch(f"INSERT INTO \"{schema}\".\"codes\" VALUES ('AB', 'AB')")
-        longer = {name: ("character varying(2)", "character varying(10)") for name in ("code", "other")}
-        assert adapter.changes_in_place(schema, "codes", longer) == {"other"}
-        assert self.count_equal(adapter, schema, "codes", "code", "'ab'") == [1, 1]
-        self.change_type(adapter, schema, "codes", "code", "varchar(10)")
-        assert self.count_equal(adapter, schema, "codes", "code", "'ab'") == [0, 0]
-
-    def test_a_column_that_the_table_is_partitioned_by_gets_no_new_type_in_place(self, adapter, schema):
-        adapter.ensure_schema(schema)
-        adapter.fetch(f'CREATE TABLE "{schema}"."sales" (country varchar(2), note varchar(2)) PARTITION BY LIST (country)')
-        longer = {name: ("character varying(2)", "character varying(10)") for name in ("country", "note")}
-        assert adapter.changes_in_place(schema, "sales", longer) == {"note"}
-        self.change_type(adapter, schema, "sales", "note", "varchar(10)")
-        with pytest.raises(Exception, match="partition key"):
-            self.change_type(adapter, schema, "sales", "country", "varchar(10)")
-
-    def test_a_materialized_view_has_a_kind_of_its_own(self, adapter, schema):
-        adapter.ensure_schema(schema)
-        adapter.fetch(f'CREATE MATERIALIZED VIEW "{schema}"."stored" AS SELECT 1 AS id')
-        assert adapter.relation_kind(schema, "stored") == "materialized_view"
-        assert [column.name for column in adapter.table_columns(schema, "stored")] == ["id"]
 
 
 class TestPostgresLoad(LoadConformance):

@@ -117,42 +117,6 @@ table only after the load finds it empty, as after a `TRUNCATE`: a
 `REPEATABLE READ` transaction that reads the table for the first time, or a `STABLE`
 function that waited for the swap.
 
-## The columns a query gives
-
-`PostgresAdapter` is a `TypeComparison`: a release check compares the columns a
-dbt model's SQL gives with the table its enforced dbt contract created.
-`query_columns(sql)` runs the query with `LIMIT 0` in a read-only transaction,
-which it rolls back, so no row is read. The driver tells the type and the size of
-each column, and `format_type` writes the two as one name, as `table_columns`
-does: `character varying(50)`, `numeric(12,2)`. A `sum()` of `numeric` values is
-`numeric` with no size, and most text functions give `text`.
-
-It raises `UnreadableQueryError` when the server answers that this session cannot run
-the query as it is written: a name it does not know, a right it does not have, a
-constant that its settings do not take, or a function that raises an error of its own,
-as one can that needs a setting of another session. A lost connection, a timeout, a
-lock and an internal error of the server keep the driver's own error.
-
-`cast_cuts_text` is true: `'abcdef'::varchar(3)` is `abc`, without an error,
-where a load of `abcdef` into a `varchar(3)` column fails.
-
-## A new type for a column in place
-
-`changes_in_place` says yes to a longer text (`varchar(2)` to `varchar(10)` or
-`text`) and to a larger number with the same decimals (`numeric(5,2)` to `numeric(12,2)`
-or `numeric`). Only the catalog changes then. For every other change Postgres writes
-all rows again and locks the table meanwhile, `integer` to `bigint` and more decimals
-included. While a view reads the column, Postgres refuses every change of its type, also
-one in place: the view must go first.
-
-Two columns get the answer no whatever their types, which the adapter reads from
-`pg_attribute`. A text with a collation of its own would lose it: the statement gives it the
-collation of the new type, and then it compares and sorts in another way. And Postgres
-refuses to change a column that the table is partitioned by.
-
-`relation_kind(schema, table)` reads `pg_class`. A foreign table and a partitioned one are
-tables.
-
 ## Dependents of a table
 
 `PostgresAdapter` declares `drop_semantics = "cascade"` and is a

@@ -4,9 +4,7 @@ One class covers both roles Continuo asks of an engine: validation DDL
 (``ensure_schema``/``drop_schema``, the empty builds, ``check_binds``)
 and Python node data-plane I/O (``fetch`` executes one declared read and returns
 an Arrow table; ``ensure_table`` creates a table when it is absent, ``load``
-builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape,
-and ``query_columns`` the columns a query gives; ``changes_in_place`` says which columns get
-another type with no row written again, and ``relation_kind`` tells a table from a view),
+builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape),
 plus the views that read a table: ``dependents`` lists them and
 ``_drop_dependent`` drops one.
 
@@ -70,7 +68,7 @@ import re
 import time
 import uuid
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -83,10 +81,6 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     DependentsRemoval,
     LiveColumn,
-    QueryColumn,
-    RelationKind,
-    TypeComparison,
-    UnreadableQueryError,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -94,7 +88,6 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
 )
-from continuo_engine_contract.sizes import ColumnType, TypeKind  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
@@ -107,18 +100,11 @@ from continuo_engine_contract.views import (  # type: ignore[import-untyped]
 import trino
 
 from trino.auth import BasicAuthentication
-from trino.exceptions import TrinoUserError
 
 logger = logging.getLogger("continuo_trino_adapter")
 
 # The engine's name in OpenTelemetry's database conventions (`db.system.name`).
 _SYSTEM = "trino"
-
-# Trino counts these among the errors of a query's author too, but they say nothing of the query:
-# it was ended from outside, no resource group took it, or a catalog did not start.
-_NOT_ANSWERED = frozenset({
-    "ABANDONED_QUERY", "ADMINISTRATIVELY_KILLED", "CATALOG_UNAVAILABLE", "QUERY_REJECTED", "USER_CANCELED",
-})
 
 # Grammar spellings that are not valid Trino type names, mapped to the Trino
 # spelling with equivalent semantics. Matching is case-insensitive; lookup keys
@@ -293,11 +279,6 @@ def _swap_name(prefix: str, table: str, token: str = "") -> str:
     return f"{prefix}{hashlib.sha256(table.lower().encode()).hexdigest()[:16]}_{token}"
 
 
-def _in_eight_bytes(number: ColumnType) -> bool:
-    """Whether Trino holds the numbers of a column in 8 bytes; one of more than 18 digits takes 16."""
-    return (number.size or 0) <= 18
-
-
 def _append_statement(target_ref: str, stage_ref: str, columns: Sequence[str]) -> str:
     """The append's one write to the target: ``INSERT ... SELECT`` every staged row."""
     col_list = ", ".join(_quote(name) for name in columns)
@@ -412,11 +393,10 @@ def _is_unreachable(exc: BaseException) -> bool:
     return False
 
 
-class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparison, DependentsRemoval):
+class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
     """WarehouseAdapter speaking Trino (Iceberg connector) over the trino DBAPI."""
 
     drop_semantics = "late_binding"
-    cast_cuts_text = True
 
     def __init__(self, conn: "trino.dbapi.Connection", catalog: str) -> None:
         self._conn = conn
@@ -534,8 +514,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         params: "list[Any] | None" = None,
         *,
         table: str | None = None,
-    ) -> tuple[list[Any], list[Any]]:
-        """Run one statement, report it as one timed query, and return its rows and columns.
+    ) -> tuple[list[Any], list[str]]:
+        """Run one statement, report it as one timed query, and return its rows and column names.
 
         The trino DBAPI is lazy: execute() only starts the query, so the results
         must be consumed for DDL/DML to actually take effect, and the query's
@@ -555,7 +535,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
                     answer.rows = len(rows)
                 elif cur.rowcount >= 0:
                     answer.rows = cur.rowcount
-            return rows, list(cur.description or ())
+            return rows, [column.name for column in cur.description or ()]
         finally:
             cur.close()
 
@@ -717,8 +697,8 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
 
     def fetch(self, sql: str) -> "pa.Table":
         """Execute one declared read and return the result as an Arrow table."""
-        rows, columns = self._query("SELECT", sql)
-        return _arrow_table_from_rows([column.name for column in columns], rows)
+        rows, colnames = self._query("SELECT", sql)
+        return _arrow_table_from_rows(colnames, rows)
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
         """Names, nullability and types of ``schema.table`` from ``information_schema.columns``.
@@ -741,70 +721,6 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist in catalog {self._catalog}")
         return [LiveColumn(name=row[0], nullable=row[1] == "YES", data_type=row[2]) for row in rows]
-
-    def query_columns(self, sql: str) -> list[QueryColumn]:
-        """The columns *sql* gives, each with its type as Trino names it in a result (``decimal(38, 2)``).
-
-        Guarded as :meth:`check_binds` is. A text has the size it has in the query, which a table
-        in Iceberg does not keep.
-        """
-        ensure_single_read(sql, dialect="trino")
-        try:
-            _, columns = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __query_columns__ LIMIT 0")
-        except TrinoUserError as exc:
-            if exc.error_name in _NOT_ANSWERED:
-                raise
-            raise UnreadableQueryError(str(exc)) from exc
-        return [QueryColumn(column.name, column.type_code) for column in columns]
-
-    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
-        """As the port says, without each integer that has a Parquet bloom filter.
-
-        Such a filter tells Trino which files do not hold a value. It is made from the 4 bytes of
-        an integer, and Trino looks for a bigint by its 8 bytes. So after the change a query finds
-        no old row by the column, without an error, and a merge adds the row a second time (seen
-        with Trino 483). Trino makes no such filter for a number, and the one of ORC keeps working.
-        No integer is in the answer when this login may not read the table's properties.
-        """
-        in_place = super().changes_in_place(schema, table, changes)
-        integers = {name for name in in_place if self.column_type(changes[name][0]).kind is TypeKind.INTEGER}
-        if not integers:
-            return in_place
-        try:
-            return in_place - self._with_bloom_filter(schema, table)
-        except TrinoUserError as exc:
-            logger.warning("%s.%s does not say which of its columns have a bloom filter: %s", schema, table, exc)
-            return in_place - integers
-
-    def _with_bloom_filter(self, schema: str, table: str) -> set[str]:
-        """The columns whose Parquet files have a bloom filter, by the properties of the table, in lower case."""
-        setting = "write.parquet.bloom-filter-enabled.column."
-        properties = f"{_quote(self._catalog)}.{_quote(schema.lower())}.{_quote(table.lower() + '$properties')}"
-        rows = self._execute(f"SELECT key FROM {properties} WHERE value = 'true'", table=f"{schema}.{table}")
-        return {key.removeprefix(setting).lower() for (key,) in rows if key.startswith(setting)}
-
-    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
-        """Integer to bigint, and a larger number with the same decimals that Trino holds in as many bytes.
-
-        Only the table's metadata changes: a file written before is read with the new type. Iceberg
-        also allows real to double, and a number of 18 digits or less to get more than 18. After
-        those two, Trino cannot read the smallest and the largest value that Iceberg keeps of the
-        column for each file, so every query that filters or joins on the column fails (seen with
-        Trino 483).
-        """
-        if old.kind is TypeKind.NUMBER:
-            return new.decimals == old.decimals and _in_eight_bytes(new) == _in_eight_bytes(old)
-        return old.kind is TypeKind.INTEGER
-
-    def relation_kind(self, schema: str, table: str) -> RelationKind:
-        """What ``schema.table`` is; Trino lists a materialized view as a table."""
-        views = self._execute(
-            f"SELECT 1 FROM {_quote(self._catalog)}.information_schema.tables "
-            "WHERE table_schema = ? AND table_name = ? AND table_type = 'VIEW'",
-            [schema.lower(), table.lower()],
-            table="information_schema.tables",
-        )
-        return "view" if views else "table"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

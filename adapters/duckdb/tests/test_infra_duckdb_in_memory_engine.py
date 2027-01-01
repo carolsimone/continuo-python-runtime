@@ -6,7 +6,6 @@ import warnings
 
 import duckdb
 import pytest
-from continuo_engine_contract.port import UnreadableQueryError
 
 from continuo_duckdb_adapter.domain.identifiers import Identifier
 from continuo_duckdb_adapter.infrastructure.ddl import DdlRenderer, use_catalog
@@ -65,28 +64,3 @@ def test_a_read_that_does_not_bind_keeps_the_engine_error_type():
     session, _ = _lake_session()
     with pytest.raises(duckdb.CatalogException):
         session.fetch_arrow('SELECT * FROM "lake"."s"."absent"')
-
-
-@pytest.mark.parametrize("sql", ["SELECT fx_rate(1) AS rate", "SELECT * FROM read_csv('data/shops.csv')"])
-def test_a_function_or_a_file_that_only_another_session_has_is_told(sql):
-    session, _ = _lake_session()
-    with pytest.raises(UnreadableQueryError):
-        session.query_columns(sql)
-    assert [c.name for c in session.query_columns("SELECT 1 AS id")] == ["id"]
-
-
-def test_an_extension_that_only_another_session_has_is_told(tmp_path):
-    session, con = _lake_session()
-    con.execute(f"SET extension_directory = '{tmp_path}'")
-    con.execute("SET autoinstall_known_extensions = false")  # the test downloads nothing
-    # DuckDB gives this error no type of its own.
-    with pytest.raises(UnreadableQueryError, match="excel"):
-        session.query_columns("SELECT * FROM read_xlsx('data/shops.xlsx')")
-
-
-def test_a_reads_columns_come_with_their_names_and_the_engines_types():
-    session, _ = _lake_session()
-    columns = session.query_columns("SELECT 'a' AS \"Mixed\", sum(1.5::DECIMAL(12,2)) AS total, [1] AS list -- c")
-    assert [(c.name, c.data_type) for c in columns] == [
-        ("Mixed", "VARCHAR"), ("total", "DECIMAL(38,2)"), ("list", "INTEGER[]"),
-    ]

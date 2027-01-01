@@ -7,13 +7,7 @@ import boto3
 import pytest
 
 from continuo_engine_contract import result
-from continuo_engine_contract.port import (
-    AdapterDiscoveryError,
-    LiveColumn,
-    TypeComparison,
-    UnreadableQueryError,
-    WarehouseAdapter,
-)
+from continuo_engine_contract.port import AdapterDiscoveryError, WarehouseAdapter
 from continuo_python_runtime.validation import runner
 
 
@@ -833,104 +827,6 @@ def test_main_build_from_columns_adapter_config_rejection_fails_the_gate(monkeyp
     out = capsys.readouterr().out
     assert '"status":"error"' in out
     assert "sortkey" in out
-
-
-# --------------------------------------------------------------------------
-# main — build_from_columns beside production's table
-# --------------------------------------------------------------------------
-
-class _TypedWarehouse(FakeWarehouseAdapter, TypeComparison):
-    """Keeps the columns of each table, and names a type as a data contract does."""
-
-    cast_cuts_text = True
-
-    def __init__(self, tables, lookup_error=None, kind="table"):
-        super().__init__()
-        self.kind = kind
-        self.tables = {name: [LiveColumn(n, True, t) for n, t in columns.items()] for name, columns in tables.items()}
-        self.looked_up = []
-        self.lookup_error = lookup_error
-
-    def build_empty_from_columns(self, schema, table, columns, config):
-        super().build_empty_from_columns(schema, table, columns, config)
-        self.tables[(schema, table)] = [LiveColumn(c["name"], c["nullable"], c["type"]) for c in columns]
-
-    def table_columns(self, schema, table):
-        self.looked_up.append(schema)
-        if self.lookup_error is not None:
-            raise self.lookup_error
-        if (schema, table) not in self.tables:
-            raise LookupError(f"table {schema}.{table} does not exist")
-        return self.tables[(schema, table)]
-
-    def _changes_in_place(self, old, new):
-        return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
-
-    def relation_kind(self, schema, table):
-        return self.kind
-
-    def has_rows(self, schema, table):
-        raise AssertionError("no op here asks whether a table holds rows")
-
-    def query_columns(self, sql):
-        raise UnreadableQueryError(f"no such table: {sql}")
-
-
-def _build_beside_production(monkeypatch, capsys, adapter, prod_schema="analytics"):
-    """Build the contract ``id BIGINT, code VARCHAR(10)``; return the exit code and the block."""
-    _set_common_env(monkeypatch)
-    monkeypatch.setenv("VALIDATION_OP", "build_from_columns")
-    monkeypatch.setenv("PROD_SCHEMA", prod_schema)
-    _stage_spec(monkeypatch, json.dumps({"reads": [], "output_columns": [
-        {"name": "id", "type": "BIGINT", "nullable": False}, {"name": "code", "type": "VARCHAR(10)", "nullable": True},
-    ]}).encode())
-    _install_fake_adapter(monkeypatch, adapter)
-    code = 0
-    try:
-        runner.main()
-    except SystemExit as exc:
-        code = exc.code
-    return code, _only_block(capsys.readouterr().out)
-
-
-def test_main_build_from_columns_lists_what_a_contract_changes_in_productions_table(monkeypatch, capsys):
-    adapter = _TypedWarehouse({("analytics", "orders"): {"id": "BIGINT", "code": "VARCHAR(2)", "old": "DATE"}})
-    code, block = _build_beside_production(monkeypatch, capsys, adapter)
-    assert code == 0 and block["status"] == "success" and adapter.closed
-    assert block["column_changes"] == [
-        {"name": "code", "kind": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
-        {"name": "old", "kind": "removed", "production_type": "DATE", "release_type": "", "in_place": False},
-    ]
-
-
-@pytest.mark.parametrize("kind", ["view", "materialized_view"])
-def test_main_build_from_columns_compares_a_view_which_no_run_of_a_python_node_drops(monkeypatch, capsys, kind):
-    adapter = _TypedWarehouse({("analytics", "orders"): {"id": "BIGINT", "code": "VARCHAR(2)"}}, kind=kind)
-    code, block = _build_beside_production(monkeypatch, capsys, adapter)
-    assert code == 0
-    # and no ALTER TABLE changes a column of one
-    assert [(change["name"], change["kind"], change["in_place"]) for change in block["column_changes"]] == [("code", "wider", False)]
-
-
-@pytest.mark.parametrize("production", [
-    {("analytics", "orders"): {"code": "VARCHAR(10)", "id": "BIGINT"}}, {},
-], ids=["a table like the contract", "no table"])
-def test_main_build_from_columns_lists_no_change_of(monkeypatch, capsys, production):
-    code, block = _build_beside_production(monkeypatch, capsys, _TypedWarehouse(production))
-    assert code == 0 and block["column_changes"] == []
-
-
-def test_main_build_from_columns_looks_up_no_table_when_it_is_not_given_productions_schema(monkeypatch, capsys):
-    adapter = _TypedWarehouse({("analytics", "orders"): {"id": "INTEGER"}})
-    code, block = _build_beside_production(monkeypatch, capsys, adapter, prod_schema="")
-    assert code == 0 and block["column_changes"] == [] and adapter.looked_up == []
-
-
-def test_main_build_from_columns_fails_when_the_warehouse_does_not_answer_for_productions_table(monkeypatch, capsys):
-    adapter = _TypedWarehouse({}, lookup_error=RuntimeError("connection reset\nmore"))
-    code, block = _build_beside_production(monkeypatch, capsys, adapter)
-    assert code == 1 and block["status"] == "error" and adapter.closed
-    assert block["message"] == "could not look up analytics.orders: connection reset"
 
 
 # --------------------------------------------------------------------------

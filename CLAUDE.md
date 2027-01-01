@@ -36,20 +36,18 @@ with `continuo-engine-contract[testing]`.
   `fetch` does), `LoadConformance`
   (`load` ends with exactly the table its columns describe) and the
   shared conformance classes for every capability it declares:
-  `IntrospectionConformance` for `TableIntrospection`, `TypeComparisonConformance`
-  for `TypeComparison`, `AppendConformance` for
+  `IntrospectionConformance` for `TableIntrospection`, `AppendConformance` for
   `AppendCapable`, `UpsertConformance` for `UpsertCapable`,
   `DependentsConformance` for `DependentsIntrospection`, and
-  `DependentsRemovalConformance` for `DependentsRemoval`. Append, upsert and
-  type comparison adapters must also run the introspection class, and a removal
+  `DependentsRemovalConformance` for `DependentsRemoval`. Append and
+  upsert adapters must also run the introspection class, and a removal
   adapter the dependents class. An adapter need not
   declare capabilities its engine cannot support. An adapter that reports its
   queries through `timed_query`, as all three here do, also passes
   `QueryTimingConformance`.
 - Each adapter's integration suite MUST subclass the applicable classes,
   supply connected `adapter` and temporary `schema` fixtures (and, for
-  `StartupConformance` and `TypeComparisonConformance`, `warehouse_address` and
-  `adapter_from_env`, and for the second also the method `storage_of`), and run
+  `StartupConformance`, `warehouse_address` and `adapter_from_env`), and run
   them against its real warehouse in CI. In-memory reference tests alone do not
   establish an adapter's conformance. Do not skip or weaken shared checks to
   accommodate an adapter that violates the contract.

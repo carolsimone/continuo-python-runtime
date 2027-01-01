@@ -18,17 +18,14 @@ adapter, missing adapter env, an unexpected error). The block's ``status`` is
 exception to the exit code: it exits 0 whatever happened, and its block still says
 what did. Diagnostics go to stderr through ``logging``; stdout carries only the block.
 """
-import contextlib
 import json
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 from continuo_engine_contract import result  # type: ignore[import-untyped]
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AdapterDiscoveryError,
-    LiveColumn,
-    TableIntrospection,
     WarehouseAdapter,
 )
 
@@ -42,10 +39,6 @@ MAX_TEXT = 500
 
 class InputError(Exception):
     """An input of the op is missing or malformed."""
-
-
-class LookupFailed(Exception):
-    """The warehouse did not answer a question about a table, which the message names."""
 
 
 def seed_node_id(env: Mapping[str, str]) -> str:
@@ -73,33 +66,6 @@ def first_line(exc: BaseException) -> str:
     text = str(exc).strip()
     line = text.splitlines()[0] if text else ""
     return (line or type(exc).__name__)[:MAX_TEXT]
-
-
-def quoted(schema: str, table: str) -> str:
-    """``schema.table`` with both names in quotes, as Postgres, Trino and DuckDB read them."""
-    return ".".join('"' + name.replace('"', '""') + '"' for name in (schema, table))
-
-
-def live_columns(adapter: TableIntrospection, schema: str, table: str) -> list[LiveColumn] | None:
-    """The columns of a table or view, or None when the login sees none of that name.
-
-    Raises:
-        LookupFailed: If the lookup fails for any other reason.
-    """
-    with looking_up(schema, table):
-        try:
-            return list(adapter.table_columns(schema, table))
-        except LookupError:
-            return None
-
-
-@contextlib.contextmanager
-def looking_up(schema: str, table: str) -> Iterator[None]:
-    """Around a question to the adapter about ``schema.table``: each error of it becomes a :class:`LookupFailed`."""
-    try:
-        yield
-    except Exception as exc:
-        raise LookupFailed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc
 
 
 def json_list(env: Mapping[str, str], name: str, *, required: bool) -> list[str]:

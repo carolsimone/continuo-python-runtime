@@ -91,50 +91,6 @@ regex) admits spellings Trino does not recognize as type names: `TEXT`,
 rejected anything injection-shaped. Every other grammar token is valid Trino DDL
 unchanged.
 
-## The columns a query gives
-
-`TrinoAdapter` is a `TypeComparison`: a release check compares the columns a dbt
-model's SQL gives with the table its enforced dbt contract created.
-`query_columns(sql)` runs the query with `LIMIT 0`, so no row is read, and gives
-each type as Trino names it in a result: `varchar(50)`, `decimal(12, 2)`. A `sum()`
-of decimals has 38 digits, whatever it adds up. A table in Iceberg keeps no text
-size, so only its numbers can be too small.
-
-It raises `UnreadableQueryError` for Trino's user errors, such as a name that this
-session does not know. A query that Trino did not answer, because it was ended from
-outside (`ADMINISTRATIVELY_KILLED`), no resource group took it (`QUERY_REJECTED`) or a
-catalog did not start (`CATALOG_UNAVAILABLE`), keeps the driver's own error, and so does
-every other failure.
-
-`cast_cuts_text` is true: `CAST('abcdef' AS varchar(3))` is `abc`, without an error.
-
-## A new type for a column in place
-
-`changes_in_place` says yes to `integer` to `bigint`, and to a larger number with
-the same decimals when both have at most 18 digits (`decimal(5,2)` to `decimal(12,2)`) or both
-have more (`decimal(20,2)` to `decimal(38,2)`). Only the table's metadata changes, and a file
-written before is read with the new type.
-
-Iceberg allows two more, and the answer for them is no: `real` to `double`, and a number that
-goes from at most 18 digits to more (`decimal(12,2)` to `decimal(38,2)`). Trino makes the
-change, and a query of all rows works. But every query that filters or joins on the column
-then fails with `Error processing metadata for table ...`, because Trino reads the smallest
-and the largest value that Iceberg keeps for each file as the new type. For a number this lasts
-until the next write, and for a `real` in a Parquet file as long as the file is there (seen
-with Trino 483). Iceberg refuses every other change.
-
-An `integer` with a Parquet bloom filter (`parquet_bloom_filter_columns`) gets no new type in
-place either. The filter tells Trino which files do not hold a value, and it is made from the 4
-bytes of an integer. Trino looks for a `bigint` by its 8 bytes. So after the change a query
-finds no old row by the column, without an error, and a merge adds the row a second time. The
-adapter reads the setting of each column from `"<table>$properties"`, and says no to every
-integer when the login may not read that. It does not see a filter in an old file when the
-table no longer has the setting. Trino makes no such filter for a number, and an ORC file's
-keeps working.
-
-`relation_kind(schema, table)` reads `information_schema.tables`, which lists a materialized
-view as a table.
-
 ## Dependents of a table
 
 Trino declares `drop_semantics = "late_binding"`: a drop of a table destroys

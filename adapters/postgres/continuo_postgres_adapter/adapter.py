@@ -13,9 +13,7 @@ One class covers both roles Continuo asks of an engine:
   ``ensure_table`` creates the table of a node that keeps its rows (an upsert
   key as its ``PRIMARY KEY``), ``append`` adds rows and ``_upsert`` inserts or
   overwrites by key. All write through one insert helper; ``table_columns``
-  reads a table's shape, and ``query_columns`` the columns a query gives.
-* **What a change of a column needs** — ``_changes_in_place`` says which type a
-  column gets with no row written again, and ``relation_kind`` tells a table from a view.
+  reads a table's shape.
 * **Drop impact** — ``dependents`` lists every object a drop of a table would
   cascade to, from ``pg_depend`` (:mod:`.dependents`).
 
@@ -42,7 +40,7 @@ import re
 import time
 import uuid
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import psycopg2  # type: ignore[import-untyped]
@@ -54,10 +52,6 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     DependentsIntrospection,
     Dependents,
     LiveColumn,
-    QueryColumn,
-    RelationKind,
-    TypeComparison,
-    UnreadableQueryError,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -65,7 +59,6 @@ from continuo_engine_contract.queries import (  # type: ignore[import-untyped]
     query_kind,
     timed_query,
 )
-from continuo_engine_contract.sizes import ColumnType, TypeKind  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.types import validate_column_type  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
@@ -126,22 +119,6 @@ _CONNECT_RETRY_SECONDS = 2.0
 # there is.
 _ADDRESS_FAILURE = re.compile(r"(?:failed|could not connect to server): ([^\n]*)")
 _UNREACHABLE_REASONS = frozenset({"Connection refused", "No route to host", "Network is unreachable"})
-
-
-def _refuses_the_query(exc: "psycopg2.Error") -> bool:
-    """Whether *exc* says that this session cannot run the query, and not that the server could not answer.
-
-    A function that the query calls raises the code its author chose, so no list of codes holds
-    every refusal. The errors that say nothing of the query are the ones to name: one that the
-    server did not send or that ended the session (its severity is not ``ERROR``), a timeout, a
-    lock or no room for the query (``OperationalError``), and an internal error of the server
-    (class ``XX``).
-    """
-    return (
-        exc.diag.severity_nonlocalized == "ERROR"
-        and not isinstance(exc, psycopg2.OperationalError)
-        and not exc.pgcode.startswith("XX")
-    )
 
 
 def _is_unreachable(exc: "psycopg2.OperationalError") -> bool:
@@ -488,25 +465,6 @@ def _arrow_table_from_rows(colnames: list[str], rows: list[tuple[Any, ...]]) -> 
     return pa.table({name: pa.array(values) for name, values in zip(colnames, by_column)})
 
 
-_BPCHAR_OID, _VARCHAR_OID, _NUMERIC_OID = 1042, 1043, 1700
-# What the driver gives as the precision of a numeric with no size.
-_NO_PRECISION = 0xFFFF
-
-
-def _typmod(column: Any) -> int:
-    """The size of a query's *column* as postgres keeps it (``atttypmod``); -1 for none.
-
-    The driver takes it apart: a text's length is in ``internal_size``, a number's digits and
-    decimals in ``precision`` and ``scale``. Only these two are read, since no other type is
-    compared by its size.
-    """
-    if column.type_code in (_BPCHAR_OID, _VARCHAR_OID) and column.internal_size >= 0:
-        return int(column.internal_size) + 4
-    if column.type_code == _NUMERIC_OID and column.precision != _NO_PRECISION:
-        return (int(column.precision) << 16 | int(column.scale)) + 4
-    return -1
-
-
 # Statements about the transaction, never about a table.
 _TRANSACTION_KINDS = frozenset({"BEGIN", "COMMIT", "ROLLBACK"})
 
@@ -572,11 +530,10 @@ class _TimedCursor:
             self.table = table
 
 
-class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparison, DependentsIntrospection):
+class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection):
     """WarehouseAdapter speaking postgres over a psycopg2 connection."""
 
     drop_semantics = "cascade"
-    cast_cuts_text = True
 
     def __init__(self, conn: "psycopg2.extensions.connection") -> None:
         self._conn = conn
@@ -587,24 +544,6 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
         """A cursor whose queries are reported as being about *table* (``schema.table``)."""
         with self._conn.cursor() as cur:
             yield _TimedCursor(cur, table, declared_read)
-
-    @contextlib.contextmanager
-    def _read_only(self) -> Iterator[Any]:
-        """A cursor in a read-only transaction, which always ends in a rollback.
-
-        A failed statement leaves the session in an aborted transaction, and without the rollback
-        every later read in the same Job would fail on it. A rollback that fails only logs: the
-        statement's own error, if any, is the one worth raising.
-        """
-        with self._cursor() as cur:
-            cur.execute("BEGIN READ ONLY")
-            try:
-                yield cur
-            finally:
-                try:
-                    cur.execute("ROLLBACK")
-                except psycopg2.Error as exc:
-                    logger.error("rollback of a read-only transaction failed: %s", exc)
 
     @classmethod
     def required_env(cls) -> list[str]:
@@ -825,19 +764,31 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
         # shape by parsing first.
         ensure_single_read(sql, dialect="postgres")
         inner = sql.strip().rstrip(";").strip()
-        logger.info("bind-checking read via EXPLAIN")
-        # Layer 2. Backstop: even if the gate is ever bypassed, the engine
-        # itself refuses to mutate.
-        with self._read_only() as cur:
-            # Layer 3. A ``;`` inside the parentheses is a syntax error, so a
-            # naively stacked statement cannot survive even the server's own
-            # parse, and a non-query statement is not a legal subquery — do
-            # not "simplify" this back to `EXPLAIN {inner}`.
-            cur.execute(
-                pg_sql.SQL("EXPLAIN SELECT * FROM (\n{}\n) AS __check_binds__").format(
-                    pg_sql.SQL(inner)
+        with self._cursor() as cur:
+            logger.info("bind-checking read via EXPLAIN")
+            # Layer 2. Backstop: even if the gate is ever bypassed, the engine
+            # itself refuses to mutate.
+            cur.execute("BEGIN READ ONLY")
+            try:
+                # Layer 3. A ``;`` inside the parentheses is a syntax error, so a
+                # naively stacked statement cannot survive even the server's own
+                # parse, and a non-query statement is not a legal subquery — do
+                # not "simplify" this back to `EXPLAIN {inner}`.
+                cur.execute(
+                    pg_sql.SQL("EXPLAIN SELECT * FROM (\n{}\n) AS __check_binds__").format(
+                        pg_sql.SQL(inner)
+                    )
                 )
-            )
+            finally:
+                # Must run on the error path too: a failed EXPLAIN leaves the
+                # session in an aborted transaction, and without this every
+                # later read in the same Job would fail on a poisoned
+                # connection. A ROLLBACK failure only logs — the EXPLAIN's own
+                # error, if any, is the one worth propagating.
+                try:
+                    cur.execute("ROLLBACK")
+                except psycopg2.Error as rollback_exc:
+                    logger.error("bind-check rollback failed: %s", rollback_exc)
 
     # --- Python-node data plane ---------------------------------------------
 
@@ -888,79 +839,6 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
         if not rows:
             raise LookupError(f"table {schema}.{table} does not exist")
         return [LiveColumn(name=name, nullable=nullable, data_type=data_type) for name, nullable, data_type in rows]
-
-    def query_columns(self, sql: str) -> list[QueryColumn]:
-        """The columns *sql* gives, with the types :meth:`table_columns` gives a table built from it.
-
-        Guarded as :meth:`check_binds` is. The driver tells each column's type and size, and
-        postgres writes the two as one name. Only a text and a number are named with their size:
-        ``timestamp(3)`` is given as ``timestamp without time zone``.
-        """
-        ensure_single_read(sql, dialect="postgres")
-        with self._read_only() as cur:
-            try:
-                cur.execute(
-                    pg_sql.SQL("SELECT * FROM (\n{}\n) AS __query_columns__ LIMIT 0").format(pg_sql.SQL(sql))
-                )
-            except psycopg2.Error as exc:
-                if _refuses_the_query(exc):
-                    raise UnreadableQueryError(str(exc)) from exc
-                raise
-            columns = cur.description
-            types = cur.ask(
-                "SELECT format_type(oid, typmod) FROM unnest(%s::oid[], %s::int[]) WITH ORDINALITY "
-                "AS described(oid, typmod, position) ORDER BY position",
-                ([column.type_code for column in columns], [_typmod(column) for column in columns]),
-            )
-        return [QueryColumn(column.name, name) for column, (name,) in zip(columns, types, strict=True)]
-
-    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
-        """As the port says, without each text that has a collation of its own, and each column the table is partitioned by.
-
-        The statement gives a text the collation of its new type. So a column with another one
-        compares and sorts in another way after it: a query can miss a row, and a unique index can
-        take one twice. And postgres refuses to change a column of the partition key.
-        """
-        in_place = super().changes_in_place(schema, table, changes)
-        if not in_place:
-            return in_place
-        with self._cursor("pg_attribute") as cur:
-            cur.execute(
-                "SELECT a.attname FROM pg_catalog.pg_attribute a "
-                "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
-                "LEFT JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = c.oid "
-                "WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 "
-                "AND (a.attcollation <> t.typcollation OR a.attnum = ANY (p.partattrs))",
-                (schema, table),
-            )
-            return in_place - {name for (name,) in cur.fetchall()}
-
-    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
-        """A longer text, and a larger number with the same decimals: only the catalog changes.
-
-        For every other change postgres writes all rows again and locks the table meanwhile. A
-        number is stored with its decimals, and an integer, a float and a ``char`` in the bytes
-        of their own type.
-        """
-        if old.kind is TypeKind.TEXT:
-            return old.name in ("varchar", "text")
-        return old.kind is TypeKind.NUMBER and (new.size is None or new.decimals == old.decimals)
-
-    def relation_kind(self, schema: str, table: str) -> RelationKind:
-        """What ``schema.table`` is; a foreign table and a partitioned one are tables."""
-        with self._cursor("pg_class") as cur:
-            cur.execute(
-                "SELECT c.relkind FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind IN ('v', 'm')",
-                (schema, table),
-            )
-            row = cur.fetchone()
-        if row is None:
-            return "table"
-        return "view" if row[0] == "v" else "materialized_view"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

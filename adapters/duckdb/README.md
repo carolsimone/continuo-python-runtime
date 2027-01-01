@@ -121,39 +121,6 @@ Moving from DuckDB 1.5.6 changes no stored data: both versions write the DuckLak
 catalog format `1.0`. A catalog written on 1.5.6 opens and takes writes on 2.0.1,
 and 1.5.6 still opens it after 2.0.1 has written to it.
 
-## The columns a query gives
-
-The adapter is a `TypeComparison`: a release check compares the columns a dbt
-model's SQL gives with the table its enforced dbt contract created.
-`query_columns(sql)` describes the query (`DESCRIBE`) in a read-only transaction,
-which it rolls back, so no row is read, and gives each type as DuckDB names it. A
-`sum()` of decimals has 38 digits, whatever it adds up. DuckDB reads `VARCHAR(10)`
-as `VARCHAR`, in a query, a cast and a table, so only numbers can be too small.
-
-It raises `UnreadableQueryError` for a query that needs what this session does not have:
-a name, a file or an extension. The type of DuckDB's error does not tell these from a
-lake that did not answer. So after an error the adapter reads the lake's views, which
-fails with the engine's own error when the lake is gone. It then asks the query once
-more, which answers when the lake was gone for a moment only. An S3 store that stays
-gone while the catalog answers looks like a file that this session does not have.
-
-`cast_cuts_text` is false: a type `VARCHAR(3)` is `VARCHAR`, so a cast keeps the whole text.
-
-## A new type for a column in place
-
-`changes_in_place` says yes to a larger number, with more decimals too
-(`DECIMAL(5,2)` to `DECIMAL(14,4)`), to a larger integer and to `FLOAT` to `DOUBLE`.
-Only DuckLake's catalog changes, and a file written before is read with the new type.
-DuckLake also takes some changes to another kind of type, such as `INTEGER` to
-`DECIMAL(12,0)` and `DATE` to `TIMESTAMP`. The answer for those is no: another kind of
-type is another column for a release check, on every engine.
-
-An old value of a `FLOAT` column stays what it was. So after the change to `DOUBLE` an old 0.1
-is 0.10000000149011612, and `WHERE x = 0.1` does not find it any more.
-
-`relation_kind(schema, table)` is `view` for a name that is no table. DuckDB has no
-materialized view.
-
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even

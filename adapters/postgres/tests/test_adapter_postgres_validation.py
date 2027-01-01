@@ -5,10 +5,6 @@ the psycopg2 connection built by from_env, and DDL validity) is verified against
 live postgres engine in test_integration_postgres.py, not with mocked
 cursors/connections here.
 """
-import contextlib
-from typing import Any
-
-import psycopg2
 import pytest
 
 from continuo_postgres_adapter.adapter import (
@@ -24,29 +20,6 @@ def test_required_env_names_connection_vars():
     assert PostgresAdapter.required_env() == [
         "POSTGRES_HOST", "POSTGRES_DB", "POSTGRES_USER",
     ]
-
-
-class _FailingConnection:
-    """A query on it ends in *error*: no live server can be made to send an answer that the driver cannot read."""
-
-    rowcount = -1
-
-    def __init__(self, error: Exception) -> None:
-        self._error = error
-
-    def cursor(self) -> Any:
-        return contextlib.nullcontext(self)
-
-    def execute(self, statement: Any, params: Any = None) -> None:
-        if statement not in ("BEGIN READ ONLY", "ROLLBACK"):
-            raise self._error
-
-
-def test_query_columns_keeps_the_drivers_error_of_an_answer_it_could_not_read():
-    error = psycopg2.DatabaseError("error with status PGRES_BAD_RESPONSE and no message from the libpq")
-    with pytest.raises(psycopg2.DatabaseError) as caught:
-        PostgresAdapter(_FailingConnection(error)).query_columns("select 1 as id")
-    assert caught.value is error
 
 
 def test_dropping_a_table_cascades_to_its_dependents():

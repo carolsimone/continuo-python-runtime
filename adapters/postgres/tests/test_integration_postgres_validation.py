@@ -8,7 +8,6 @@ import psycopg2.errors
 import pytest
 from psycopg2 import sql as pg_sql
 
-from continuo_engine_contract.port import UnreadableQueryError
 from continuo_postgres_adapter.adapter import PostgresAdapter
 
 PG = dict(
@@ -404,96 +403,6 @@ def test_check_binds_leaves_the_connection_usable_after_a_failed_read():
     with pytest.raises(Exception):
         a.check_binds("select a, missing_col from it_binds.up8")
     a.check_binds("select a from it_binds.up8")  # same adapter, must not raise
-    a.close()
-
-
-@pytest.mark.integration
-def test_query_columns_names_every_type_as_a_table_built_from_the_query_does():
-    """The driver takes a size apart, and postgres must put it together again."""
-    a = PostgresAdapter(_conn())
-    a.ensure_schema("it_query")
-    # A negative number of decimals comes from a table: the parse gate reads no cast to one.
-    conn = _conn()
-    conn.autocommit = True
-    with conn.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS it_query.odd")
-        cur.execute("CREATE TABLE it_query.odd (neg numeric(3,-2), frac numeric(3,5), who name)")
-    conn.close()
-    sql = (
-        "select 'a'::varchar(50) as v50, 'a'::varchar as v, upper('a'::varchar(50)) as up, 'a'::char(5) as c5, "
-        "who, 1::numeric(12,2) as n122, 1::numeric(5,0) as n5, 1::numeric as n, neg, frac, "
-        "1::numeric(1000,0) as big, 1::smallint as si, 1::real as r, 1::float8 as d, "
-        "true as b, array['a']::varchar(10)[] as texts, '{}'::jsonb as doc, 'x' as lit, 100 % 7 as pct from it_query.odd"
-    )
-    a.build_empty_from_sql("it_query", "built", sql)
-    given = [(c.name, c.data_type) for c in a.query_columns(sql)]
-    built = [(c.name, c.data_type) for c in a.table_columns("it_query", "built")]
-    a.drop_schema("it_query")
-    a.close()
-    # Only a text's and a number's size reaches the driver: the array comes back without its own.
-    assert given == [(name, "character varying[]" if name == "texts" else data_type) for name, data_type in built]
-    assert dict(given)["v50"] == "character varying(50)" and dict(given)["neg"] == "numeric(3,-2)"
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("sql", [
-    "select '31/12/2026'::date as day",  # read with another datestyle
-    "select id from otherdb.public.t",
-    "select nspname from pg_catalog.pg_namespace for update",  # refused by a read-only session
-], ids=["a setting", "another database", "a session that can write"])
-def test_query_columns_tells_a_query_that_only_another_session_can_read(sql):
-    a = PostgresAdapter(_conn())
-    with pytest.raises(UnreadableQueryError):
-        a.query_columns(sql)
-    assert [c.name for c in a.query_columns("select 1 as id")] == ["id"]
-    a.close()
-
-
-def _query_that_raises(schema: str, code: str) -> str:
-    """A query with a function that postgres calls while it plans, and that raises *code*."""
-    conn = _conn()
-    conn.autocommit = True
-    with conn.cursor() as cur:
-        cur.execute(
-            f"CREATE OR REPLACE FUNCTION {schema}.tenant() RETURNS text STABLE LANGUAGE plpgsql AS "
-            f"$$ BEGIN RAISE EXCEPTION 'app.tenant is not set' USING ERRCODE = '{code}'; END $$"
-        )
-    conn.close()
-    return f"select id from {schema}.src_table where name = {schema}.tenant()"
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("code", ["P0001", "T0001"], ids=["the default code", "a code of its own"])
-def test_query_columns_tells_a_query_whose_function_refuses_this_session(prod_table, code):
-    """A ``sql_header`` can set what such a function needs."""
-    a = PostgresAdapter(_conn())
-    with pytest.raises(UnreadableQueryError, match="app.tenant is not set"):
-        a.query_columns(_query_that_raises(prod_table, code))
-    a.close()
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("code", ["57014", "53200", "XX000"], ids=["canceled", "no memory", "an internal error"])
-def test_query_columns_keeps_the_drivers_error_of_a_server_that_could_not_answer(prod_table, code):
-    a = PostgresAdapter(_conn())
-    with pytest.raises(psycopg2.Error) as caught:
-        a.query_columns(_query_that_raises(prod_table, code))
-    a.close()
-    assert caught.value.pgcode == code
-
-
-@pytest.mark.integration
-def test_query_columns_keeps_the_drivers_error_when_a_table_stays_locked(prod_table):
-    holder, conn = _conn(), _conn()
-    with conn.cursor() as cur:
-        cur.execute("SET lock_timeout = '100ms'")
-    conn.commit()
-    a = PostgresAdapter(conn)
-    with holder.cursor() as cur:
-        cur.execute(f"LOCK TABLE {prod_table}.src_table IN ACCESS EXCLUSIVE MODE")
-        with pytest.raises(psycopg2.errors.LockNotAvailable):
-            a.query_columns(f"select id from {prod_table}.src_table")
-    holder.close()
     a.close()
 
 

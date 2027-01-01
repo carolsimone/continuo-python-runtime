@@ -143,7 +143,7 @@ def main() -> None:
             for name, config in layouts.items():
                 table = f"t_{rows}_{name.replace(' ', '_')}"
                 times = samples_of(args.samples, lambda: replace(adapter, schema, table, data, config))
-                lines.append(line_of(f"{args.engine} load, {rows} rows, {name}", times))
+                lines.append(_line(f"{args.engine} load, {rows} rows, {name}", times))
                 if args.engine == "postgres":
                     other, waits = connect(args.engine, args.port), []
                     for _ in range(args.samples):
@@ -151,7 +151,7 @@ def main() -> None:
                             replace(adapter, schema, table, data, config)
                         waits.append(reader.longest)
                     other.close()
-                    lines.append(line_of(f"{args.engine} longest read during a load, {rows} rows, {name}", waits))
+                    lines.append(_line(f"{args.engine} longest read during a load, {rows} rows, {name}", waits))
     finally:
         adapter.drop_schema(schema)
         adapter.close()
@@ -159,7 +159,7 @@ def main() -> None:
     logger.info("%s", "\n".join(lines))
 
 
-def line_of(name: str, seconds: list[float]) -> str:
+def _line(name: str, seconds: list[float]) -> str:
     millis = [value * 1000 for value in seconds]
     return (f"{name}: median {statistics.median(millis):.1f} ms, min {min(millis):.1f}, max {max(millis):.1f}; "
             f"samples {' '.join(f'{value:.1f}' for value in millis)}")

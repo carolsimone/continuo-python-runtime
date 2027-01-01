@@ -18,13 +18,9 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     DependentsRemoval,
     LiveColumn,
-    QueryColumn,
-    RelationKind,
-    TypeComparison,
     UpsertCapable,
     WarehouseAdapter,
 )
-from continuo_engine_contract.sizes import ColumnType  # type: ignore[import-untyped]
 from continuo_engine_contract.sql import ensure_single_read  # type: ignore[import-untyped]
 from continuo_engine_contract.views import (  # type: ignore[import-untyped]
     ViewDefinition,
@@ -63,12 +59,10 @@ def _columns(raw: list[dict]) -> list[ColumnDefinition]:
     return [ColumnDefinition.from_mapping(entry) for entry in raw]
 
 
-class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparison, DependentsRemoval):
+class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
     """WarehouseAdapter implemented over a LakeGateway."""
 
     drop_semantics = "late_binding"
-    # DuckDB reads VARCHAR(3) as VARCHAR, so a cast keeps the whole text.
-    cast_cuts_text = False
 
     def __init__(
         self, gateway: LakeGateway, *, sleep: Callable[[float], None] = time.sleep
@@ -200,27 +194,6 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparis
         if not columns:
             raise LookupError(f"table {schema}.{table} does not exist")
         return columns
-
-    def query_columns(self, sql: str) -> list[QueryColumn]:
-        """The columns *sql* gives, with the types :meth:`table_columns` gives a table built from it.
-
-        The parse gate runs first, as in :meth:`check_binds`.
-        """
-        ensure_single_read(sql, dialect="duckdb")
-        return self._gateway.query_columns(sql)
-
-    def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
-        """A larger number, with more decimals too, a larger integer, and float to double.
-
-        Only DuckLake's catalog changes: a file written before is read with the new type. DuckLake
-        also makes an integer a decimal and a date a timestamp. The answer for those is no: another
-        kind of type is another column for a release check, on every engine.
-        """
-        return True
-
-    def relation_kind(self, schema: str, table: str) -> RelationKind:
-        """What ``schema.table`` is; DuckDB has no materialized view."""
-        return "table" if self._gateway.table_exists(QualifiedTable.of(schema, table)) else "view"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

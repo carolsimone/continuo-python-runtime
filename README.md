@@ -56,8 +56,7 @@ separate validation-side port, adapter class, entry-point group or image: one
 `ensure_table` / `load`, plus the opt-in `table_columns` / `has_rows` / `append` / `upsert`
 capabilities) and validation (`ensure_schema` / `drop_schema` /
 `build_empty_from_sql` / `build_empty_from_columns` / `build_empty_from_prod` /
-`check_binds`, plus the opt-in `query_columns`, `changes_in_place` and `relation_kind`), and one image
-per engine runs both roles.
+`check_binds`), and one image per engine runs both roles.
 
 | Package (distribution name) | Module | Lives in | Role |
 | --- | --- | --- | --- |
@@ -96,8 +95,8 @@ sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
 `image_contract_mismatch`), and the op's own keys that the `warehouse_check`, `tables_exist`,
-`build_from_columns`, `check_seed`, `write_empty_sql`, `copy_if_exists`, `read_columns`, `dependents_check`,
-`probe_views` and `drop_dependents` ops write after `reason`; a
+`check_seed`, `write_empty_sql`, `copy_if_exists`, `read_columns`, `dependents_check`, `probe_views` and
+`drop_dependents` ops write after `reason`; a
 block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
 it; never change it from this side alone. A change here that
@@ -433,13 +432,11 @@ schema:
 - Before an `append` or `upsert` the harness compares the live table with
   the contract's columns — names case-insensitively, nullability exactly; order and
   types are not compared — and fails with `LoadError` naming every missing
-  column, unexpected column and nullability mismatch. So a contract that changes
-  the columns, types or nullability of an `append` or `upsert` table needs the
-  table changed too, or a new table with all its rows: a run never changes it. A
-  new nullable column is no exception. A release check lists each column
-  that differs (see
-  [What a release changes in an incremental table](#what-a-release-changes-in-an-incremental-table)),
-  and continuo warns of it. It does not compare the nullability.
+  column, unexpected column and nullability mismatch. Changing an `append` or
+  `upsert` table (columns, types, nullability, key or mode) needs a new table
+  name (`_v2`) under a new contract; continuo rejects the release otherwise.
+  Adding a nullable column is no exception: the existing rows cannot be
+  backfilled.
 - The installed engine must support the mode; all three shipped adapters do.
   A bring-your-own adapter declares `AppendCapable` / `UpsertCapable` from
   `continuo-engine-contract` (and can run its conformance suite); without them
@@ -739,9 +736,7 @@ the candidate schema, where the SQL writes it. Every other character stays.
   `analytics."orders$snapshots"`. On DuckDB: a table named in a string,
   `query_table('analytics.orders')`.
 - **Limit on DuckDB:** a column with no name is named after its expression, so
-  `max(analytics.orders.id)` has the candidate schema in its name. The
-  [comparison with production's table](#what-a-release-changes-in-an-incremental-table)
-  knows that.
+  `max(analytics.orders.id)` has the candidate schema in its name.
 
 A `;` at the end of the SQL ends as it does in production, but for a model that
 the runtime builds itself:
@@ -905,7 +900,7 @@ needs no `TABLE_NAME`.
 |---|---|---|
 | `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, with a `;` that ends the SQL at the end of that query, and writes it to `EMPTY_SQL_PATH`, readable by every user |
 | `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when the login sees that table, and nothing when it does not: a table the login holds no right on counts as missing. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
-| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names. Given `EMPTY_SQL_PATH`, the file `write_empty_sql` wrote, it also compares them with the columns that SQL gives. Given `PROD_SCHEMA`, it also compares them with [production's table](#what-a-release-changes-in-an-incremental-table) |
+| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names |
 
 `write_empty_sql` never connects: it takes the engine from the adapter the image
 installs. The outer query is there for the tables the release check did not
@@ -913,64 +908,8 @@ build, a source above all: the SQL still reads those where they are, and dbt
 would load their rows. Like every op that takes a node's SQL, it refuses
 anything but one read query.
 
-dbt creates the table of a model with an enforced dbt contract with the types it
-declares, and loads the rows of the model's SQL into it. The check loads no row,
-so a value that is too large would first show in a production run. `read_columns`
-finds such a column by its size, the same way on every engine:
-
-| The SQL gives | The dbt contract allows | Result |
-|---|---|---|
-| a larger size: `varchar(50)`, `decimal(12,2)` | `varchar(10)`, `decimal(5,2)` | fails |
-| a text with no size, as `upper(code)` gives on Postgres | `varchar(10)` | warning |
-| a number with no size, or with 38 digits or more, as a `sum()` of decimals gives | `decimal(12,2)` | warning |
-| the same number | `decimal(38,2)` | passes |
-| a number with more decimals: `decimal(14,4)`, as `amount * 0.19` gives on Trino | `decimal(12,2)` | warning: each value is rounded |
-| a wider integer or float: `integer`, `double precision` | `smallint`, `real` | warning |
-| an equal or smaller size: `varchar(2)` | `varchar(10)` | passes |
-
-A number's size is in its digits before the point, then in its decimals. So
-`decimal(12,2)`, with ten digits before the point, is too large for
-`decimal(12,4)`, which has eight. `decimal(14,4)` has ten too, so `decimal(12,2)`
-only rounds it. The very largest values fail even so, because rounding gives them
-one more digit: 9999999999.9999 becomes 10000000000.00.
-
-dbt refuses most differences of type itself, before this comparison: a text in a
-number, and on Trino and DuckDB every other width of an integer or a float. On
-Postgres it takes the two widths of the table. On DuckDB it also refuses every other
-size of a number, a smaller one too, so there a team casts the column in its SQL.
-
-Give `EMPTY_SQL_PATH` for a dbt model alone. A model's view, and its table with no
-enforced dbt contract, have the SQL's own types, so nothing differs there. A
-snapshot's table has production's columns, from no dbt contract. A table format
-that keeps no text size, as Iceberg and DuckLake do, leaves only number sizes to
-compare. Two types of different kinds are not compared, and neither is a date, a
-time, a boolean, an array or a row.
-
-`read_columns` reads the SQL's columns in a session of its own, after dbt built the
-model from the same SQL. SQL that only dbt's own session can read is not compared,
-and the log says why. That is SQL which needs a `sql_header`, the profile's
-`search_path`, a database the profile attaches, or a file of the project. The op
-fails when the warehouse gives no answer about the SQL, as after a lost connection
-or a timeout. An adapter that is no `TypeComparison` compares nothing, and the log
-says so.
-
-One kind of SQL can get a wrong answer: it names a table without its schema, and the
-two sessions find a table of that name in different schemas. The op then compares the
-sizes of the table its own session finds. `ref()` and `source()` always write the schema.
-
 The block has `op`, and `copied` (`copy_if_exists`: whether it copied a
-table) or `columns`, `warnings` and `column_changes` (`read_columns`: a list of
-`{name, data_type, nullable}`, a list of sentences, and the
-[differences from production's table](#what-a-release-changes-in-an-incremental-table)). Each sentence names the
-column, both types and what to do, such as `orders.total: the SQL gives a number
-with no size, the contract allows decimal(12,2). Write decimal(38,2) in the
-contract.` A list has 10 lines at most. For more columns, the last line only names
-the others, up to 50 of them: `orders: 3 more columns like these: tax, fee, tip`.
-The log has the sentence of each. `columns` is empty when the list, with
-`column_changes`, would take more than 64 KiB, which a table with 500 to 1,100
-columns reaches when none of them changes, by the length of their names. The log
-then says so. continuo's worker drops a whole block over 96 KiB, and its `warnings`
-with it.
+table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
 
 | Situation | `reason` | exit | `message` |
 |---|---|---|---|
@@ -978,70 +917,8 @@ with it.
 | the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
 | a lookup failed for another reason than a missing table | none | 1 | `could not look up <schema>.<table>: <the driver's first line>` |
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
-| the warehouse gave no answer about the SQL's columns: a lost connection, a timeout, a table that stays locked | none | 1 | `could not read the columns the SQL of <table> gives: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
-| a column of the enforced dbt contract is too small for its SQL | `contract_too_small` | 1 | one line for each such column, 10 lines at most, as above: `<table>.<column>: the SQL gives varchar(50), the contract allows varchar(10). ...`; the block keeps its `columns`, `warnings` and `column_changes` |
-| a missing or malformed input, SQL that `write_empty_sql` refuses because it is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
-
-### What a release changes in an incremental table
-
-An incremental table keeps its rows from run to run: the one of a dbt incremental
-model, of a dbt snapshot, or of a Python node that appends or upserts. It keeps its old
-columns and types too when the node's code changes, so a run of the new code can fail on
-it. The empty table in the candidate schema is what a new table would look like.
-`read_columns` (a dbt model) and `build_from_columns` (a Python node) compare it with
-production's table when `PROD_SCHEMA` is set. continuo sets it for these nodes, and
-leaves snapshots out.
-
-Nothing is compared when the login sees no table of that name in production. In the
-place of a dbt model's table, production can have a view, because the model was one
-until now. dbt drops it and creates the table new, so nothing is compared either. No run
-of the node drops a materialized view, or a view in the place of a Python node's table,
-so those are compared like a table. The order of the columns is no difference, and
-neither is whether a column may be empty.
-
-The block lists each column that differs in `column_changes`, a list of
-`{name, kind, production_type, release_type, in_place}`:
-
-| `kind` | Example | `in_place`: Postgres | Trino (Iceberg) | DuckDB (DuckLake) |
-|---|---|---|---|---|
-| `wider`: the new type holds every value of the old one | `varchar(2)` to `varchar(10)` | yes | keeps no text size, so nothing differs | the same |
-| | `decimal(5,2)` to `decimal(12,2)` | yes | yes | yes |
-| | `decimal(12,2)` to `decimal(38,2)`, from at most 18 digits to more | yes | no | yes |
-| | `decimal(5,2)` to `decimal(14,4)` | no | no | yes |
-| | `integer` to `bigint` | no | yes | yes |
-| | `real` to `double` | no | no | yes |
-| `smaller`: the old type holds every value of the new one | `decimal(12,2)` to `decimal(5,2)` | no | no | no |
-| `retyped`: every other change of the type | `integer` to `varchar(20)`, `decimal(12,2)` to `decimal(12,4)`, `date` to `timestamp`, a field of a struct | no | no | no |
-| `added`: production has no such column | | no | no | no |
-| `removed`: the release has no such column | | no | no | no |
-
-- `in_place` says whether the warehouse gives production's column the new type without
-  writing a row again, and still finds every row by the column. The adapter answers it
-  (`TypeComparison.changes_in_place`), and may always answer no. On Trino the answer for
-  an integer is no when the column has a Parquet bloom filter. On Postgres it is no for a
-  text with a collation of its own and for a column of the partition key, and every change
-  needs the views that read the column to be dropped first. It is never yes for a view, or
-  for a materialized view on Postgres. Trino lists a materialized view as a table.
-- `name` is the column as production's table spells it. Columns are matched by their
-  exact name, and on Trino and DuckDB then whatever the letter case of A to Z. On Postgres
-  `Code` and `code` are two columns.
-- Two engines put the schema of a table in another name: DuckDB in the name of a column
-  with no alias, and Postgres in the name of the type of a table's rows
-  (`select o as whole_order from orders o`). In a release check that is the candidate
-  schema, which then counts as any schema of production. A column that is new, and a type
-  that changes, are named without it. So one change is not seen: a column with no alias
-  that now reads a table of the same name in another schema.
-- A type is its short name, such as `varchar(10)`, which an `ALTER TABLE` takes too, or
-  the warehouse's own name for a type that has none, such as `date` or a struct. A name
-  over 200 characters is cut, around the place where the two types differ. It is empty on
-  the side that has no such column.
-- The op never fails on a difference: continuo decides what a change needs. It fails,
-  with exit 1 and `could not look up <schema>.<table>: ...`, when the warehouse does not
-  answer, or cannot load production's table.
-- A list over 56 KiB, about 400 columns, holds the first ones, each with `in_place`
-  false: continuo changes a table only when it knows every change. The log says so, and
-  names each column.
+| a missing or malformed input, SQL that is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop
 

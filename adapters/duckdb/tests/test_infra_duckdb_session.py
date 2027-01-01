@@ -7,7 +7,7 @@ import stat
 import duckdb
 import pyarrow as pa
 import pytest
-from continuo_engine_contract.port import LiveColumn, UnreadableQueryError
+from continuo_engine_contract.port import LiveColumn
 
 from continuo_duckdb_adapter.application.ports import LakeConflictError
 from continuo_duckdb_adapter.domain.identifiers import Identifier, QualifiedTable
@@ -93,17 +93,16 @@ def test_every_operation_redacts_every_spelling(spelling):
         "drop_table_if_exists": lambda s: s.drop_table_if_exists(T),
         "fetch_arrow": lambda s: s.fetch_arrow("SELECT 1"),
         "explain_read": lambda s: s.explain_read("SELECT 1"),
-        "query_columns": lambda s: s.query_columns("SELECT 1"),
     }
     prefixes = {
         "create_schema_if_not_exists": "CREATE SCHEMA", "drop_schema_cascade": "DROP SCHEMA",
         "table_exists": "SELECT schema_name", "drop_table_if_exists": "DROP TABLE", "fetch_arrow": "SELECT 1",
-        "explain_read": "EXPLAIN", "query_columns": "DESCRIBE",
+        "explain_read": "EXPLAIN",
     }
     for name, operation in operations.items():
         session, connection = make_session()
         connection.errors[prefixes[name]] = leaky(duckdb.IOException, spelling)
-        with pytest.raises(UnreadableQueryError if name == "query_columns" else duckdb.IOException) as caught:
+        with pytest.raises(duckdb.IOException) as caught:
             operation(session)
         assert spelling not in str(caught.value), name
         assert "***" in str(caught.value), name
@@ -211,18 +210,14 @@ def test_rollback_failure_is_logged_redacted_and_never_masks_the_body_error(capl
     assert all(PASSWORD not in m for m in messages)
 
 
-@pytest.mark.parametrize(("statement", "ask", "raised"), [
-    ("EXPLAIN", DuckLakeSession.explain_read, duckdb.BinderException),
-    ("DESCRIBE", DuckLakeSession.query_columns, UnreadableQueryError),
-])
-def test_a_read_that_does_not_bind_is_rolled_back(statement, ask, raised):
+def test_explain_read_rolls_back_even_when_the_bind_fails():
     session, connection = make_session()
-    connection.errors[statement] = duckdb.BinderException("no such column")
-    with pytest.raises(raised, match="no such column"):
-        ask(session, "SELECT nope")
-    # read-only: a bind check can never write, whatever the read contains
-    begin, _, end, *_ = connection.statements
-    assert (begin, end) == ("BEGIN TRANSACTION READ ONLY", "ROLLBACK")
+    connection.errors["EXPLAIN"] = duckdb.BinderException("no such column")
+    with pytest.raises(duckdb.BinderException):
+        session.explain_read("SELECT nope")
+    # read-only: the bind check can never write, whatever the read contains
+    assert connection.statements[0] == "BEGIN TRANSACTION READ ONLY"
+    assert connection.statements[-1] == "ROLLBACK"
 
 
 def test_connect_applies_the_temp_directory_only_when_set(connect_with):

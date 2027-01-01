@@ -1,6 +1,5 @@
 """Validation use cases, against the recording FakeLakeGateway (no engine)."""
 import pytest
-from continuo_engine_contract.port import QueryColumn
 
 from continuo_duckdb_adapter.application.ports import LakeConflictError
 from continuo_duckdb_adapter.domain.columns import ColumnDefinition
@@ -122,19 +121,6 @@ def test_check_binds_runs_the_gate_before_touching_the_gateway(warehouse, gatewa
 def test_check_binds_passes_a_single_read_to_explain(warehouse, gateway, sql, inner):
     warehouse.check_binds(sql)
     assert gateway.calls == [("explain_read", inner)]
-
-
-def test_query_columns_gives_the_gateways_columns_of_a_single_read(warehouse, gateway):
-    gateway.described = [QueryColumn("total", "DECIMAL(38,2)")]
-    assert warehouse.query_columns("SELECT sum(a) AS total FROM s.t -- c") == gateway.described
-    assert gateway.calls == [("query_columns", "SELECT sum(a) AS total FROM s.t -- c")]
-
-
-def test_query_columns_runs_the_gate_before_touching_the_gateway(warehouse, gateway):
-    for bad in ("SELECT 1; DROP TABLE t", "DELETE FROM t", "SELECT 1) AS x; DROP TABLE t; SELECT * FROM (SELECT 1"):
-        with pytest.raises(ValueError):
-            warehouse.query_columns(bad)
-    assert gateway.calls == []
 
 
 def test_close_closes_the_gateway(warehouse, gateway):

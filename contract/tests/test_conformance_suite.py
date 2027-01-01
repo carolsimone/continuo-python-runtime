@@ -3,15 +3,9 @@
 Proves the suite's own cases agree with each other before any engine runs them,
 shows a bring-your-own adapter how to use it, and checks with broken adapters
 that the suite really catches what it is there for: an empty build that a last
-comment breaks, a load that keeps the old columns, a non-atomic append, an upsert that loses rows,
-a type that is said to fit where its largest value does not, a change that is said to write no row
-again and does.
+comment breaks, a load that keeps the old columns, a non-atomic append, an upsert that loses rows.
 """
-import contextlib
-import dataclasses
 import logging
-import socket
-from decimal import ROUND_HALF_UP, Context, Decimal
 
 import pyarrow as pa
 import pytest
@@ -25,19 +19,13 @@ from continuo_engine_contract.port import (
     Dependents,
     DependentsRemoval,
     LiveColumn,
-    QueryColumn,
-    TypeComparison,
-    UnreadableQueryError,
     UpsertCapable,
     WarehouseAdapter,
 )
 from continuo_engine_contract.queries import timed_query
-from continuo_engine_contract.sizes import TypeKind, column_type
 from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
     CONTRACT_CHANGES,
-    TYPE_CHANGES,
-    TYPE_PAIRS,
     AppendConformance,
     CheckBindsConformance,
     DependentsConformance,
@@ -46,7 +34,6 @@ from continuo_engine_contract.testing.conformance import (
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
-    TypeComparisonConformance,
     UpsertConformance,
     canonical,
 )
@@ -281,325 +268,6 @@ class TestMemoryDependents(_ReadsMemory, DependentsConformance):
 
 class TestMemoryDependentsRemoval(_ReadsMemory, DependentsRemovalConformance):
     pass
-
-
-class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
-    """Answers the suite's reads of one row, and keeps each text and number size, as postgres does."""
-
-    cast_cuts_text = True
-
-    def query_columns(self, sql):
-        ensure_single_read(sql)
-        query = sqlglot.parse_one(sql)
-        ref = query.find(exp.Table)
-        if query.find(exp.Anonymous) or (ref and (ref.db, ref.name) not in self.tables):
-            raise UnreadableQueryError(f"a name of the query is not known: {sql}")
-        return [QueryColumn(c.alias, self.type_of(c.unalias())) for c in query.selects]
-
-    def type_of(self, value):
-        """The type of a ``CAST``, or a number with no size for a ``SUM`` of one."""
-        if isinstance(value, exp.Sum):
-            return "numeric"
-        name = value.to.sql() if isinstance(value, exp.Cast) else "INT"
-        return "integer" if name == "INT" else name
-
-    def fetch(self, sql):
-        query = sqlglot.parse_one(sql)
-        ref = query.find(exp.Table)
-        row = self.tables[(ref.db, ref.name)]["rows"][0] if ref else {}
-        return pa.table({c.alias: [self.value_of(c.unalias(), row)] for c in query.selects})
-
-    def value_of(self, value, row):
-        if isinstance(value, exp.Sum):
-            value = value.this
-        if isinstance(value.this, exp.Cast):
-            value.this.replace(exp.Literal.string(str(self.value_of(value.this, row))))
-        text = row[value.name] if isinstance(value.this, exp.Column) else value.this.name
-        wanted = column_type(self.type_of(value))
-        if wanted.kind is TypeKind.INTEGER:
-            return int(text)
-        if wanted.kind is TypeKind.FLOAT:
-            return self.stored(float(text), wanted)
-        return Decimal(text) if wanted.kind is TypeKind.NUMBER else text[:wanted.size]
-
-    def build_empty_from_sql(self, schema, table, compiled_sql):
-        columns = [{"name": c.name, "type": c.data_type} for c in self.query_columns(compiled_sql)]
-        self.tables[(schema, table)] = {"columns": columns, "rows": []}
-
-    def _rows_of(self, columns, rows):
-        return [
-            {column["name"]: self.stored(row[column["name"]], column_type(column["type"])) for column in columns}
-            for row in super()._rows_of(columns, rows)
-        ]
-
-    def stored(self, value, held):
-        """*value* as a column of type *held* keeps it; ValueError when it is too large."""
-        if value is None or held.size is None:
-            return value
-        if held.kind is TypeKind.NUMBER:
-            value = value.quantize(Decimal(1).scaleb(-held.decimals), ROUND_HALF_UP, Context(prec=held.size + 1))
-            fits = value.copy_abs() < Decimal(10) ** (held.size - held.decimals)  # abs() rounds to 28 digits
-        elif held.kind is TypeKind.FLOAT:
-            fits = held.size == 64 or abs(value) < 2.0 ** 128
-        else:
-            fits = (len(value) if held.kind is TypeKind.TEXT else value.bit_length() + 1) <= held.size
-        if not fits:
-            raise ValueError(f"{value} is too large for {held}")
-        return value
-
-    def relation_kind(self, schema, table):
-        return "view" if (schema, table) in self.views else "table"
-
-    def table_columns(self, schema, table):
-        if (schema, table) in self.view_columns:
-            return [LiveColumn(name, True, "text") for name in self.view_columns[(schema, table)]]
-        return super().table_columns(schema, table)
-
-    def _changes_in_place(self, old, new):
-        return old.kind in (TypeKind.TEXT, TypeKind.NUMBER) and old.decimals == new.decimals
-
-    def change_type(self, schema, table, column, new):
-        """Change the type in the catalog alone where that is enough, else write every row again."""
-        new = sqlglot.parse_one(f"CAST(NULL AS {new})").to.sql()  # as build_empty_from_sql names it
-        held = self.tables[(schema, table)]
-        columns = [{**c, "type": new} if c["name"] == column else c for c in held["columns"]]
-        (old,) = (c["type"] for c in held["columns"] if c["name"] == column)
-        if not TypeComparison.changes_in_place(self, schema, table, {column: (old, new)}):
-            held["rows"] = self._rows_of(columns, held["rows"])
-        held["columns"] = columns
-
-    def count_equal(self, schema, table, column, value):
-        (wanted,) = self.fetch(f"SELECT {value} AS v").to_pylist()
-        return sum(row[column] == wanted["v"] for row in self.tables[(schema, table)]["rows"])
-
-
-class _RemoteWarehouse(_SizedWarehouse):
-    """Asks its server before it answers for a query, as an engine's driver does."""
-
-    def __init__(self, host, port):
-        super().__init__()
-        self._server = socket.create_connection((host, port), timeout=5)
-
-    def query_columns(self, sql):
-        with contextlib.suppress(OSError):
-            self._server.sendall(b"ping")
-            if self._server.recv(4) == b"pong":
-                return super().query_columns(sql)
-        raise ConnectionError("the server closed the connection")
-
-    def close(self):
-        self._server.close()
-
-
-class TestMemoryTypeComparison(_ReadsMemory, TypeComparisonConformance):
-    def storage_of(self, adapter, schema, table):
-        """The list that holds the rows: rows that are written again are in another one."""
-        return id(adapter.tables[(schema, table)]["rows"])
-
-    def insert_row(self, adapter, schema, table, select, times=1):
-        adapter.append(schema, table, pa.concat_tables([adapter.fetch(select)] * times))
-
-    def change_type(self, adapter, schema, table, column, new):
-        adapter.change_type(schema, table, column, new)
-
-    def count_equal(self, adapter, schema, table, column, value):
-        return [adapter.count_equal(schema, table, column, value)]
-
-    @pytest.fixture
-    def adapter(self):
-        return _SizedWarehouse()
-
-    @pytest.fixture
-    def adapter_from_env(self):
-        return _RemoteWarehouse
-
-
-class _SizeLosingWarehouse(_SizedWarehouse):
-    """Reads every type without its size."""
-
-    def column_type(self, data_type):
-        read = super().column_type(data_type)
-        return read and dataclasses.replace(read, size=None, decimals=None)
-
-
-class _WrongRuleWarehouse(_SizedWarehouse):
-    """Says that a sum has a size, and a small one."""
-
-    def type_of(self, value):
-        return "numeric(5,2)" if isinstance(value, exp.Sum) else super().type_of(value)
-
-
-@pytest.mark.parametrize(("broken", "pair", "message"), [
-    (_SizeLosingWarehouse, "a longer text", "was refused"),
-    (_WrongRuleWarehouse, "a sum", "expected Fit.SIZE_UNKNOWN"),
-])
-def test_the_suite_catches_a_type_that_is_said_to_fit_and_does_not(broken, pair, message):
-    case = TestMemoryTypeComparison().test_a_type_fits_in_a_column_when_its_largest_value_does
-    with pytest.raises(AssertionError, match=message):
-        case(broken(), "conf", TYPE_PAIRS[pair])
-
-
-def test_the_suite_catches_a_float_that_is_said_to_fit_in_a_shorter_one():
-    with pytest.raises(AssertionError, match="expected Fit.TOO_LARGE"):
-        TestMemoryTypeComparison().test_a_longer_float_does_not_fit_in_a_shorter_one(_SizeLosingWarehouse(), "conf")
-
-
-class _YesSayingWarehouse(_SizedWarehouse):
-    """Says of every change that it writes no row again."""
-
-    def changes_in_place(self, schema, table, changes):
-        return set(changes)
-
-
-class _NoSayingWarehouse(_SizedWarehouse):
-    """Gives the answer that an adapter may always give."""
-
-    def changes_in_place(self, schema, table, changes):
-        return set()
-
-
-def test_the_suite_catches_a_change_that_is_said_to_write_no_row_again_and_does():
-    case = TestMemoryTypeComparison().test_a_change_in_place_keeps_the_rows_and_writes_none_again
-    caught = set()
-    for name, change in TYPE_CHANGES.items():
-        case(_NoSayingWarehouse(), "conf", change)
-        try:
-            case(_YesSayingWarehouse(), "conf", change)
-        except AssertionError as exc:
-            assert "changes_in_place says yes" in str(exc)
-            caught.add(name)
-    assert set(TYPE_CHANGES) - caught == {
-        "a longer text", "a text that loses its size", "a larger number", "a number of more than 18 digits",
-    }
-
-
-class _RowLosingWarehouse(_SizedWarehouse):
-    """Reads the type of a column from the notes it made of the rows, and no change updates those."""
-
-    def change_type(self, schema, table, column, new):
-        super().change_type(schema, table, column, new)
-        self.changed = (schema, table)
-
-    def count_equal(self, schema, table, column, value):
-        if (schema, table) == self.changed:
-            raise TypeError("the smallest value of a file is no longer of the column's type")
-        return super().count_equal(schema, table, column, value)
-
-
-def test_the_suite_catches_a_change_in_place_after_which_no_query_finds_a_row_by_the_column():
-    case = TestMemoryTypeComparison().test_a_change_in_place_keeps_the_rows_and_writes_none_again
-    with pytest.raises(AssertionError, match="no longer finds them by the column"):
-        case(_RowLosingWarehouse(), "conf", TYPE_CHANGES["a larger number"])
-
-
-class _ViewBlindWarehouse(_SizedWarehouse):
-    """Takes a view for a table."""
-
-    def relation_kind(self, schema, table):
-        return "table"
-
-
-def test_the_suite_catches_an_adapter_that_takes_a_view_for_a_table():
-    with pytest.raises(AssertionError, match="relation_kind says"):
-        TestMemoryTypeComparison().test_relation_kind_tells_a_view_from_a_table(_ViewBlindWarehouse(), "conf")
-
-
-class _StoringWarehouse(_SizedWarehouse):
-    """Creates a materialized view too, and calls it *kind*."""
-
-    def __init__(self, kind):
-        super().__init__()
-        self.kind = kind
-
-    def fetch(self, sql):
-        return None if "MATERIALIZED VIEW" in sql else super().fetch(sql)
-
-    def relation_kind(self, schema, table):
-        return self.kind if table.endswith("_stored") else super().relation_kind(schema, table)
-
-
-def test_the_suite_catches_an_adapter_that_takes_a_materialized_view_for_a_view():
-    case = TestMemoryTypeComparison().test_relation_kind_takes_no_materialized_view_for_a_view
-    for kind in ("materialized_view", "table"):
-        case(_StoringWarehouse(kind), "conf")
-    with pytest.raises(AssertionError, match="takes a materialized view for a view"):
-        case(_StoringWarehouse("view"), "conf")
-
-
-class _SilentWarehouse(_SizedWarehouse):
-    """Answers neither of the two questions an adapter may leave to the port."""
-
-    relation_kind = TypeComparison.relation_kind
-    _changes_in_place = TypeComparison._changes_in_place
-
-
-def test_the_suite_passes_an_adapter_that_leaves_both_questions_to_the_port():
-    suite = TestMemoryTypeComparison()
-    suite.test_relation_kind_tells_a_view_from_a_table(_SilentWarehouse(), "conf")
-    for change in TYPE_CHANGES.values():
-        suite.test_a_change_in_place_keeps_the_rows_and_writes_none_again(_SilentWarehouse(), "conf", change)
-
-
-def test_the_suite_names_an_adapters_tests_that_do_not_say_where_a_table_keeps_its_rows():
-    with pytest.raises(NotImplementedError, match="must say where"):
-        TypeComparisonConformance().storage_of(_SizedWarehouse(), "conf", "t")
-
-
-class _RowReadingWarehouse(_SizedWarehouse):
-    """Runs the query to learn its columns."""
-
-    def query_columns(self, sql):
-        self.fetch(sql)
-        return super().query_columns(sql)
-
-
-def test_the_suite_catches_query_columns_that_reads_a_row():
-    with pytest.raises(ValueError, match="invalid literal"):
-        TestMemoryTypeComparison().test_query_columns_reads_no_row(_RowReadingWarehouse(), "conf")
-
-
-class _DriversErrorWarehouse(_SizedWarehouse):
-    """Raises the driver's own error for a query it cannot read, as for a lost connection."""
-
-    def query_columns(self, sql):
-        try:
-            return super().query_columns(sql)
-        except UnreadableQueryError as exc:
-            raise RuntimeError(str(exc)) from exc
-
-
-def test_the_suite_catches_an_unreadable_query_that_looks_like_a_lost_connection():
-    case = TestMemoryTypeComparison().test_query_columns_tells_a_query_that_only_another_session_can_read
-    with pytest.raises(RuntimeError, match="not known"):
-        case(_DriversErrorWarehouse(), "conf", "SELECT conf_missing(1) AS {a}")
-
-
-class _AllUnreadableWarehouse(_RemoteWarehouse):
-    """Says of every failure that only another session can read the query."""
-
-    def query_columns(self, sql):
-        try:
-            return super().query_columns(sql)
-        except Exception as exc:
-            raise UnreadableQueryError(str(exc)) from exc
-
-
-def test_the_suite_catches_a_lost_connection_that_looks_like_an_unreadable_query(warehouse_address):
-    case = TestMemoryTypeComparison().test_query_columns_keeps_the_drivers_error_when_the_warehouse_is_gone
-    with pytest.raises(AssertionError, match="the server closed the connection"):
-        case(warehouse_address, _AllUnreadableWarehouse)
-
-
-class _KeepsTextWarehouse(_SizedWarehouse):
-    """Cuts a text in a cast and says that it does not."""
-
-    cast_cuts_text = False
-
-
-def test_the_suite_catches_a_wrong_answer_about_a_cast():
-    case = TestMemoryTypeComparison().test_cast_cuts_text_says_what_a_cast_does_with_a_text_that_is_too_long
-    with pytest.raises(AssertionError, match="cuts it"):
-        case(_KeepsTextWarehouse(), "conf")
 
 
 class _TimedWarehouse(_MemoryWarehouse):

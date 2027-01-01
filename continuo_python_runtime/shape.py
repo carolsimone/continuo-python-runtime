@@ -57,8 +57,8 @@ class ShapeDiff:
         )
         return (
             f"table {target} does not match the contract's output_columns: {'; '.join(parts)}. "
-            "An append or upsert table keeps its columns with its rows, and no run changes them: "
-            "change the table to match the contract, or write to a new table under a new contract"
+            "An append or upsert table keeps its rows, so its shape cannot change: "
+            "write to a new table (a _v2 name) under a new contract"
         )
 
 

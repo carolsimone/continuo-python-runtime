@@ -110,7 +110,7 @@ every other failure.
 
 ## A new type for a column in place
 
-`changes_in_place(old, new)` is true for `integer` to `bigint`, and for a larger number with
+`changes_in_place` says yes to `integer` to `bigint`, and to a larger number with
 the same decimals when both have at most 18 digits (`decimal(5,2)` to `decimal(12,2)`) or both
 have more (`decimal(20,2)` to `decimal(38,2)`). Only the table's metadata changes, and a file
 written before is read with the new type.
@@ -123,8 +123,16 @@ and the largest value that Iceberg keeps for each file as the new type. For a nu
 until the next write, and for a `real` in a Parquet file as long as the file is there (seen
 with Trino 483). Iceberg refuses every other change.
 
-`is_view(schema, table)` reads `information_schema.tables`, which lists a materialized view as
-a table.
+An `integer` with a Parquet bloom filter (`parquet_bloom_filter_columns`) gets no new type in
+place either. The filter tells Trino which files do not hold a value, and it is made from the 4
+bytes of an integer. Trino looks for a `bigint` by its 8 bytes. So after the change a query
+finds no old row by the column, without an error, and a merge adds the row a second time. The
+adapter reads the setting of each column from `"<table>$properties"`. It does not see a filter
+in an old file when the table no longer has the setting. Trino makes no such filter for a
+number, and an ORC file's keeps working.
+
+`relation_kind(schema, table)` reads `information_schema.tables`, which lists a materialized
+view as a table.
 
 ## Dependents of a table
 

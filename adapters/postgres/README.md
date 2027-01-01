@@ -138,15 +138,15 @@ where a load of `abcdef` into a `varchar(3)` column fails.
 
 ## A new type for a column in place
 
-`changes_in_place(old, new)` is true for a longer text (`varchar(2)` to `varchar(10)` or
-`text`) and for a larger number with the same decimals (`numeric(5,2)` to `numeric(12,2)`
+`changes_in_place` says yes to a longer text (`varchar(2)` to `varchar(10)` or
+`text`) and to a larger number with the same decimals (`numeric(5,2)` to `numeric(12,2)`
 or `numeric`). Only the catalog changes then. For every other change Postgres writes
 all rows again and locks the table meanwhile, `integer` to `bigint` and more decimals
 included. While a view reads the column, Postgres refuses every change of its type, also
 one in place: the view must go first.
 
-`is_view(schema, table)` is true for a view, and false for a materialized view, which dbt
-does not drop when it builds a table of that name.
+`relation_kind(schema, table)` reads `pg_class`. A foreign table and a partitioned one are
+tables.
 
 ## Dependents of a table
 

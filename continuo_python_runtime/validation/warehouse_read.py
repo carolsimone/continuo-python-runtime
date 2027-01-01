@@ -18,9 +18,10 @@ adapter, missing adapter env, an unexpected error). The block's ``status`` is
 exception to the exit code: it exits 0 whatever happened, and its block still says
 what did. Diagnostics go to stderr through ``logging``; stdout carries only the block.
 """
+import contextlib
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, cast
 
 from continuo_engine_contract import result  # type: ignore[import-untyped]
@@ -85,10 +86,18 @@ def live_columns(adapter: TableIntrospection, schema: str, table: str) -> list[L
     Raises:
         LookupFailed: If the lookup fails for any other reason.
     """
+    with looking_up(schema, table):
+        try:
+            return list(adapter.table_columns(schema, table))
+        except LookupError:
+            return None
+
+
+@contextlib.contextmanager
+def looking_up(schema: str, table: str) -> Iterator[None]:
+    """Around a question to the adapter about ``schema.table``: each error of it becomes a :class:`LookupFailed`."""
     try:
-        return list(adapter.table_columns(schema, table))
-    except LookupError:
-        return None
+        yield
     except Exception as exc:
         raise LookupFailed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc
 

@@ -7,7 +7,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- A release check can name what a release changes in an incremental table: the one of a dbt
+- A release check can name what a release changes in an incremental table of a dbt
   incremental model, or of a Python node that appends or upserts. Such a table keeps its old
   columns and types when the node's code changes. Given `PROD_SCHEMA`, `read_columns` and
   `build_from_columns` compare the empty table with production's and list each column that
@@ -15,18 +15,23 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   types, and whether the warehouse makes the change in place, without writing a row again.
   Nothing is compared when production has no such table. A difference never fails the op.
 - For adapter authors: `TypeComparison` asks two more questions, and an adapter need answer
-  neither. `changes_in_place` says whether the engine gives a column another type, writes no
-  row again and still answers every query of the table. The default answer is no, which is
-  always safe; an adapter overrides `_changes_in_place`, which is asked only about a type that
-  holds every value of the old one. `is_view` tells a view, which dbt drops to create a table
-  of that name, and its default is no too. `ColumnType.holds` compares the types of two
-  tables. `TypeComparisonConformance` makes each change in a table with rows, finds the rows
-  by the changed column, and checks the answer against what the warehouse does. An adapter's
-  suite supplies `storage_of`, which says where the engine keeps a table's rows. All three
-  adapters answer both questions.
+  neither. `changes_in_place` says which columns of a table get another type with no row
+  written again, so that every query still finds its rows by the column. The default answer is
+  none, which is always safe. An adapter overrides `_changes_in_place`, which is asked only
+  about a type that holds every value of the old one, and the method itself when something of
+  the table decides too. `relation_kind` says whether a name is a table, a view or a
+  materialized view, and its default is a table. `ColumnType.holds` compares the types of two
+  tables. All three adapters answer both questions.
+- For adapter authors: `TypeComparisonConformance` makes each change that the adapter calls in
+  place in a table with rows, finds the rows by the changed column, and fails when the
+  warehouse does anything else. It also checks that the warehouse takes the short name of each
+  type, and what `relation_kind` says of a view and a materialized view. An adapter's suite
+  supplies `storage_of`, which says where the engine keeps a table's rows.
 
 ### Changed
 
+- The message of an append or upsert run whose table no longer matches its contract says that
+  the table can be changed to match it, and no longer that its shape cannot change.
 - `str()` of a `ColumnType` keeps the names `text`, `name` and `bpchar`, where it gave
   `varchar` and `char`.
 

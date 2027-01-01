@@ -347,8 +347,8 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
             raise ValueError(f"{value} is too large for {held}")
         return value
 
-    def is_view(self, schema, table):
-        return (schema, table) in self.views
+    def relation_kind(self, schema, table):
+        return "view" if (schema, table) in self.views else "table"
 
     def table_columns(self, schema, table):
         if (schema, table) in self.view_columns:
@@ -364,7 +364,7 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         held = self.tables[(schema, table)]
         columns = [{**c, "type": new} if c["name"] == column else c for c in held["columns"]]
         (old,) = (c["type"] for c in held["columns"] if c["name"] == column)
-        if not _SizedWarehouse.changes_in_place(self, old, new):
+        if not TypeComparison.changes_in_place(self, schema, table, {column: (old, new)}):
             held["rows"] = self._rows_of(columns, held["rows"])
         held["columns"] = columns
 
@@ -447,15 +447,15 @@ def test_the_suite_catches_a_float_that_is_said_to_fit_in_a_shorter_one():
 class _YesSayingWarehouse(_SizedWarehouse):
     """Says of every change that it writes no row again."""
 
-    def changes_in_place(self, old, new):
-        return True
+    def changes_in_place(self, schema, table, changes):
+        return set(changes)
 
 
 class _NoSayingWarehouse(_SizedWarehouse):
     """Gives the answer that an adapter may always give."""
 
-    def changes_in_place(self, old, new):
-        return False
+    def changes_in_place(self, schema, table, changes):
+        return set()
 
 
 def test_the_suite_catches_a_change_that_is_said_to_write_no_row_again_and_does():
@@ -495,13 +495,27 @@ def test_the_suite_catches_a_change_in_place_after_which_no_query_finds_a_row_by
 class _ViewBlindWarehouse(_SizedWarehouse):
     """Takes a view for a table."""
 
-    def is_view(self, schema, table):
-        return False
+    def relation_kind(self, schema, table):
+        return "table"
 
 
 def test_the_suite_catches_an_adapter_that_takes_a_view_for_a_table():
-    with pytest.raises(AssertionError, match="is_view says"):
-        TestMemoryTypeComparison().test_is_view_tells_a_view_from_a_table(_ViewBlindWarehouse(), "conf")
+    with pytest.raises(AssertionError, match="relation_kind says"):
+        TestMemoryTypeComparison().test_relation_kind_tells_a_view_from_a_table(_ViewBlindWarehouse(), "conf")
+
+
+class _SilentWarehouse(_SizedWarehouse):
+    """Answers neither of the two questions an adapter may leave to the port."""
+
+    relation_kind = TypeComparison.relation_kind
+    _changes_in_place = TypeComparison._changes_in_place
+
+
+def test_the_suite_passes_an_adapter_that_leaves_both_questions_to_the_port():
+    suite = TestMemoryTypeComparison()
+    suite.test_relation_kind_tells_a_view_from_a_table(_SilentWarehouse(), "conf")
+    for change in TYPE_CHANGES.values():
+        suite.test_a_change_in_place_keeps_the_rows_and_writes_none_again(_SilentWarehouse(), "conf", change)
 
 
 def test_the_suite_names_an_adapters_tests_that_do_not_say_where_a_table_keeps_its_rows():

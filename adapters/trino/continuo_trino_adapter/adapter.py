@@ -5,8 +5,8 @@ One class covers both roles Continuo asks of an engine: validation DDL
 and Python node data-plane I/O (``fetch`` executes one declared read and returns
 an Arrow table; ``ensure_table`` creates a table when it is absent, ``load``
 builds a new one with new rows; ``append`` and ``_upsert`` add or merge rows; ``table_columns`` reads a table's shape,
-and ``query_columns`` the columns a query gives; ``_changes_in_place`` says which type a
-column gets with no row written again, and ``is_view`` tells a view from a table),
+and ``query_columns`` the columns a query gives; ``changes_in_place`` says which columns get
+another type with no row written again, and ``relation_kind`` tells a table from a view),
 plus the views that read a table: ``dependents`` lists them and
 ``_drop_dependent`` drops one.
 
@@ -70,8 +70,8 @@ import re
 import time
 import uuid
 
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import pyarrow as pa  # type: ignore[import-untyped]
@@ -756,6 +756,31 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
             raise UnreadableQueryError(str(exc)) from exc
         return [QueryColumn(column.name, column.type_code) for column in columns]
 
+    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
+        """As the port says, without each integer that has a Parquet bloom filter.
+
+        Such a filter tells Trino which files do not hold a value. It is made from the 4 bytes of
+        an integer, and Trino looks for a bigint by its 8 bytes. So after the change a query finds
+        no old row by the column, without an error, and a merge adds the row a second time (seen
+        with Trino 483). Trino makes no such filter for a number, and the one of ORC keeps working.
+        """
+        in_place = super().changes_in_place(schema, table, changes)
+        integers = {name for name in in_place if self.column_type(changes[name][0]).kind is TypeKind.INTEGER}
+        if not integers:
+            return in_place
+        try:
+            return in_place - self._with_bloom_filter(schema, table)
+        except TrinoUserError as exc:
+            logger.warning("%s.%s does not say which of its columns have a bloom filter: %s", schema, table, exc)
+            return in_place - integers
+
+    def _with_bloom_filter(self, schema: str, table: str) -> set[str]:
+        """The columns whose Parquet files have a bloom filter, by the properties of the table, in lower case."""
+        setting = "write.parquet.bloom-filter-enabled.column."
+        properties = f"{_quote(self._catalog)}.{_quote(schema.lower())}.{_quote(table.lower() + '$properties')}"
+        rows = self._execute(f"SELECT key FROM {properties} WHERE value = 'true'", table=f"{schema}.{table}")
+        return {key.removeprefix(setting).lower() for (key,) in rows if key.startswith(setting)}
+
     def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
         """Integer to bigint, and a larger number with the same decimals that Trino holds in as many bytes.
 
@@ -769,14 +794,15 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompariso
             return new.decimals == old.decimals and _in_eight_bytes(new) == _in_eight_bytes(old)
         return old.kind is TypeKind.INTEGER
 
-    def is_view(self, schema: str, table: str) -> bool:
-        """Whether ``schema.table`` is a view."""
-        return bool(self._execute(
+    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+        """What ``schema.table`` is; Trino lists a materialized view as a table."""
+        views = self._execute(
             f"SELECT 1 FROM {_quote(self._catalog)}.information_schema.tables "
             "WHERE table_schema = ? AND table_name = ? AND table_type = 'VIEW'",
             [schema.lower(), table.lower()],
             table="information_schema.tables",
-        ))
+        )
+        return "view" if views else "table"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

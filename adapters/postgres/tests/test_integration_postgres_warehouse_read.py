@@ -457,7 +457,7 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(empt
         "code varchar(10)"
         ")"
     )
-    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments", "CANDIDATE_TABLES": "[]"}
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments"}
 
     code, block = _empty_run("read_columns", **node)
     assert code == 0 and block["status"] == "success" and block["warnings"] == []
@@ -491,36 +491,32 @@ def test_read_columns_takes_a_name_in_another_letter_case_for_another_column(emp
     _execute(f'CREATE TABLE "{prod}"."payments" ("Code" varchar(2))')
     _execute(f'CREATE TABLE "{candidate}"."payments" (code varchar(2))')
     code, block = _empty_run(
-        "read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="payments", CANDIDATE_TABLES="[]")
+        "read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="payments")
     assert code == 0
     assert [(change["name"], change["kind"]) for change in block["column_changes"]] == [("code", "added"), ("Code", "removed")]
 
 
 def test_read_columns_compares_a_materialized_view_which_dbt_does_not_drop(empty_run_schemas):
     prod, candidate, _ = empty_run_schemas
-    _execute(f'CREATE MATERIALIZED VIEW "{prod}"."payments" AS SELECT 1 AS id')
-    _execute(f'CREATE TABLE "{candidate}"."payments" (id bigint)')
+    _execute(f'CREATE MATERIALIZED VIEW "{prod}"."payments" AS SELECT 1.5::numeric(5,2) AS id')
+    _execute(f'CREATE TABLE "{candidate}"."payments" (id numeric(12,2))')
     code, block = _empty_run(
-        "read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="payments", CANDIDATE_TABLES="[]")
-    assert code == 0 and [change["name"] for change in block["column_changes"]] == ["id"]
+        "read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME="payments")
+    assert code == 0
+    # no ALTER TABLE changes a column of it
+    assert [(change["name"], change["kind"], change["in_place"]) for change in block["column_changes"]] == [("id", "wider", False)]
 
 
-def test_read_columns_knows_the_type_of_an_upstreams_rows_in_both_schemas(empty_run_schemas, tmp_path):
+def test_read_columns_knows_the_type_of_an_upstreams_rows_in_both_schemas(empty_run_schemas):
     """Postgres gives the rows of each table a type of their own, whose name holds the table's schema."""
     prod, candidate, _ = empty_run_schemas
     for schema in (prod, candidate):
         _execute(f'CREATE TABLE "{schema}"."orders" (id integer, code varchar(2))')
-    sql = f'select o as whole_order, array_agg(o) as all_of_them from "{prod}"."orders" o group by o'
-    _execute(f'CREATE TABLE "{prod}"."payments" AS {sql}')
-    (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
-    node = {
-        "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments",
-        "CANDIDATE_TABLES": json.dumps([[prod, "orders"]]), "EMPTY_SQL_PATH": str(tmp_path / "empty.sql"),
-    }
-    code, _ = _empty_run("write_empty_sql", CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), **node)
-    assert code == 0
-    _execute(f'CREATE TABLE "{candidate}"."payments" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
-
-    code, block = _empty_run("read_columns", **node)
-    assert code == 0 and block["column_changes"] == []
-    assert block["columns"][0]["data_type"] == f"{candidate}.orders"
+        _execute(f'CREATE TABLE "{schema}"."payments" AS select o as whole_order, array_agg(o) as all_of_them '
+                 f'from "{schema}"."orders" o group by o')
+        # it reads orders through another table alone
+        _execute(f'CREATE TABLE "{schema}"."report" AS select * from "{schema}"."payments"')
+    for table in ("payments", "report"):
+        code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME=table)
+        assert code == 0 and block["column_changes"] == []
+        assert [column["data_type"] for column in block["columns"]] == [f"{candidate}.orders", f"{candidate}.orders[]"]

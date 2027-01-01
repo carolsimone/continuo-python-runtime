@@ -293,8 +293,8 @@ def test_an_adapter_reads_the_shipped_engines_type_names_and_can_give_its_own():
 
 def test_an_adapter_that_says_nothing_changes_no_type_in_place_and_knows_no_view():
     """No is always a safe answer: continuo then fills a new table."""
-    assert not _OwnTypeNames().changes_in_place("VARCHAR(2)", "VARCHAR(10)")
-    assert not _OwnTypeNames().is_view("analytics", "orders")
+    assert _OwnTypeNames().changes_in_place("analytics", "orders", {"code": ("VARCHAR(2)", "VARCHAR(10)")}) == set()
+    assert _OwnTypeNames().relation_kind("analytics", "orders") == "table"
 
 
 class _ChangesAll(_OwnTypeNames):
@@ -313,7 +313,9 @@ class _ChangesAll(_OwnTypeNames):
     ("DATE", "TIMESTAMP", False),
 ])
 def test_an_engine_is_only_asked_about_a_type_that_holds_every_value_of_the_old_one(old, new, asked):
-    assert _ChangesAll().changes_in_place(old, new) is asked
+    others = {"id": ("BIGINT", "INTEGER"), "code": ("VARCHAR(2)", "VARCHAR(10)")}
+    in_place = _ChangesAll().changes_in_place("analytics", "orders", {**others, "c": (old, new)})
+    assert in_place == ({"code", "c"} if asked else {"code"})
 
 
 class _PortOnly(WarehouseAdapter):

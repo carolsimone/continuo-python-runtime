@@ -1,10 +1,11 @@
-"""What a release changes in an incremental table, the one of a dbt incremental model or of a Python
-node that appends or upserts.
+"""What a release changes in an incremental table that production holds already.
 
-Such a table keeps its rows from run to run, and its old columns and types with them, also when the
-node's code changes. A release check builds the node's table empty in the candidate schema, which is
-what a new table would look like. Beside production's table it shows, before any run, which columns
-the next run does not find as its code wants them.
+An incremental table keeps its rows from run to run: the one of a dbt incremental model, of a dbt
+snapshot, or of a Python node that appends or upserts. It keeps its old columns and types too, also
+when the node's code changes. A release check builds the node's table empty in the candidate schema,
+which is what a new table would look like. Beside production's table it shows, before any run, which
+columns the next run does not find as its code wants them. continuo asks for it for every such node
+but a snapshot.
 
 The two tables are compared, and never the node's SQL: a model with an enforced dbt contract has the
 types of the contract, whatever its SQL gives. What a change needs is continuo's to decide. This
@@ -14,9 +15,9 @@ import json
 import logging
 import os
 import re
+import string
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import StrEnum
 from itertools import accumulate
 from typing import Any, NamedTuple
@@ -28,7 +29,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
 )
 from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 
-from continuo_python_runtime.validation.warehouse_read import LookupFailed, first_line, live_columns, quoted
+from continuo_python_runtime.validation.warehouse_read import LookupFailed, live_columns, looking_up, quoted
 
 logger = logging.getLogger("validation_table_changes")
 
@@ -38,6 +39,8 @@ _MAX_TEXT = 56 * 1024
 # The most characters shown of a type that has no short name, such as a struct with all its
 # fields, and how many of them come before the place where it differs from the other one.
 _MAX_TYPE, _BEFORE_THE_DIFFERENCE = 200, 60
+# DuckDB takes A to Z for a to z in a name, and keeps every other letter as it is.
+_LOWER_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 class ChangeKind(StrEnum):
@@ -73,52 +76,17 @@ class ColumnChange(NamedTuple):
     in_place: bool = False
 
 
-@dataclass(frozen=True)
-class CandidateSchema:
-    """The schema a release check builds in, and the ``(schema, table)`` in production of each table it built there.
-
-    *tables* are the pairs of ``CANDIDATE_TABLES``, in which continuo gives both names in lower case.
-    """
-
-    name: str
-    tables: Sequence[tuple[str, str]] = ()
-
-    def in_production(self, text: str) -> str:
-        """*text*, the name of a column or of a type in this schema, as production gives it.
-
-        Two engines put the schema of a table in such a name. DuckDB names a column with no alias
-        after its expression, ``max(lake.analytics.orders.id)``. Postgres has a type for the rows
-        of each table, ``analytics.orders``.
-        """
-        if self.name not in text:
-            return text
-        # The longest name first, because the name of one table can start with the name of another.
-        for schema, table in sorted(self.tables, key=lambda pair: len(pair[1]), reverse=True):
-            place = rf'"?{re.escape(self.name)}"?(?=\."?{re.escape(table)})'
-            text = re.sub(place, schema.replace("\\", r"\\"), text, flags=re.IGNORECASE)
-        return text
-
-    def is_productions(self, here: str, production: str) -> bool:
-        """Whether *here*, the name of a type in this schema, is the type that production names *production*."""
-        moved = self.in_production(here)
-        if moved == here:
-            return here == production
-        moved, production = moved.replace('"', ""), production.replace('"', "")
-        # Postgres leaves out a schema that is on the login's search path.
-        return moved == production or moved.endswith(f".{production}")
-
-
 def changes_to_production(
     adapter: object,
     engine: str,
     prod_schema: str,
-    candidate: CandidateSchema,
+    candidate_schema: str,
     table: str,
     built: Sequence[LiveColumn] | None = None,
     *,
     drops_a_view: bool = False,
 ) -> list[dict[str, Any]]:
-    """What the empty *table* of *candidate* changes in production's, as a result block lists it.
+    """What the empty *table* of *candidate_schema* changes in production's, as a result block lists it.
 
     Nothing when this login sees no table of that name in *prod_schema*. A view that has the name is
     compared as a table is, unless the node's run *drops_a_view* and creates the table new, as dbt's
@@ -136,12 +104,18 @@ def changes_to_production(
     if production is None:
         logger.info("this login sees no table %s.%s: nothing to compare", prod_schema, table)
         return []
-    if built is None and (built := live_columns(adapter, candidate.name, table)) is None:
-        raise LookupFailed(f"could not look up {candidate.name}.{table}: it does not exist")
-    changes = changed_columns(adapter, engine, production, built, candidate)
-    if changes and drops_a_view and _is_view(adapter, prod_schema, table):
-        logger.info("%s.%s is a view, which the run drops to create the table: nothing to compare", prod_schema, table)
+    if built is None and (built := live_columns(adapter, candidate_schema, table)) is None:
+        raise LookupFailed(f"could not look up {candidate_schema}.{table}: it does not exist")
+    changes, types = _changed_columns(adapter, _Names(candidate_schema, _takes_any_letter_case(engine)), production, built)
+    if not changes:
         return []
+    with looking_up(prod_schema, table):
+        kind = adapter.relation_kind(prod_schema, table)
+        if kind == "view" and drops_a_view:
+            logger.info("%s.%s is a view, which the run drops to create the table: nothing to compare", prod_schema, table)
+            return []
+        in_place = adapter.changes_in_place(prod_schema, table, types) if types and kind == "table" else set()
+    changes = [change._replace(in_place=change.name in in_place) for change in changes]
     for change in changes:
         logger.warning("%s.%s: the column %s %s", prod_schema, table, change.name, _said_of(change))
     return _that_fit_in_a_block(f"{prod_schema}.{table}", changes)
@@ -158,20 +132,12 @@ def _production_columns(adapter: TypeComparison, schema: str, table: str) -> lis
     """
     if (columns := live_columns(adapter, schema, table)) is not None:
         return columns
-    try:
-        adapter.query_columns(f"SELECT * FROM {quoted(schema, table)}")
-    except UnreadableQueryError:
-        pass
-    except Exception as exc:
-        raise LookupFailed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc
+    with looking_up(schema, table):
+        try:
+            adapter.query_columns(f"SELECT * FROM {quoted(schema, table)}")
+        except UnreadableQueryError:
+            pass
     return None
-
-
-def _is_view(adapter: TypeComparison, schema: str, table: str) -> bool:
-    try:
-        return bool(adapter.is_view(schema, table))
-    except Exception as exc:
-        raise LookupFailed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc
 
 
 def _said_of(change: ColumnChange) -> str:
@@ -199,33 +165,59 @@ def _that_fit_in_a_block(table: str, changes: Sequence[ColumnChange]) -> list[di
     return [{**entry, "in_place": False} for entry in listed[:shown]]
 
 
-def changed_columns(
-    adapter: TypeComparison,
-    engine: str,
-    production: Sequence[LiveColumn],
-    built: Sequence[LiveColumn],
-    candidate: CandidateSchema,
-) -> list[ColumnChange]:
-    """How the columns *built* in the *candidate* schema differ from the ones of *production*'s table.
+class _Names:
+    """Says which names of the release check are the names of the same things in production.
 
-    The order of the columns is no difference, and neither is whether one may be empty.
+    Two engines put the schema of a table in another name. DuckDB names a column with no alias after
+    its expression, ``max(lake.analytics.orders.id)``. Postgres has a type for the rows of each
+    table, ``analytics.orders``, and leaves out a schema that is on the login's search path. In a
+    release check the schema is the candidate one. It stands for any schema of production: the table
+    can be one that the node reads through another.
     """
-    pairs, left = _matched(production, built, candidate, _takes_any_letter_case(engine))
-    found = []
+
+    _ANY_SCHEMA = r'(?:(?:"(?:[^"]|"")+"|[^\s.,()"]+)\.)?'
+
+    def __init__(self, candidate_schema: str, any_letter_case: bool) -> None:
+        self._schema = re.compile(rf'"?{re.escape(candidate_schema)}"?\.')
+        self.any_letter_case = any_letter_case
+
+    def without_schema(self, here: str) -> str:
+        """*here* without the candidate schema, for a reader: what it is in production is not known."""
+        return self._schema.sub("", here)
+
+    def of_production(self, here: str, names: Iterable[str]) -> str | None:
+        """The one of *names*, names of production, that *here* is, or None; *here* holds the candidate schema."""
+        parts = self._schema.split(here)
+        if len(parts) == 1:
+            return None
+        flags = re.ASCII | re.IGNORECASE if self.any_letter_case else 0
+        name = re.compile(self._ANY_SCHEMA.join(map(re.escape, parts)), flags)
+        return next((candidate for candidate in names if name.fullmatch(candidate)), None)
+
+
+def _changed_columns(
+    adapter: TypeComparison, names: _Names, production: Sequence[LiveColumn], built: Sequence[LiveColumn]
+) -> tuple[list[ColumnChange], dict[str, tuple[str, str]]]:
+    """How the columns *built* in the release check differ from *production*'s, and both types of each retyped one.
+
+    The order of the columns is no difference, and neither is whether one may be empty. The types are
+    in the engine's own names, by the column's name in production; no change says yet whether it is
+    done in place.
+    """
+    changes: list[ColumnChange] = []
+    types: dict[str, tuple[str, str]] = {}
+    pairs, removed = _matched(production, built, names)
     for new, old in pairs:
-        release_type = candidate.in_production(new.data_type)
+        release_type = names.without_schema(new.data_type)
         if old is None:
-            shown = _shown(adapter, release_type)
-            found.append(ColumnChange(candidate.in_production(new.name), ChangeKind.ADDED, release_type=shown))
-        elif not candidate.is_productions(new.data_type, old.data_type) and (
-            kind := _type_change(adapter, old.data_type, release_type)
-        ):
-            found.append(ColumnChange(
+            changes.append(ColumnChange(names.without_schema(new.name), ChangeKind.ADDED, release_type=_shown(adapter, release_type)))
+        elif kind := _type_change(adapter, names, old.data_type, new.data_type):
+            types[old.name] = (old.data_type, new.data_type)
+            changes.append(ColumnChange(
                 old.name, kind,
-                _shown(adapter, old.data_type, beside=release_type), _shown(adapter, release_type, beside=old.data_type),
-                adapter.changes_in_place(old.data_type, release_type),
-            ))
-    return found + [ColumnChange(old.name, ChangeKind.REMOVED, _shown(adapter, old.data_type)) for old in left]
+                _shown(adapter, old.data_type, beside=release_type), _shown(adapter, release_type, beside=old.data_type)))
+    changes += [ColumnChange(old.name, ChangeKind.REMOVED, _shown(adapter, old.data_type)) for old in removed]
+    return changes, types
 
 
 def _takes_any_letter_case(engine: str) -> bool:
@@ -235,33 +227,34 @@ def _takes_any_letter_case(engine: str) -> bool:
 
 
 def _matched(
-    production: Sequence[LiveColumn], built: Sequence[LiveColumn], candidate: CandidateSchema, any_letter_case: bool
+    production: Sequence[LiveColumn], built: Sequence[LiveColumn], names: _Names
 ) -> tuple[list[tuple[LiveColumn, LiveColumn | None]], list[LiveColumn]]:
     """Each column *built* with production's of the same name, or None, and production's that are left.
 
     The exact name comes first, so two columns whose names differ only in their letter case find
-    their own. Then *any_letter_case* does, where the engine takes it. A name that holds the
-    candidate schema is matched without its quotes, which depend on the schema in it.
+    their own. Then any letter case does, where the engine takes it, and then a name that holds the
+    candidate schema.
     """
-    names = {column.name: candidate.in_production(column.name) for column in built}
     left = {column.name: column for column in production}
     found: dict[str, LiveColumn] = {}
 
-    def match(columns: Iterable[str], key: Callable[[str], str]) -> None:
-        by_key = {key(name): column for name, column in left.items()}
-        for name in columns:
-            if name not in found and (same := by_key.pop(key(names[name]), None)) is not None:
-                found[name] = left.pop(same.name)
+    def match(same: Callable[[str], str | None]) -> None:
+        for column in built:
+            if column.name not in found and (name := same(column.name)) in left:
+                found[column.name] = left.pop(name)
 
-    match(names, str)
-    if any_letter_case:
-        match(names, str.casefold)
-        match((name for name in names if names[name] != name), lambda name: name.replace('"', "").casefold())
+    match(lambda name: name)
+    if names.any_letter_case:
+        by_lower_case: Mapping[str, str] = {name.translate(_LOWER_CASE): name for name in left}
+        match(lambda name: by_lower_case.get(name.translate(_LOWER_CASE)))
+    match(lambda name: names.of_production(name, left))
     return [(column, found.get(column.name)) for column in built], list(left.values())
 
 
-def _type_change(adapter: TypeComparison, old: str, new: str) -> ChangeKind | None:
-    """How a column of type *old* differs from one of type *new*, or None when it does not."""
+def _type_change(adapter: TypeComparison, names: _Names, old: str, new: str) -> ChangeKind | None:
+    """How a column of production's type *old* differs from one of type *new*, or None when it does not."""
+    if old == new or names.of_production(new, [old]):
+        return None
     was, now = adapter.column_type(old), adapter.column_type(new)
     if was is None or now is None:
         return ChangeKind.RETYPED

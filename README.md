@@ -56,7 +56,7 @@ separate validation-side port, adapter class, entry-point group or image: one
 `ensure_table` / `load`, plus the opt-in `table_columns` / `has_rows` / `append` / `upsert`
 capabilities) and validation (`ensure_schema` / `drop_schema` /
 `build_empty_from_sql` / `build_empty_from_columns` / `build_empty_from_prod` /
-`check_binds`, plus the opt-in `query_columns`, `changes_in_place` and `is_view`), and one image
+`check_binds`, plus the opt-in `query_columns`, `changes_in_place` and `relation_kind`), and one image
 per engine runs both roles.
 
 | Package (distribution name) | Module | Lives in | Role |
@@ -740,7 +740,7 @@ the candidate schema, where the SQL writes it. Every other character stays.
   `query_table('analytics.orders')`.
 - **Limit on DuckDB:** a column with no name is named after its expression, so
   `max(analytics.orders.id)` has the candidate schema in its name. The
-  [comparison with production's table](#what-a-release-changes-in-a-table-that-keeps-its-rows)
+  [comparison with production's table](#what-a-release-changes-in-an-incremental-table)
   knows that.
 
 A `;` at the end of the SQL ends as it does in production, but for a model that
@@ -905,7 +905,7 @@ needs no `TABLE_NAME`.
 |---|---|---|
 | `write_empty_sql` | none | Reads the compiled SQL at `CANDIDATE_SQL_PATH`, reads each table of `CANDIDATE_TABLES` from the candidate schema, as `build_from_sql` does, puts the query inside `select * from (...) where 1 = 0`, with a `;` that ends the SQL at the end of that query, and writes it to `EMPTY_SQL_PATH`, readable by every user |
 | `copy_if_exists` | yes | Creates the table empty in the candidate schema with the columns of `PROD_SCHEMA`.`TABLE_NAME` when the login sees that table, and nothing when it does not: a table the login holds no right on counts as missing. dbt never creates a snapshot's table again, so a snapshot starts from this copy |
-| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names. Given `EMPTY_SQL_PATH`, the file `write_empty_sql` wrote, it also compares them with the columns that SQL gives. Given `PROD_SCHEMA` and `CANDIDATE_TABLES`, it also compares them with [production's table](#what-a-release-changes-in-a-table-that-keeps-its-rows) |
+| `read_columns` | yes | Reports the columns of the table, view or materialized view dbt built, in the engine's own type names. Given `EMPTY_SQL_PATH`, the file `write_empty_sql` wrote, it also compares them with the columns that SQL gives. Given `PROD_SCHEMA`, it also compares them with [production's table](#what-a-release-changes-in-an-incremental-table) |
 
 `write_empty_sql` never connects: it takes the engine from the adapter the image
 installs. The outer query is there for the tables the release check did not
@@ -961,7 +961,7 @@ sizes of the table its own session finds. `ref()` and `source()` always write th
 The block has `op`, and `copied` (`copy_if_exists`: whether it copied a
 table) or `columns`, `warnings` and `column_changes` (`read_columns`: a list of
 `{name, data_type, nullable}`, a list of sentences, and the
-[differences from production's table](#what-a-release-changes-in-a-table-that-keeps-its-rows)). Each sentence names the
+[differences from production's table](#what-a-release-changes-in-an-incremental-table)). Each sentence names the
 column, both types and what to do, such as `orders.total: the SQL gives a number
 with no size, the contract allows decimal(12,2). Write decimal(38,2) in the
 contract.` A list has 10 lines at most. For more columns, the last line only names
@@ -985,20 +985,20 @@ with it.
 
 ### What a release changes in an incremental table
 
-An incremental table is the one of a dbt incremental model, or of a Python node that
-appends or upserts. It keeps its rows from run to run, and its old columns and types
-too when the node's code changes, so a run of the new code can fail on it. The empty
-table in the candidate schema is what a new table would look like. `read_columns` (a
-dbt model) and `build_from_columns` (a Python node) compare it with production's table
-when `PROD_SCHEMA` is set, which continuo does for these nodes alone. The table of a
-dbt snapshot is never compared.
+An incremental table keeps its rows from run to run: the one of a dbt incremental
+model, of a dbt snapshot, or of a Python node that appends or upserts. It keeps its old
+columns and types too when the node's code changes, so a run of the new code can fail on
+it. The empty table in the candidate schema is what a new table would look like.
+`read_columns` (a dbt model) and `build_from_columns` (a Python node) compare it with
+production's table when `PROD_SCHEMA` is set. continuo sets it for these nodes, and
+leaves snapshots out.
 
 Nothing is compared when the login sees no table of that name in production. In the
 place of a dbt model's table, production can have a view, because the model was one
-until now. dbt drops it and creates the table new, so nothing is compared either. A
-materialized view, or a view in the place of a Python node's table, is compared like a
-table: no run drops it. The order of the columns is no difference, and neither is
-whether a column may be empty.
+until now. dbt drops it and creates the table new, so nothing is compared either. No run
+of the node drops a materialized view, or a view in the place of a Python node's table,
+so those are compared like a table. The order of the columns is no difference, and
+neither is whether a column may be empty.
 
 The block lists each column that differs in `column_changes`, a list of
 `{name, kind, production_type, release_type, in_place}`:
@@ -1017,11 +1017,19 @@ The block lists each column that differs in `column_changes`, a list of
 | `removed`: the release has no such column | | no | no | no |
 
 - `in_place` says whether the warehouse gives production's column the new type without
-  writing a row again, and still answers every query of the table at once. The adapter
-  answers it (`TypeComparison.changes_in_place`), and may always answer no.
+  writing a row again, and still finds every row by the column. The adapter answers it
+  (`TypeComparison.changes_in_place`), and may always answer no. On Trino the answer for
+  an integer is no when the column has a Parquet bloom filter. On Postgres the change
+  needs the views that read the column to be dropped first. It is never yes for a view or
+  a materialized view.
 - `name` is the column as production's table spells it. Columns are matched by their
   exact name, and on Trino and DuckDB then whatever the letter case. On Postgres `Code`
   and `code` are two columns.
+- Two engines put the schema of a table in another name: DuckDB in the name of a column
+  with no alias, and Postgres in the name of the type of a table's rows
+  (`select o as whole_order from orders o`). In a release check that is the candidate
+  schema, which then counts as any schema of production. A column that is new, and a type
+  that changes, are named without it.
 - A type is its short name, such as `varchar(10)`, which an `ALTER TABLE` takes too, or
   the warehouse's own name for a type that has none, such as `date` or a struct. A name
   over 200 characters is cut, around the place where the two types differ. It is empty on

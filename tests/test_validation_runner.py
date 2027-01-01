@@ -844,8 +844,9 @@ class _TypedWarehouse(FakeWarehouseAdapter, TypeComparison):
 
     cast_cuts_text = True
 
-    def __init__(self, tables, lookup_error=None):
+    def __init__(self, tables, lookup_error=None, kind="table"):
         super().__init__()
+        self.kind = kind
         self.tables = {name: [LiveColumn(n, True, t) for n, t in columns.items()] for name, columns in tables.items()}
         self.looked_up = []
         self.lookup_error = lookup_error
@@ -865,8 +866,8 @@ class _TypedWarehouse(FakeWarehouseAdapter, TypeComparison):
     def _changes_in_place(self, old, new):
         return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
 
-    def is_view(self, schema, table):
-        raise AssertionError("no run of a Python node drops a view, so its columns are compared like a table's")
+    def relation_kind(self, schema, table):
+        return self.kind
 
     def has_rows(self, schema, table):
         raise AssertionError("no op here asks whether a table holds rows")
@@ -900,6 +901,15 @@ def test_main_build_from_columns_lists_what_a_contract_changes_in_productions_ta
         {"name": "code", "kind": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
         {"name": "old", "kind": "removed", "production_type": "DATE", "release_type": "", "in_place": False},
     ]
+
+
+@pytest.mark.parametrize("kind", ["view", "materialized view"])
+def test_main_build_from_columns_compares_a_view_which_no_run_of_a_python_node_drops(monkeypatch, capsys, kind):
+    adapter = _TypedWarehouse({("analytics", "orders"): {"id": "BIGINT", "code": "VARCHAR(2)"}}, kind=kind)
+    code, block = _build_beside_production(monkeypatch, capsys, adapter)
+    assert code == 0
+    # and no ALTER TABLE changes a column of one
+    assert [(change["name"], change["kind"], change["in_place"]) for change in block["column_changes"]] == [("code", "wider", False)]
 
 
 @pytest.mark.parametrize("production", [

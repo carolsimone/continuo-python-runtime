@@ -372,7 +372,7 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(lake
         "ratio decimal(14,4), amount decimal(12,2), label varchar, code varchar"
         ")"
     )
-    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments", "CANDIDATE_TABLES": "[]"}
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments"}
 
     code, block = _empty_run("read_columns", **node)
     assert code == 0 and block["status"] == "success" and block["warnings"] == []
@@ -398,7 +398,7 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(lake
     assert _empty_run("read_columns", **node)[1]["column_changes"] == []
 
 
-def test_read_columns_knows_the_name_duckdb_gives_a_column_with_no_alias(lake, lake_env, monkeypatch, tmp_path, request):
+def test_read_columns_knows_the_name_duckdb_gives_a_column_with_no_alias(lake, lake_env, monkeypatch, request):
     """DuckDB names it after its expression, which holds the schema of each table: here the candidate one."""
     for key, value in lake_env.items():
         monkeypatch.setenv(key, value)
@@ -408,19 +408,11 @@ def test_read_columns_knows_the_name_duckdb_gives_a_column_with_no_alias(lake, l
     request.addfinalizer(lambda: adapter.drop_schema(candidate))
     for schema in (prod, candidate):
         execute(f'CREATE TABLE "{schema}"."Orders" (id bigint)')
-    # continuo lists the table in lower case, whatever the letter case it has
-    sql = f'select max("lake"."{prod}"."Orders".id) from "lake"."{prod}"."Orders"'
-    execute(f'CREATE TABLE "{prod}"."last_order" AS {sql}')
-    assert [column.name for column in adapter.table_columns(prod, "last_order")] == [f"max(lake.{prod}.Orders.id)"]
-    (tmp_path / "compiled.sql").write_text(sql, encoding="utf-8")
-    node = {
-        "DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "last_order",
-        "CANDIDATE_TABLES": json.dumps([[prod, "orders"]]), "EMPTY_SQL_PATH": str(tmp_path / "empty.sql"),
-    }
-    code, _ = _empty_run("write_empty_sql", CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), **node)
-    assert code == 0
-    execute(f'CREATE TABLE "{candidate}"."last_order" AS ' + (tmp_path / "empty.sql").read_text(encoding="utf-8"))
-
-    code, block = _empty_run("read_columns", **node)
-    assert code == 0 and block["column_changes"] == []
-    assert [column["name"] for column in block["columns"]] == [f"max(lake.{candidate}.Orders.id)"]
+        execute(f'CREATE TABLE "{schema}"."last_order" AS select max("lake"."{schema}"."Orders".id) from "lake"."{schema}"."Orders"')
+        # it reads Orders through another table alone, and keeps the name that holds its schema
+        execute(f'CREATE TABLE "{schema}"."report" AS select * from "lake"."{schema}"."last_order"')
+    for table in ("last_order", "report"):
+        assert [column.name for column in adapter.table_columns(prod, table)] == [f"max(lake.{prod}.Orders.id)"]
+        code, block = _empty_run("read_columns", DBT_TARGET_SCHEMA=candidate, PROD_SCHEMA=prod, TABLE_NAME=table)
+        assert code == 0 and block["column_changes"] == []
+        assert [column["name"] for column in block["columns"]] == [f"max(lake.{candidate}.Orders.id)"]

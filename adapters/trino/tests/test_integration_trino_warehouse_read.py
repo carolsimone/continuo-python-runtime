@@ -284,7 +284,7 @@ def test_read_columns_names_each_column_that_differs_from_productions_table(ware
         "ratio decimal(14,4), amount decimal(12,2), label varchar, code varchar"
         ")"
     )
-    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments", "CANDIDATE_TABLES": "[]"}
+    node = {"DBT_TARGET_SCHEMA": candidate, "PROD_SCHEMA": prod, "TABLE_NAME": "payments"}
 
     code, block = _empty_run("read_columns", **node)
     assert code == 0 and block["status"] == "success" and block["warnings"] == []

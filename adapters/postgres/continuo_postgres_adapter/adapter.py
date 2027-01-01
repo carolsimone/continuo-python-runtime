@@ -15,7 +15,7 @@ One class covers both roles Continuo asks of an engine:
   overwrites by key. All write through one insert helper; ``table_columns``
   reads a table's shape, and ``query_columns`` the columns a query gives.
 * **What a change of a column needs** — ``_changes_in_place`` says which type a
-  column gets with no row written again, and ``is_view`` tells a view from a table.
+  column gets with no row written again, and ``relation_kind`` tells a table from a view.
 * **Drop impact** — ``dependents`` lists every object a drop of a table would
   cascade to, from ``pg_depend`` (:mod:`.dependents`).
 
@@ -43,7 +43,7 @@ import time
 import uuid
 
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import psycopg2  # type: ignore[import-untyped]
 import pyarrow as pa  # type: ignore[import-untyped]
@@ -924,17 +924,19 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, TypeCompar
             return old.name in ("varchar", "text")
         return old.kind is TypeKind.NUMBER and (new.size is None or new.decimals == old.decimals)
 
-    def is_view(self, schema: str, table: str) -> bool:
-        """Whether ``schema.table`` is a view, and not a materialized one."""
+    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+        """What ``schema.table`` is; a foreign table and a partitioned one are tables."""
         with self._cursor("pg_class") as cur:
             cur.execute(
-                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+                "SELECT c.relkind FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'v')",
+                "WHERE n.nspname = %s AND c.relname = %s AND c.relkind IN ('v', 'm')",
                 (schema, table),
             )
-            (view,) = cur.fetchone()
-        return bool(view)
+            row = cur.fetchone()
+        if row is None:
+            return "table"
+        return "view" if row[0] == "v" else "materialized view"
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

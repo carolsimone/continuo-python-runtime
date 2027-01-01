@@ -121,6 +121,21 @@ class TestTrinoTypeComparison(TypeComparisonConformance):
         assert self.need_of(adapter, schema, change) == ("in place" if in_place else "a new table")
         assert self.done_in_place(adapter, schema, change) is in_place
 
+    @pytest.mark.parametrize(("file_format", "in_place"), [("PARQUET", False), ("ORC", True)])
+    def test_an_integer_with_a_bloom_filter_gets_no_new_type_in_place_in_parquet(self, adapter, schema, file_format, in_place):
+        """Trino finds no old row by such a column after the change, and raises no error."""
+        adapter.ensure_schema(schema)
+        table = f'"{schema}"."orders"'
+        adapter.fetch(f"CREATE TABLE {table} (id integer, other integer) WITH "
+                      f"(format = '{file_format}', {file_format.lower()}_bloom_filter_columns = ARRAY['id'])")
+        adapter.fetch(f"INSERT INTO {table} SELECT CAST(n AS integer), CAST(n AS integer) FROM UNNEST(sequence(1, 1000)) x (n)")
+        to_bigint = {name: ("integer", "bigint") for name in ("id", "other")}
+        assert adapter.changes_in_place(schema, "orders", to_bigint) == ({"id", "other"} if in_place else {"other"})
+        for column in to_bigint:
+            adapter.fetch(f"ALTER TABLE {table} ALTER COLUMN {column} SET DATA TYPE bigint")
+        assert [self.count_equal(adapter, schema, "orders", column, "BIGINT '7'") for column in to_bigint] == [
+            [1, 1] if in_place else [0, 0], [1, 1]]
+
 
 class TestTrinoLoad(LoadConformance):
     pass

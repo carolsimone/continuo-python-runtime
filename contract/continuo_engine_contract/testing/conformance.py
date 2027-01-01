@@ -61,6 +61,7 @@ from continuo_engine_contract.port import (
     DROP_SEMANTICS,
     Dependents,
     DependentsIntrospection,
+    TypeComparison,
     UnreadableQueryError,
 )
 from continuo_engine_contract.queries import (
@@ -597,8 +598,9 @@ class TypeComparisonConformance(ConformanceBase):
     read from a warehouse that is gone. A type fits in a column exactly when the engine
     stores the type's largest value there unchanged, and ``cast_cuts_text`` says what a cast
     does. A change that ``changes_in_place`` names is made in a table with rows: it keeps them,
-    writes none of them again, and a query still finds them by the changed column. ``is_view``
-    tells a view from a table. The class also takes the fixtures of :class:`StartupConformance`.
+    writes none of them again, and a query still finds them by the changed column. The engine
+    takes the short name of each type for the type. ``relation_kind`` tells a view from a table.
+    The class also takes the fixtures of :class:`StartupConformance`.
 
     An adapter's suite supplies :meth:`storage_of`, and overrides :meth:`insert_row`,
     :meth:`change_type` and :meth:`count_equal` when its engine writes those statements in
@@ -752,21 +754,17 @@ class TypeComparisonConformance(ConformanceBase):
 
     def need_of(self, adapter: Any, schema: str, change: TypeChange) -> str:
         """What the adapter answers for *change*: ``nothing``, ``in place`` or ``a new table``."""
-        old, new = self._types_of(adapter, schema, change)
+        (table, old), (_, new) = (self._table_of(adapter, schema, type_) for type_ in (change.old, change.new))
         if old == new:
             return "nothing"
-        return "in place" if adapter.changes_in_place(old, new) else "a new table"
+        return "in place" if adapter.changes_in_place(schema, table, {"v": (old, new)}) == {"v"} else "a new table"
 
-    def _types_of(self, adapter: Any, schema: str, change: TypeChange) -> list[str]:
-        """What the engine calls both types of *change* in a table that has them."""
-        return [self._type_in_a_table(adapter, schema, type_) for type_ in (change.old, change.new)]
-
-    def _type_in_a_table(self, adapter: Any, schema: str, type_: str) -> str:
-        """What the engine calls *type_*, as SQL names it, in a table that has a column of it."""
+    def _table_of(self, adapter: Any, schema: str, type_: str) -> tuple[str, str]:
+        """An empty table with one column ``v`` of *type_*, as SQL names it, and the name the engine gives the type."""
         adapter.ensure_schema(schema)
         table = f"conf_{uuid.uuid4().hex[:12]}"
         adapter.build_empty_from_sql(schema, table, f"SELECT CAST(NULL AS {type_}) AS {quote('v')}")
-        return str(adapter.table_columns(schema, table)[0].data_type)
+        return table, adapter.table_columns(schema, table)[0].data_type
 
     def done_in_place(self, adapter: Any, schema: str, change: TypeChange) -> bool:
         """Whether the engine makes *change* in a table with rows, keeps and still finds them, and writes none of them again.
@@ -775,7 +773,7 @@ class TypeComparisonConformance(ConformanceBase):
         them to find a row. A change that leaves those notes unreadable breaks every query that
         filters or joins on the column, and a query of all rows does not show it.
         """
-        _, new = self._types_of(adapter, schema, change)
+        _, new = self._table_of(adapter, schema, change.new)
         table = f"conf_{uuid.uuid4().hex[:12]}"
         row = f"SELECT CAST({change.value} AS {change.old}) AS {quote('v')}"
         adapter.build_empty_from_sql(schema, table, row)
@@ -825,21 +823,37 @@ class TypeComparisonConformance(ConformanceBase):
 
     def expect_the_short_name_taken(self, adapter: Any, schema: str, name: str) -> None:
         """AssertionError unless the engine reads ``str(column_type(...))`` of the type *name* as the same type."""
-        given = self._type_in_a_table(adapter, schema, name)
+        _, given = self._table_of(adapter, schema, name)
         short = str(adapter.column_type(given))
-        if (read := self._type_in_a_table(adapter, schema, short)) != given:
+        _, read = self._table_of(adapter, schema, short)
+        if read != given:
             raise AssertionError(f"the short name of {given!r} is {short!r}, which the engine reads as {read!r}")
 
-    def test_is_view_tells_a_view_from_a_table(self, adapter, schema):
+    def test_relation_kind_tells_a_view_from_a_table(self, adapter, schema):
+        """An adapter that keeps the default takes both for a table."""
         table = self.new_table(adapter, schema, COLUMNS)
         view = ViewDefinition(schema, f"{table}_view", f"SELECT * FROM {quote(schema)}.{quote(table)}")
         self.create_view_from(adapter, view)
-        answers = [adapter.is_view(schema, name) for name in (table, view.name, "conf_missing")]
-        if answers != [False, True, False]:
-            raise AssertionError(f"is_view says {answers} of a table, a view and a name that nothing has")
+        kinds = [adapter.relation_kind(schema, name) for name in (table, view.name)]
+        keeps_the_default = type(adapter).relation_kind is TypeComparison.relation_kind
+        if kinds != ["table", "table" if keeps_the_default else "view"]:
+            raise AssertionError(f"relation_kind says {kinds} of a table and a view")
         columns = sorted(column.name for column in adapter.table_columns(schema, view.name))
         if columns != sorted(column["name"] for column in COLUMNS):
             raise AssertionError(f"table_columns reports {columns} of a view of the table {table}")
+
+    def test_relation_kind_takes_no_materialized_view_for_a_view(self, adapter, schema):
+        """dbt drops a view in the place of an incremental table, and leaves a materialized one there."""
+        table = self.new_table(adapter, schema, COLUMNS)
+        stored = f"{quote(schema)}.{quote(f'{table}_stored')}"
+        try:
+            adapter.fetch(f"CREATE MATERIALIZED VIEW {stored} AS SELECT * FROM {quote(schema)}.{quote(table)}")
+        except Exception:  # each driver raises its own error
+            pytest.skip("the engine creates no materialized view here")
+        kind = adapter.relation_kind(schema, f"{table}_stored")
+        adapter.fetch(f"DROP MATERIALIZED VIEW {stored}")
+        if kind == "view":
+            raise AssertionError("relation_kind takes a materialized view for a view")
 
 
 def _require_fit(adapter: Any, given: str, held: str, fit: Fit) -> None:

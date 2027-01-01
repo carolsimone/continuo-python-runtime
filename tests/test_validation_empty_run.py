@@ -289,8 +289,8 @@ def _comparing(
         def _changes_in_place(self, old, new):
             return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
 
-        def is_view(self, schema, table):
-            return view and schema == "analytics"
+        def relation_kind(self, schema, table):
+            return "view" if view and schema == "analytics" else "table"
 
     return _Comparing
 
@@ -424,8 +424,8 @@ def test_a_missing_sql_file_is_named(tmp_path):
 # read_columns beside production's table
 # --------------------------------------------------------------------------
 
-def _read_beside_production(cls, **changes):
-    return _read(cls, **{"PROD_SCHEMA": "analytics", "CANDIDATE_TABLES": "[]", **changes})
+def _read_beside_production(cls):
+    return _read(cls, PROD_SCHEMA="analytics")
 
 
 def test_each_column_that_differs_from_productions_table_is_listed_and_fails_nothing(caplog):
@@ -483,7 +483,7 @@ def test_a_name_duckdb_made_from_the_candidate_schema_is_no_change():
     cls = _comparing(
         production={"max(lake.analytics.stg_orders.id)": "BIGINT"}, built={f"max(lake.{SCHEMA}.stg_orders.id)": "BIGINT"},
     )
-    code, block = _read_beside_production(cls, CANDIDATE_TABLES='[["analytics", "stg_orders"]]')
+    code, block = _read_beside_production(cls)
     assert code == 0 and block["column_changes"] == []
 
 
@@ -493,7 +493,6 @@ def test_a_contract_that_is_too_small_still_lists_what_changes_in_production(rea
         given={"code": "character varying(50)"},
     )
     monkeypatch.setitem(READ, "PROD_SCHEMA", "analytics")
-    monkeypatch.setitem(READ, "CANDIDATE_TABLES", "[]")
     code, block = read_with_sql(cls)
     assert code == 1 and block["reason"] == "contract_too_small"
     assert [change["name"] for change in block["column_changes"]] == ["code"]
@@ -513,15 +512,8 @@ def test_a_warehouse_that_does_not_answer_for_productions_table_fails_the_read()
     assert block["message"] == "could not look up analytics.orders: connection reset"
 
 
-def test_a_missing_list_of_candidate_tables_is_named():
-    cls = _comparing(production={"id": "bigint"}, built={"id": "bigint"})
-    code, block = _read_beside_production(cls, CANDIDATE_TABLES=None)
-    assert code == 2 and "CANDIDATE_TABLES" in block["message"] and cls.connected == 0
-
-
 def test_the_changes_of_a_very_wide_table_fit_in_the_block(read_with_sql, monkeypatch, caplog):
     monkeypatch.setitem(READ, "PROD_SCHEMA", "analytics")
-    monkeypatch.setitem(READ, "CANDIDATE_TABLES", "[]")
 
     def block_of(width):
         names = [f"a_column_of_a_wide_table_{i}" for i in range(width)]

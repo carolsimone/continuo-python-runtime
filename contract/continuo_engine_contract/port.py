@@ -39,7 +39,7 @@ discovery — not configuration — selects the adapter.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -360,9 +360,9 @@ class TypeComparison(TableIntrospection):
 
     It may answer two more, whose default is always a safe answer:
 
-    * Can a column of type A get type B in place? :meth:`changes_in_place`, through
-      :meth:`_changes_in_place`.
-    * Is there a view of this name? :meth:`is_view`.
+    * Which columns of this table can get their new type in place? :meth:`changes_in_place`,
+      through :meth:`_changes_in_place` when the types alone decide it.
+    * Is this a table, a view or a materialized view? :meth:`relation_kind`.
     """
 
     cast_cuts_text: ClassVar[bool]
@@ -393,36 +393,42 @@ class TypeComparison(TableIntrospection):
         """
         return column_type(data_type)
 
-    def changes_in_place(self, old: str, new: str) -> bool:
-        """Whether the engine gives a column of type *old* the type *new* and writes no row again.
+    def changes_in_place(self, schema: str, table: str, changes: Mapping[str, tuple[str, str]]) -> set[str]:
+        """The columns of ``schema.table`` that get their new type with no row written again.
 
-        Both are the engine's own names, as :meth:`table_columns` gives them. ``True`` promises
-        that ``ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`` with ``str(column_type(new))``
-        works on a table with rows that no view reads, leaves every value as it is, and that a
-        query which filters or joins on the column works at once. It is never ``True`` for a type
-        that is not compared, or for one that does not hold every value of the old one; for the
-        others the engine answers in :meth:`_changes_in_place`.
+        *changes* holds the type of each column and its new one, both in the engine's own names,
+        as :meth:`table_columns` gives them. A column in the answer is a promise:
+        ``ALTER TABLE ... ALTER COLUMN ... SET DATA TYPE`` with ``str(column_type(new))`` works
+        while nothing else, such as a view, reads the column. It leaves every value as it is, and
+        every query that filters or joins on the column still finds its rows. To leave a column
+        out is always safe: continuo then needs a new table with all the rows.
+
+        This default asks :meth:`_changes_in_place` for each column. An adapter overrides it when
+        something of the table itself decides too.
         """
+        return {name for name, (old, new) in changes.items() if self._is_changed_in_place(old, new)}
+
+    def _is_changed_in_place(self, old: str, new: str) -> bool:
         was, now = self.column_type(old), self.column_type(new)
         return was is not None and now is not None and now.holds(was) and self._changes_in_place(was, now)
 
     def _changes_in_place(self, old: ColumnType, new: ColumnType) -> bool:
-        """:meth:`changes_in_place` for two types of one kind, where *new* holds every value of *old*.
+        """Whether a column of type *old* gets the type *new* in place, as :meth:`changes_in_place` promises it.
 
-        ``False`` is always a right answer, and this default: continuo then needs a new table with
-        all the rows.
+        Asked only for two types of one kind where *new* holds every value of *old*. No, which is
+        this default, is always a safe answer.
         """
         return False
 
-    def is_view(self, schema: str, table: str) -> bool:
-        """Whether ``schema.table`` is a view, which :meth:`table_columns` answers for too.
+    def relation_kind(self, schema: str, table: str) -> Literal["table", "view", "materialized view"]:
+        """What ``schema.table`` is, for a name that :meth:`table_columns` answers for.
 
-        False for a table, a materialized view, and a name that nothing has. A model that was a
-        view and becomes incremental has one in production, which dbt drops before it creates the
-        table, so a release check lists no change of it. With this default, ``False``, the check
-        lists the changes between the view and the new table.
+        A model that was a view until now has one in production. dbt drops it when the model
+        becomes incremental, so a release check lists no change of it. And no column of a view or
+        of a materialized view changes in place. With this default, ``"table"``, the check takes
+        each for a table.
         """
-        return False
+        return "table"
 
 
 class AppendCapable(TableIntrospection):

@@ -141,11 +141,13 @@ the driver's own error for every other failure, such as a lost connection: the c
 a model whose SQL is unreadable, and fails on the rest. `column_type`, which
 an adapter may override, reads the size in a type's name. `cast_cuts_text` says
 whether a cast of a text to a shorter size cuts it without an error: the check
-warns a team against a cast only where it does. `changes_in_place` says whether the
-engine gives a column of one type another one, writes no row again and still answers every
-query of the table. An adapter may always answer no, which is the default; to answer, it
-overrides `_changes_in_place`, which is asked only about a type that holds every value of the
-old one. `is_view` tells a view from a table, and its default is no too. An adapter that
+warns a team against a cast only where it does. `changes_in_place` says which columns of a
+table get another type with no row written again, so that every query still finds its rows by
+the column. An adapter may always answer none, which is the default. To answer, it overrides
+`_changes_in_place`, which is asked only about a type that holds every value of the old one,
+and the method itself when something of the table decides too, such as an index.
+`relation_kind` tells a table from a view and a materialized view, and takes each for a table
+by default. An adapter that
 inherits `DependentsIntrospection` (`dependents`) lists every object a drop of
 a table would destroy or leave reading a missing table, at its depth, and gives
 none for a missing table or schema. A `late_binding` adapter that also inherits

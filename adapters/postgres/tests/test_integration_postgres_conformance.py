@@ -127,10 +127,10 @@ class TestPostgresTypeComparison(TypeComparisonConformance):
     def test_the_short_names_only_postgres_has(self, adapter, schema, name):
         self.expect_the_short_name_taken(adapter, schema, name)
 
-    def test_is_view_counts_no_materialized_view(self, adapter, schema):
+    def test_a_materialized_view_has_a_kind_of_its_own(self, adapter, schema):
         adapter.ensure_schema(schema)
         adapter.fetch(f'CREATE MATERIALIZED VIEW "{schema}"."stored" AS SELECT 1 AS id')
-        assert not adapter.is_view(schema, "stored")
+        assert adapter.relation_kind(schema, "stored") == "materialized view"
         assert [column.name for column in adapter.table_columns(schema, "stored")] == ["id"]
 
 

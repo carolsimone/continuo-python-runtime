@@ -70,11 +70,10 @@ Versions: runtime 0.29.0 (pins continuo-contracts 0.6.0), engine contract 0.19.0
   gives a warning: `upper(code)` in a `varchar(10)` column, or a `sum()` of decimals in a number
   with less than 38 digits. So does a number that is rounded, and a wider integer or float,
   such as an `integer` in a `smallint` column. The block has a new list, `warnings`. Each
-  message names the column, both types and what to do. A table with more than 10 such columns
-  gets 10 lines, and the last one only names the other columns. Without `EMPTY_SQL_PATH`
-  nothing is compared. SQL that only dbt's own session can read, such as SQL that needs a
-  `sql_header`, is not compared either, and the log says why. The op fails when the warehouse
-  gives no answer about the SQL, as after a lost connection or a timeout.
+  message names the column, both types and what to do. Without `EMPTY_SQL_PATH` nothing is
+  compared. SQL that only dbt's own session can read, such as SQL that needs a `sql_header`,
+  is not compared either, and the log says why. The op fails when the warehouse gives no
+  answer about the SQL, as after a lost connection or a timeout.
 - For adapter authors: a new capability, `TypeComparison`. `query_columns` gives the columns of
   a query, reads no row, and raises the new `UnreadableQueryError` for a query that this session
   cannot read. `cast_cuts_text` says whether a cast cuts a long text. The rule

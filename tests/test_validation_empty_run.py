@@ -331,18 +331,13 @@ def test_an_adapter_that_cannot_compare_says_so_in_the_log(read_with_sql, caplog
 
 
 @pytest.mark.parametrize(("built", "given"), [("varchar(1)", "varchar(5)"), ("varchar(1)", "varchar")])
-def test_of_many_columns_the_block_names_all_and_has_the_sentences_of_the_first(read_with_sql, caplog, built, given):
-    def said_of(names):
-        caplog.clear()
-        _, block = read_with_sql(_comparing(built=dict.fromkeys(names, built), given=dict.fromkeys(names, given)))
-        assert all(caplog.text.count(f"orders.{name}: ") == 1 for name in names)
-        return block["message"].splitlines() or block["warnings"]
-
-    names = [f"c{i}" for i in range(1, 13)]
-    assert [sentence.split(": ")[0] for sentence in said_of(names[:10])] == [f"orders.{name}" for name in names[:10]]
-    *first, last = said_of(names)
-    assert [sentence.split(": ")[0] for sentence in first] == [f"orders.{name}" for name in names[:9]]
-    assert last == "orders: 3 more columns like these: c10, c11, c12"
+def test_of_very_many_columns_the_block_holds_the_first_and_the_log_all(read_with_sql, caplog, built, given):
+    names = [f"c{i}" for i in range(30)]
+    _, block = read_with_sql(_comparing(built=dict.fromkeys(names, built), given=dict.fromkeys(names, given)))
+    said = block["message"].splitlines() or block["warnings"]
+    assert [s.split(":")[0] for s in said] == [f"orders.c{i}" for i in range(19)] + ["orders"]
+    assert said[-1] == "orders: 11 more columns, which the log names"
+    assert all(caplog.text.count(f"orders.{name}: ") == 1 for name in names)
 
 
 def test_the_columns_of_a_very_wide_table_stay_out_of_the_block_and_its_sentences_stay_in(read_with_sql, caplog):
@@ -352,10 +347,7 @@ def test_the_columns_of_a_very_wide_table_stay_out_of_the_block_and_its_sentence
             built=dict.fromkeys(names, "character varying(10)"),
             given={name: ("character varying(50)", "text")[i % 2] for i, name in enumerate(names)},
         ))
-        for said in (block["message"].splitlines(), block["warnings"]):
-            assert len(said) == 10
-            assert said[-1].startswith(f"orders: {width // 2 - 9} more columns like these: a_column_of_a_wide_table_")
-            assert said[-1].count("a_column") == 50 and said[-1].endswith(", ...")
+        assert len(block["message"].splitlines()) == len(block["warnings"]) == 20
         # continuo's worker drops a whole block over 96 KiB, and it counts a quote as two bytes.
         assert len(json.dumps(json.dumps(block))) < 96 * 1024
         return block

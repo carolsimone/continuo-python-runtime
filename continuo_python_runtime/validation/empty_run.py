@@ -70,11 +70,9 @@ from continuo_python_runtime.validation.warehouse_read import (
 
 logger = logging.getLogger("validation_empty_run")
 
-# The most lines a block has on one table's columns in a list. continuo cuts a node's message at
-# 4,096 bytes, and the release page shows each warning.
-_MAX_LINES = 10
-# The most other columns that the last of those lines names.
-_MAX_OTHERS = 50
+# The most columns a block names in one list. The block travels with the attempt's result, and
+# the release page shows it.
+_MAX_NAMED = 20
 
 # The most characters a block's list of a table's columns takes: 500 to 1,100 columns, by the length
 # of their names. continuo's worker drops a whole block over 96 KiB, and its sentences with it.
@@ -184,7 +182,7 @@ def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
                 f"schema {schema}: it selected no node, or gave the table another name or place",
                 "table_not_built",
             )
-        return columns, Comparison({}, {}) if sql is None else _compared(adapter, table, sql, columns)
+        return columns, Comparison([], []) if sql is None else _compared(adapter, table, sql, columns)
 
     columns, found = _signed_in(env, discover, _read)
     warnings = _limit_and_log_the_rest(table, found.warnings)
@@ -210,7 +208,7 @@ def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[L
     """What to say of *table*'s *columns* beside the ones its *sql*, as ``write_empty_sql`` wrote it, gives."""
     if not isinstance(adapter, TypeComparison):
         logger.warning("%s cannot compare the table %s with its SQL: it is no TypeComparison", type(adapter).__name__, table)
-        return Comparison({}, {})
+        return Comparison([], [])
     try:
         given = adapter.query_columns(sql.rstrip().removesuffix(";"))
     except UnreadableQueryError as exc:
@@ -218,7 +216,7 @@ def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[L
         # here is a part of dbt's own session.
         logger.warning("%s: its table is not compared with its SQL, because only dbt's own session can read that SQL: %s",
                        table, first_line(exc))
-        return Comparison({}, {})
+        return Comparison([], [])
     except ValueError as exc:
         raise InputError(f"EMPTY_SQL_PATH holds no read query: {first_line(exc)}") from exc
     except Exception as exc:
@@ -226,19 +224,14 @@ def _compared(adapter: TableIntrospection, table: str, sql: str, columns: list[L
     return compare(adapter, table, given, columns)
 
 
-def _limit_and_log_the_rest(table: str, said: Mapping[str, str]) -> list[str]:
-    """What a block holds of *said*, a sentence for each of some columns of *table*.
-
-    That is all of them, or the first ones and a line that names the other columns, whose
-    sentences go to the log.
-    """
-    if len(said) <= _MAX_LINES:
-        return list(said.values())
-    shown, others = list(said.values())[:_MAX_LINES - 1], list(said)[_MAX_LINES - 1:]
-    for column in others:
-        logger.warning("%s", said[column])
-    names = ", ".join(others[:_MAX_OTHERS]) + (", ..." if len(others) > _MAX_OTHERS else "")
-    return [*shown, f"{table}: {len(others)} more columns like these: {names}"]
+def _limit_and_log_the_rest(table: str, sentences: list[str]) -> list[str]:
+    """*sentences* when a list may hold them all, else the first ones and how many more the log names."""
+    if len(sentences) <= _MAX_NAMED:
+        return sentences
+    shown, others = sentences[:_MAX_NAMED - 1], sentences[_MAX_NAMED - 1:]
+    for other in others:
+        logger.warning("%s", other)
+    return [*shown, f"{table}: {len(others)} more columns, which the log names"]
 
 
 def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[Any], T]) -> T:

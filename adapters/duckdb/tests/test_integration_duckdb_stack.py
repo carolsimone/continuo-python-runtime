@@ -5,6 +5,7 @@ import uuid
 
 import duckdb
 import pytest
+from continuo_engine_contract.port import UnreadableQueryError
 
 pytestmark = pytest.mark.integration
 
@@ -60,6 +61,7 @@ def _outage_operations():
             columns=[{"name": "a", "type": "BIGINT"}], config={},
         ),
         "check_binds": lambda a: a.check_binds("SELECT * FROM information_schema.tables"),
+        "query_columns": lambda a: a.query_columns("SELECT * FROM information_schema.tables"),
     }
 
 
@@ -90,6 +92,29 @@ def _assert_outage_is_clean(adapter, catalog_proxy, caplog, password, *, bare):
 def test_catalog_outage_mid_session_does_not_leak_the_password(adapter_factory, catalog_proxy, caplog):
     adapter = adapter_factory(DUCKDB_CATALOG_HOST="127.0.0.1", DUCKDB_CATALOG_PORT=str(catalog_proxy.port))
     _assert_outage_is_clean(adapter, catalog_proxy, caplog, "continuo", bare=False)
+
+
+@pytest.mark.parametrize("path", ["data/shops.csv", "s3://another-bucket/shops.csv"])
+def test_query_columns_tells_a_file_that_only_another_session_has(adapter, path):
+    with pytest.raises(UnreadableQueryError):
+        adapter.query_columns(f"SELECT * FROM read_csv('{path}')")
+    assert [c.name for c in adapter.query_columns("SELECT 1 AS id")] == ["id"]
+
+
+def test_query_columns_keeps_the_engines_error_when_the_lake_is_gone_and_a_file_is_not_there(
+    adapter_factory, catalog_proxy
+):
+    adapter = adapter_factory(DUCKDB_CATALOG_HOST="127.0.0.1", DUCKDB_CATALOG_PORT=str(catalog_proxy.port))
+    catalog_proxy.cut()
+    with pytest.raises(duckdb.IOException, match="Unable to connect to Postgres"):
+        adapter.query_columns("SELECT * FROM read_csv('data/shops.csv')")
+
+
+def test_query_columns_answers_when_the_lake_was_gone_for_a_moment(adapter_factory, catalog_proxy):
+    adapter = adapter_factory(DUCKDB_CATALOG_HOST="127.0.0.1", DUCKDB_CATALOG_PORT=str(catalog_proxy.port))
+    catalog_proxy.interrupt()
+    names = [column.name for column in adapter.query_columns("SELECT * FROM information_schema.tables")]
+    assert "table_name" in names
 
 
 def test_redaction_alone_covers_a_password_a_passfile_cannot_hold(

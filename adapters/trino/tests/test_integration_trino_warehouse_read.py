@@ -227,3 +227,39 @@ def test_the_steps_around_a_teams_own_dbt_give_the_columns_of_production_and_no_
     assert block["columns"] == [
         {"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in adapter.table_columns(prod, "report")
     ]
+
+def test_read_columns_compares_the_table_of_a_contract_with_the_columns_its_sql_gives(warehouse, tmp_path, request):
+    """dbt creates the table with its contract's types, and loads the rows of the SQL into it."""
+    adapter, prod, _ = warehouse
+    candidate, execute = f"_candidate_{prod}", adapter._execute
+    adapter.ensure_schema(candidate)
+    request.addfinalizer(lambda: _drop_schema(candidate))
+    (tmp_path / "compiled.sql").write_text(
+        "select cast(1 as decimal(12,2)) as amount, sum(o.amount) as total, sum(o.amount) as largest, 'IT' as country "
+        "from (values (cast(9.5 as decimal(10,2)))) as o(amount)",
+        encoding="utf-8",
+    )
+    node = {"DBT_TARGET_SCHEMA": candidate, "TABLE_NAME": "report", "EMPTY_SQL_PATH": str(tmp_path / "empty.sql")}
+    code, _ = _empty_run(
+        "write_empty_sql", CANDIDATE_TABLES="[]", CANDIDATE_SQL_PATH=str(tmp_path / "compiled.sql"), **node
+    )
+    assert code == 0
+    others = "total decimal(7,2), largest decimal(38,2), country varchar"
+    warnings = [
+        "report.total: the SQL gives a number with no size, the contract allows decimal(7,2). "
+        "Write decimal(38,2) in the contract."
+    ]
+
+    execute(f'CREATE TABLE "{candidate}"."report" (amount decimal(12,2), {others})')
+    code, block = _empty_run("read_columns", **node)
+    assert code == 0 and block["status"] == "success"
+    assert block["warnings"] == warnings
+
+    execute(f'DROP TABLE "{candidate}"."report"')
+    execute(f'CREATE TABLE "{candidate}"."report" (amount decimal(5,2), {others})')
+    code, block = _empty_run("read_columns", **node)
+    assert code == 1 and block["reason"] == "contract_too_small"
+    assert block["message"] == (
+        "report.amount: the SQL gives decimal(12,2), the contract allows decimal(5,2). Make the contract decimal(12,2)."
+    )
+    assert block["warnings"] == warnings

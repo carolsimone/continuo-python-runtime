@@ -228,6 +228,9 @@ class DdlRenderer:
     def explain_read(self, sql: str) -> str:
         return f"EXPLAIN SELECT * FROM (\n{sql}\n) AS __check_binds__"
 
+    def describe_read(self, sql: str) -> str:
+        return f"DESCRIBE SELECT * FROM (\n{sql}\n) AS __query_columns__"
+
     def has_rows(self, table: QualifiedTable) -> str:
         return f"SELECT 1 FROM {self.table_ref(table)} LIMIT 1"
 

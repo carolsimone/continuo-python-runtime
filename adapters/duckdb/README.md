@@ -121,6 +121,24 @@ Moving from DuckDB 1.5.6 changes no stored data: both versions write the DuckLak
 catalog format `1.0`. A catalog written on 1.5.6 opens and takes writes on 2.0.1,
 and 1.5.6 still opens it after 2.0.1 has written to it.
 
+## The columns a query gives
+
+The adapter is a `TypeComparison`: a release check compares the columns a dbt
+model's SQL gives with the table its enforced dbt contract created.
+`query_columns(sql)` describes the query (`DESCRIBE`) in a read-only transaction,
+which it rolls back, so no row is read, and gives each type as DuckDB names it. A
+`sum()` of decimals has 38 digits, whatever it adds up. DuckDB reads `VARCHAR(10)`
+as `VARCHAR`, in a query, a cast and a table, so only numbers can be too small.
+
+It raises `UnreadableQueryError` for a query that needs what this session does not have:
+a name, a file or an extension. The type of DuckDB's error does not tell these from a
+lake that did not answer. So after an error the adapter reads the lake's views, which
+fails with the engine's own error when the lake is gone. It then asks the query once
+more, which answers when the lake was gone for a moment only. An S3 store that stays
+gone while the catalog answers looks like a file that this session does not have.
+
+`cast_cuts_text` is false: a type `VARCHAR(3)` is `VARCHAR`, so a cast keeps the whole text.
+
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even

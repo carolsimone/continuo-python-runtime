@@ -18,6 +18,8 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependents,
     DependentsRemoval,
     LiveColumn,
+    QueryColumn,
+    TypeComparison,
     UpsertCapable,
     WarehouseAdapter,
 )
@@ -59,10 +61,12 @@ def _columns(raw: list[dict]) -> list[ColumnDefinition]:
     return [ColumnDefinition.from_mapping(entry) for entry in raw]
 
 
-class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
+class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, TypeComparison, DependentsRemoval):
     """WarehouseAdapter implemented over a LakeGateway."""
 
     drop_semantics = "late_binding"
+    # DuckDB reads VARCHAR(3) as VARCHAR, so a cast keeps the whole text.
+    cast_cuts_text = False
 
     def __init__(
         self, gateway: LakeGateway, *, sleep: Callable[[float], None] = time.sleep
@@ -194,6 +198,14 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         if not columns:
             raise LookupError(f"table {schema}.{table} does not exist")
         return columns
+
+    def query_columns(self, sql: str) -> list[QueryColumn]:
+        """The columns *sql* gives, with the types :meth:`table_columns` gives a table built from it.
+
+        The parse gate runs first, as in :meth:`check_binds`.
+        """
+        ensure_single_read(sql, dialect="duckdb")
+        return self._gateway.query_columns(sql)
 
     def has_rows(self, schema: str, table: str) -> bool:
         """Whether ``schema.table`` holds a row, reading at most one.

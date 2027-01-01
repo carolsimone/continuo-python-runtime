@@ -5,40 +5,14 @@ bring-your-own adapter how to provide the two fixtures, and two broken
 adapters check that the suite catches an adapter that connects once and one
 that connects lazily, without retrying, on its first request.
 """
-import contextlib
 import os
 import socket
-import threading
 import time
 
 import pyarrow as pa
 import pytest
 
 from continuo_engine_contract.testing.conformance import LateOpeningPort, StartupConformance
-
-
-@pytest.fixture
-def warehouse_address():
-    """A ping/pong server standing in for a warehouse."""
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(16)
-
-    def serve():
-        while True:
-            try:
-                conn, _ = server.accept()
-            except OSError:
-                return
-            with conn:
-                while conn.recv(4) == b"ping":
-                    conn.sendall(b"pong")
-
-    threading.Thread(target=serve, daemon=True).start()
-    yield server.getsockname()
-    with server, contextlib.suppress(OSError):
-        # Wakes the accept() on Linux; macOS refuses shutdown() on a listener.
-        server.shutdown(socket.SHUT_RDWR)
 
 
 def _address():
@@ -163,17 +137,9 @@ def test_the_port_forwards_once_it_opens(warehouse_address):
                 time.sleep(0.05)
 
 
-def test_the_port_refuses_connections_after_it_closes(warehouse_address):
+def test_a_port_that_refuses_for_no_time_is_open_at_once_and_refuses_after_it_closes(warehouse_address):
     port = LateOpeningPort(warehouse_address, refuse_for=0)
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            _ping(port.port)
-            break
-        except ConnectionRefusedError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
+    assert _ping(port.port) == b"pong"
     time.sleep(0.2)  # let the accept thread block in accept(): the Linux case needs it
     port.close()
     with pytest.raises(ConnectionRefusedError):

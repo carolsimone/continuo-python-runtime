@@ -38,6 +38,7 @@ class FakeLakeGateway(LakeGateway):
         self.fail_on: dict[str, Exception] = {}
         self.fetch_result = None
         self.live_columns: list = []
+        self.described: list = []
         self.lake_views: list = []
 
     def names(self) -> list[str]:
@@ -97,6 +98,10 @@ class FakeLakeGateway(LakeGateway):
 
     def explain_read(self, sql):
         self._do("explain_read", sql)
+
+    def query_columns(self, sql):
+        self._do("query_columns", sql)
+        return list(self.described)
 
     def fetch_arrow(self, sql):
         self._do("fetch_arrow", sql)
@@ -360,6 +365,7 @@ class CatalogProxy:
         self._listener.listen(16)
         self.port: int = self._listener.getsockname()[1]
         self._stopped = threading.Event()
+        self._refuse_next = threading.Event()
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
         threading.Thread(target=self._accept, daemon=True).start()
@@ -376,6 +382,10 @@ class CatalogProxy:
             if self._stopped.is_set():
                 client.close()
                 return
+            if self._refuse_next.is_set():
+                self._refuse_next.clear()
+                client.close()
+                continue
             try:
                 upstream = socket.create_connection(("127.0.0.1", CATALOG_PORT))
             except OSError:
@@ -409,8 +419,16 @@ class CatalogProxy:
         with suppress(OSError):
             self._listener.shutdown(socket.SHUT_RDWR)
         self._listener.close()
+        self._drop_connections()
+
+    def interrupt(self) -> None:
+        """Drop every open connection, and the next one: a catalog that is gone for a moment."""
+        self._refuse_next.set()
+        self._drop_connections()
+
+    def _drop_connections(self) -> None:
         with self._lock:
-            sockets = list(self._sockets)
+            sockets, self._sockets = self._sockets, []
         for sock in sockets:
             with suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)

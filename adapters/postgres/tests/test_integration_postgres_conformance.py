@@ -24,6 +24,7 @@ from continuo_engine_contract.testing.conformance import (
     LoadConformance,
     QueryTimingConformance,
     StartupConformance,
+    TypeComparisonConformance,
     UpsertConformance,
     table_of,
 )
@@ -89,6 +90,10 @@ class TestPostgresQueryTiming(QueryTimingConformance):
 
 
 class TestPostgresIntrospection(IntrospectionConformance):
+    pass
+
+
+class TestPostgresTypeComparison(TypeComparisonConformance):
     pass
 
 

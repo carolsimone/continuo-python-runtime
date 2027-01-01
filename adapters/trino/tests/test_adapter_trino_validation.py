@@ -8,7 +8,7 @@ connection stands for a server that ends a query, which the live stack cannot sh
 from typing import Any
 
 import pytest
-from trino.exceptions import TrinoQueryError, TrinoUserError
+from trino.exceptions import TrinoExternalError, TrinoQueryError, TrinoUserError
 
 from continuo_trino_adapter.adapter import (
     TrinoAdapter,
@@ -45,11 +45,24 @@ class _FailingConnection:
     TrinoUserError({"errorType": "USER_ERROR", "errorName": "QUERY_REJECTED", "message": "No resource group"}),
     TrinoUserError({"errorType": "USER_ERROR", "errorName": "CATALOG_UNAVAILABLE", "message": "Catalog is down"}),
     TrinoQueryError({"errorType": "INSUFFICIENT_RESOURCES", "errorName": "QUERY_QUEUE_FULL", "message": "Too many"}),
-], ids=["killed", "rejected", "no catalog", "not started"])
+    TrinoExternalError({"errorType": "EXTERNAL", "errorName": "ICEBERG_CATALOG_ERROR", "message": "Failed to load table"}),
+], ids=["killed", "rejected", "no catalog", "not started", "a table it cannot load"])
 def test_query_columns_keeps_the_drivers_error_of_a_query_trino_did_not_answer(error) -> None:
     with pytest.raises(type(error)) as caught:
         TrinoAdapter(_FailingConnection(error), "iceberg").query_columns("select 1 as id")
     assert caught.value is error
+
+
+def test_an_integer_is_not_changed_in_place_when_the_login_may_not_read_the_tables_settings() -> None:
+    denied = TrinoUserError({"errorType": "USER_ERROR", "errorName": "PERMISSION_DENIED", "message": "Access Denied"})
+    changes = {"id": ("integer", "bigint"), "amount": ("decimal(5,2)", "decimal(12,2)")}
+    assert TrinoAdapter(_FailingConnection(denied), "iceberg").changes_in_place("analytics", "orders", changes) == {"amount"}
+
+
+def test_a_warehouse_that_does_not_answer_for_the_tables_settings_keeps_the_drivers_error() -> None:
+    gone = TrinoExternalError({"errorType": "EXTERNAL", "errorName": "ICEBERG_CATALOG_ERROR", "message": "Failed to load table"})
+    with pytest.raises(TrinoExternalError):
+        TrinoAdapter(_FailingConnection(gone), "iceberg").changes_in_place("analytics", "orders", {"id": ("integer", "bigint")})
 
 
 def test_dropping_a_table_leaves_its_dependents_reading_a_missing_table():

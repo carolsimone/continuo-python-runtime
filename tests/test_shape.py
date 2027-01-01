@@ -55,6 +55,6 @@ def test_the_message_names_every_difference_and_the_remedy():
         "table fx.fx_rates does not match the contract's output_columns: "
         "missing column(s) ['rate']; unexpected column(s) ['old_rate']; "
         "column rate_date is nullable: true in the table but nullable: false in the contract. "
-        "An append or upsert table keeps its rows, so its shape cannot change: "
-        "write to a new table (a _v2 name) under a new contract"
+        "An append or upsert table keeps its columns with its rows, and no run changes them: "
+        "change the table to match the contract, or write to a new table under a new contract"
     )

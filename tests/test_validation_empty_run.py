@@ -253,21 +253,44 @@ def test_a_table_dbt_did_not_build_fails_the_op():
     assert block["columns"] == []
 
 
-def _comparing(built, given, *, query_error=None):
+def _comparing(
+    built, given=None, *, production=None, view=False, query_error=None, production_error=None, missing_error=None
+):
     """The warehouse holds the table with the columns *built*, and a query gives the columns *given*.
 
-    Both map a column's name to its type. ``cls.asked`` holds each query as it was asked.
+    *production*, when given, holds the columns of production's table of the same name, or of the
+    *view* that has it. Each maps a column's name to its type. ``cls.asked`` holds each query as it
+    was asked, and ``cls.looked_up`` the schema of each table it was asked for. A lookup in
+    production raises *production_error* when it is set, and a query of a table that the catalog
+    does not list there *missing_error*.
     """
+    tables = {SCHEMA: built, **({} if production is None else {"analytics": production})}
+    held = {(schema, "orders"): [LiveColumn(n, True, t) for n, t in columns.items()] for schema, columns in tables.items()}
 
-    class _Comparing(_warehouse({(SCHEMA, "orders"): [LiveColumn(n, True, t) for n, t in built.items()]}), TypeComparison):
+    class _Comparing(_warehouse(held), TypeComparison):
         cast_cuts_text = True
         asked = []
+        looked_up = []
+
+        def table_columns(self, schema, table):
+            type(self).looked_up.append(schema)
+            if production_error is not None and schema == "analytics":
+                raise production_error
+            return super().table_columns(schema, table)
 
         def query_columns(self, sql):
             type(self).asked.append(sql)
+            if sql == 'SELECT * FROM "analytics"."orders"' and production is None:
+                raise missing_error or UnreadableQueryError('relation "analytics.orders" does not exist')
             if query_error is not None:
                 raise query_error
             return [QueryColumn(n, t) for n, t in given.items()]
+
+        def _changes_in_place(self, old, new):
+            return (str(old), str(new)) == ("varchar(2)", "varchar(10)")
+
+        def relation_kind(self, schema, table):
+            return "view" if view and schema == "analytics" else "table"
 
     return _Comparing
 
@@ -395,6 +418,123 @@ def test_a_missing_sql_file_is_named(tmp_path):
     cls = _comparing(built={"id": "bigint"}, given={"id": "bigint"})
     code, block = _read(cls, EMPTY_SQL_PATH=str(tmp_path / "missing.sql"))
     assert code == 2 and "EMPTY_SQL_PATH" in block["message"] and cls.connected == 0
+
+
+# --------------------------------------------------------------------------
+# read_columns beside production's table
+# --------------------------------------------------------------------------
+
+def _read_beside_production(cls):
+    return _read(cls, PROD_SCHEMA="analytics")
+
+
+def test_each_column_that_differs_from_productions_table_is_listed_and_fails_nothing(caplog):
+    cls = _comparing(
+        production={"id": "bigint", "code": "character varying(2)", "total": "integer", "old": "date"},
+        built={"id": "bigint", "code": "character varying(10)", "total": "bigint", "amount": "numeric(12,2)"},
+    )
+    with caplog.at_level("INFO"):
+        code, block = _read_beside_production(cls)
+    assert code == 0 and block["status"] == "success" and block["warnings"] == [] and cls.closed == 1
+    assert block["column_changes"] == [
+        {"name": "code", "kind": "wider", "production_type": "varchar(2)", "release_type": "varchar(10)", "in_place": True},
+        {"name": "total", "kind": "wider", "production_type": "integer", "release_type": "bigint", "in_place": False},
+        {"name": "amount", "kind": "added", "production_type": "", "release_type": "decimal(12,2)", "in_place": False},
+        {"name": "old", "kind": "removed", "production_type": "date", "release_type": "", "in_place": False},
+    ]
+    assert "analytics.orders: the column code is varchar(2), and varchar(10) in this release" in caplog.text
+    assert "analytics.orders: the column amount is new in this release" in caplog.text
+    assert "analytics.orders: the column old is not in this release" in caplog.text
+
+
+def test_a_table_like_productions_lists_no_change():
+    columns = {"id": "bigint", "code": "character varying(2)"}
+    code, block = _read_beside_production(_comparing(production=dict(reversed(columns.items())), built=columns))
+    assert code == 0 and block["column_changes"] == []
+
+
+def test_a_table_that_production_does_not_hold_lists_no_change():
+    code, block = _read_beside_production(_comparing(built={"id": "bigint"}))
+    assert code == 0 and block["column_changes"] == []
+
+
+def test_a_table_that_the_warehouse_cannot_load_is_no_missing_table():
+    # trino lists no column of such a table, as if it was not there
+    cls = _comparing(built={"id": "bigint"}, missing_error=RuntimeError("Metadata not found in metadata location\nmore"))
+    code, block = _read_beside_production(cls)
+    assert code == 1 and block["status"] == "error" and block["column_changes"] == [] and cls.closed == 1
+    assert block["message"] == "could not look up analytics.orders: Metadata not found in metadata location"
+
+
+def test_a_view_in_the_place_of_productions_table_lists_no_change():
+    # dbt drops such a view and creates the table new.
+    cls = _comparing(production={"id": "integer"}, built={"id": "bigint"}, view=True)
+    code, block = _read_beside_production(cls)
+    assert code == 0 and block["column_changes"] == []
+
+
+def test_without_productions_schema_its_table_is_not_looked_up():
+    cls = _comparing(production={"id": "integer"}, built={"id": "bigint"})
+    code, block = _read(cls)
+    assert code == 0 and block["column_changes"] == [] and cls.looked_up == [SCHEMA]
+
+
+def test_a_name_duckdb_made_from_the_candidate_schema_is_no_change():
+    cls = _comparing(
+        production={"max(lake.analytics.stg_orders.id)": "BIGINT"}, built={f"max(lake.{SCHEMA}.stg_orders.id)": "BIGINT"},
+    )
+    code, block = _read_beside_production(cls)
+    assert code == 0 and block["column_changes"] == []
+
+
+def test_a_contract_that_is_too_small_still_lists_what_changes_in_production(read_with_sql, monkeypatch):
+    cls = _comparing(
+        production={"code": "character varying(2)"}, built={"code": "character varying(10)"},
+        given={"code": "character varying(50)"},
+    )
+    monkeypatch.setitem(READ, "PROD_SCHEMA", "analytics")
+    code, block = read_with_sql(cls)
+    assert code == 1 and block["reason"] == "contract_too_small"
+    assert [change["name"] for change in block["column_changes"]] == ["code"]
+
+
+def test_an_adapter_that_cannot_compare_says_so_and_lists_no_change(caplog):
+    cls = _warehouse({(SCHEMA, "orders"): ORDERS, ("analytics", "orders"): ORDERS[:1]})
+    code, block = _read_beside_production(cls)
+    assert code == 0 and block["column_changes"] == []
+    assert "cannot compare the table orders with production's" in caplog.text
+
+
+def test_a_warehouse_that_does_not_answer_for_productions_table_fails_the_read():
+    cls = _comparing(production={}, built={"id": "bigint"}, production_error=RuntimeError("connection reset\nmore"))
+    code, block = _read_beside_production(cls)
+    assert code == 1 and block["status"] == "error" and block["column_changes"] == [] and cls.closed == 1
+    assert block["message"] == "could not look up analytics.orders: connection reset"
+
+
+def test_the_changes_of_a_very_wide_table_fit_in_the_block(read_with_sql, monkeypatch, caplog):
+    monkeypatch.setitem(READ, "PROD_SCHEMA", "analytics")
+
+    def block_of(width):
+        names = [f"a_column_of_a_wide_table_{i}" for i in range(width)]
+        _, block = read_with_sql(_comparing(
+            production=dict.fromkeys(names, "character varying(2)"), built=dict.fromkeys(names, "character varying(10)"),
+            given={name: ("character varying(50)", "text")[i % 2] for i, name in enumerate(names)},
+        ))
+        # continuo's worker drops a whole block over 96 KiB, and it counts a quote as two bytes.
+        assert len(json.dumps(json.dumps(block))) < 96 * 1024
+        assert block["message"] and block["warnings"]
+        return block
+
+    block = block_of(200)
+    assert len(block["columns"]) == len(block["column_changes"]) == 200
+    assert all(change["in_place"] for change in block["column_changes"])
+
+    # A list that leaves some out says of none that it is done in place: continuo must know them all.
+    block = block_of(2000)
+    assert block["columns"] == [] and 300 < len(block["column_changes"]) < 2000
+    assert not any(change["in_place"] for change in block["column_changes"])
+    assert "analytics.orders: 2000 columns change, and the result block holds" in caplog.text
 
 
 def test_a_lookup_that_fails_fails_the_read():

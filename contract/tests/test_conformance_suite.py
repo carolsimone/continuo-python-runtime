@@ -4,13 +4,14 @@ Proves the suite's own cases agree with each other before any engine runs them,
 shows a bring-your-own adapter how to use it, and checks with broken adapters
 that the suite really catches what it is there for: an empty build that a last
 comment breaks, a load that keeps the old columns, a non-atomic append, an upsert that loses rows,
-a type that is said to fit where its largest value does not.
+a type that is said to fit where its largest value does not, a change that is said to write no row
+again and does.
 """
 import contextlib
 import dataclasses
 import logging
 import socket
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal
 
 import pyarrow as pa
 import pytest
@@ -35,6 +36,7 @@ from continuo_engine_contract.sizes import TypeKind, column_type
 from continuo_engine_contract.sql import ensure_single_read
 from continuo_engine_contract.testing.conformance import (
     CONTRACT_CHANGES,
+    TYPE_CHANGES,
     TYPE_PAIRS,
     AppendConformance,
     CheckBindsConformance,
@@ -310,6 +312,8 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
     def value_of(self, value, row):
         if isinstance(value, exp.Sum):
             value = value.this
+        if isinstance(value.this, exp.Cast):
+            value.this.replace(exp.Literal.string(str(self.value_of(value.this, row))))
         text = row[value.name] if isinstance(value.this, exp.Column) else value.this.name
         wanted = column_type(self.type_of(value))
         if wanted.kind is TypeKind.INTEGER:
@@ -333,8 +337,8 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         if value is None or held.size is None:
             return value
         if held.kind is TypeKind.NUMBER:
-            value = value.quantize(Decimal(1).scaleb(-held.decimals), rounding=ROUND_HALF_UP)
-            fits = abs(value) < Decimal(10) ** (held.size - held.decimals)
+            value = value.quantize(Decimal(1).scaleb(-held.decimals), ROUND_HALF_UP, Context(prec=held.size + 1))
+            fits = value.copy_abs() < Decimal(10) ** (held.size - held.decimals)  # abs() rounds to 28 digits
         elif held.kind is TypeKind.FLOAT:
             fits = held.size == 64 or abs(value) < 2.0 ** 128
         else:
@@ -342,6 +346,31 @@ class _SizedWarehouse(_MemoryWarehouse, TypeComparison):
         if not fits:
             raise ValueError(f"{value} is too large for {held}")
         return value
+
+    def relation_kind(self, schema, table):
+        return "view" if (schema, table) in self.views else "table"
+
+    def table_columns(self, schema, table):
+        if (schema, table) in self.view_columns:
+            return [LiveColumn(name, True, "text") for name in self.view_columns[(schema, table)]]
+        return super().table_columns(schema, table)
+
+    def _changes_in_place(self, old, new):
+        return old.kind in (TypeKind.TEXT, TypeKind.NUMBER) and old.decimals == new.decimals
+
+    def change_type(self, schema, table, column, new):
+        """Change the type in the catalog alone where that is enough, else write every row again."""
+        new = sqlglot.parse_one(f"CAST(NULL AS {new})").to.sql()  # as build_empty_from_sql names it
+        held = self.tables[(schema, table)]
+        columns = [{**c, "type": new} if c["name"] == column else c for c in held["columns"]]
+        (old,) = (c["type"] for c in held["columns"] if c["name"] == column)
+        if not TypeComparison.changes_in_place(self, schema, table, {column: (old, new)}):
+            held["rows"] = self._rows_of(columns, held["rows"])
+        held["columns"] = columns
+
+    def count_equal(self, schema, table, column, value):
+        (wanted,) = self.fetch(f"SELECT {value} AS v").to_pylist()
+        return sum(row[column] == wanted["v"] for row in self.tables[(schema, table)]["rows"])
 
 
 class _RemoteWarehouse(_SizedWarehouse):
@@ -363,6 +392,19 @@ class _RemoteWarehouse(_SizedWarehouse):
 
 
 class TestMemoryTypeComparison(_ReadsMemory, TypeComparisonConformance):
+    def storage_of(self, adapter, schema, table):
+        """The list that holds the rows: rows that are written again are in another one."""
+        return id(adapter.tables[(schema, table)]["rows"])
+
+    def insert_row(self, adapter, schema, table, select, times=1):
+        adapter.append(schema, table, pa.concat_tables([adapter.fetch(select)] * times))
+
+    def change_type(self, adapter, schema, table, column, new):
+        adapter.change_type(schema, table, column, new)
+
+    def count_equal(self, adapter, schema, table, column, value):
+        return [adapter.count_equal(schema, table, column, value)]
+
     @pytest.fixture
     def adapter(self):
         return _SizedWarehouse()
@@ -400,6 +442,107 @@ def test_the_suite_catches_a_type_that_is_said_to_fit_and_does_not(broken, pair,
 def test_the_suite_catches_a_float_that_is_said_to_fit_in_a_shorter_one():
     with pytest.raises(AssertionError, match="expected Fit.TOO_LARGE"):
         TestMemoryTypeComparison().test_a_longer_float_does_not_fit_in_a_shorter_one(_SizeLosingWarehouse(), "conf")
+
+
+class _YesSayingWarehouse(_SizedWarehouse):
+    """Says of every change that it writes no row again."""
+
+    def changes_in_place(self, schema, table, changes):
+        return set(changes)
+
+
+class _NoSayingWarehouse(_SizedWarehouse):
+    """Gives the answer that an adapter may always give."""
+
+    def changes_in_place(self, schema, table, changes):
+        return set()
+
+
+def test_the_suite_catches_a_change_that_is_said_to_write_no_row_again_and_does():
+    case = TestMemoryTypeComparison().test_a_change_in_place_keeps_the_rows_and_writes_none_again
+    caught = set()
+    for name, change in TYPE_CHANGES.items():
+        case(_NoSayingWarehouse(), "conf", change)
+        try:
+            case(_YesSayingWarehouse(), "conf", change)
+        except AssertionError as exc:
+            assert "changes_in_place says yes" in str(exc)
+            caught.add(name)
+    assert set(TYPE_CHANGES) - caught == {
+        "a longer text", "a text that loses its size", "a larger number", "a number of more than 18 digits",
+    }
+
+
+class _RowLosingWarehouse(_SizedWarehouse):
+    """Reads the type of a column from the notes it made of the rows, and no change updates those."""
+
+    def change_type(self, schema, table, column, new):
+        super().change_type(schema, table, column, new)
+        self.changed = (schema, table)
+
+    def count_equal(self, schema, table, column, value):
+        if (schema, table) == self.changed:
+            raise TypeError("the smallest value of a file is no longer of the column's type")
+        return super().count_equal(schema, table, column, value)
+
+
+def test_the_suite_catches_a_change_in_place_after_which_no_query_finds_a_row_by_the_column():
+    case = TestMemoryTypeComparison().test_a_change_in_place_keeps_the_rows_and_writes_none_again
+    with pytest.raises(AssertionError, match="no longer finds them by the column"):
+        case(_RowLosingWarehouse(), "conf", TYPE_CHANGES["a larger number"])
+
+
+class _ViewBlindWarehouse(_SizedWarehouse):
+    """Takes a view for a table."""
+
+    def relation_kind(self, schema, table):
+        return "table"
+
+
+def test_the_suite_catches_an_adapter_that_takes_a_view_for_a_table():
+    with pytest.raises(AssertionError, match="relation_kind says"):
+        TestMemoryTypeComparison().test_relation_kind_tells_a_view_from_a_table(_ViewBlindWarehouse(), "conf")
+
+
+class _StoringWarehouse(_SizedWarehouse):
+    """Creates a materialized view too, and calls it *kind*."""
+
+    def __init__(self, kind):
+        super().__init__()
+        self.kind = kind
+
+    def fetch(self, sql):
+        return None if "MATERIALIZED VIEW" in sql else super().fetch(sql)
+
+    def relation_kind(self, schema, table):
+        return self.kind if table.endswith("_stored") else super().relation_kind(schema, table)
+
+
+def test_the_suite_catches_an_adapter_that_takes_a_materialized_view_for_a_view():
+    case = TestMemoryTypeComparison().test_relation_kind_takes_no_materialized_view_for_a_view
+    for kind in ("materialized_view", "table"):
+        case(_StoringWarehouse(kind), "conf")
+    with pytest.raises(AssertionError, match="takes a materialized view for a view"):
+        case(_StoringWarehouse("view"), "conf")
+
+
+class _SilentWarehouse(_SizedWarehouse):
+    """Answers neither of the two questions an adapter may leave to the port."""
+
+    relation_kind = TypeComparison.relation_kind
+    _changes_in_place = TypeComparison._changes_in_place
+
+
+def test_the_suite_passes_an_adapter_that_leaves_both_questions_to_the_port():
+    suite = TestMemoryTypeComparison()
+    suite.test_relation_kind_tells_a_view_from_a_table(_SilentWarehouse(), "conf")
+    for change in TYPE_CHANGES.values():
+        suite.test_a_change_in_place_keeps_the_rows_and_writes_none_again(_SilentWarehouse(), "conf", change)
+
+
+def test_the_suite_names_an_adapters_tests_that_do_not_say_where_a_table_keeps_its_rows():
+    with pytest.raises(NotImplementedError, match="must say where"):
+        TypeComparisonConformance().storage_of(_SizedWarehouse(), "conf", "t")
 
 
 class _RowReadingWarehouse(_SizedWarehouse):

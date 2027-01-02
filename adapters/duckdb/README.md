@@ -121,6 +121,14 @@ Moving from DuckDB 1.5.6 changes no stored data: both versions write the DuckLak
 catalog format `1.0`. A catalog written on 1.5.6 opens and takes writes on 2.0.1,
 and 1.5.6 still opens it after 2.0.1 has written to it.
 
+## The types of a read without a row
+
+`DuckDBAdapter` is an `EmptyReads`: `fetch_empty(sql)` gives the columns of a read as an Arrow
+table of 0 rows, each with DuckDB's own Arrow type. It filters the read with `1 = 0`, so no data
+is scanned. DuckDB states a size for every number, a calculated one too (the sum of whole
+numbers is `decimal128(38, 0)`), and has an Arrow type for lists, structs and unions. A text has
+no length.
+
 ## Dependents of a table
 
 DuckDB declares `drop_semantics = "late_binding"`: a drop of a table (even
@@ -162,6 +170,7 @@ and never dropped.
 |---|---|---|---|
 | `drop_schema` | `DROP SCHEMA IF EXISTS ... CASCADE` | same | same (tables and views go too) |
 | `ensure_schema` under concurrency | session advisory lock | `IF NOT EXISTS`, tolerating a concurrent creation | `IF NOT EXISTS`, bounded retry on a DuckLake snapshot conflict |
+| `fetch_empty` | the server's types; `null` for a calculated `numeric`, `uuid`, `jsonb`, arrays | Trino's types; `null` for `uuid`, `json`, `array`, `map`, `row` | DuckDB's own Arrow types, nested ones too |
 | `check_binds` | `EXPLAIN` in `BEGIN READ ONLY` | `EXPLAIN (TYPE VALIDATE)` | `EXPLAIN` in `BEGIN TRANSACTION READ ONLY`, always rolled back |
 | `ensure_table` | creates if absent, layout on create | same | same, in one transaction with the existence check |
 | `load` (a new table) | one transaction | two renames (no multi-statement transactions) | one transaction |

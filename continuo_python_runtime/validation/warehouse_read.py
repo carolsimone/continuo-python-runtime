@@ -9,7 +9,9 @@ and ``probe_views`` (:mod:`~continuo_python_runtime.validation.probe_views`) rea
 warehouse and change nothing; ``copy_if_exists``, of the same module as
 ``read_columns``, creates one empty table in a candidate schema; ``drop_dependents``
 (:mod:`~continuo_python_runtime.validation.drop_dependents`) drops the objects an
-operator acknowledged; ``write_empty_sql``, beside ``read_columns`` too, never signs in. Each prints exactly one structured result block as the
+operator acknowledged; ``write_empty_sql``, beside ``read_columns`` too, never signs in;
+``script_types`` (:mod:`~continuo_python_runtime.validation.script_types`) reads only the
+types of a Python node's queries, and runs the node's script on them. Each prints exactly one structured result block as the
 last line on stdout (``continuo_engine_contract.result``) and returns the process
 exit code: 0 when the op ran to its conclusion, 1 when the warehouse check fails,
 a ``check`` stops, a seed check refuses or a drop fails, 2 when the op could not run (a bad input, no
@@ -26,6 +28,8 @@ from typing import Any, cast
 from continuo_engine_contract import result  # type: ignore[import-untyped]
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AdapterDiscoveryError,
+    EmptyReads,
+    TableIntrospection,
     WarehouseAdapter,
 )
 
@@ -39,6 +43,44 @@ MAX_TEXT = 500
 
 class InputError(Exception):
     """An input of the op is missing or malformed."""
+
+
+class OpFailed(Exception):
+    """The op ran and failed: *message*, with the block's *reason*."""
+
+    def __init__(self, message: str, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def required(env: Mapping[str, str], name: str) -> str:
+    """The env var *name*; ``InputError`` naming it when it is unset or empty."""
+    if not env.get(name):
+        raise InputError(f"missing required env var {name}")
+    return env[name]
+
+
+def run_node_op(
+    op: str, env: Mapping[str, str], nothing: dict[str, Any], do: Callable[[], dict[str, Any]]
+) -> int:
+    """Run *do*, which returns the op's own keys; print the op's one block and return its exit code.
+
+    A failed op's block carries *nothing*, the keys of an op that answered nothing.
+    """
+    node_id = env.get("NODE_ID") or f"{env.get('DBT_TARGET_SCHEMA', '')}.{env.get('TABLE_NAME', '')}"
+    try:
+        fields = do()
+    except (OpFailed, InputError, ValueError) as exc:
+        code, message, reason = (1, str(exc), exc.reason) if isinstance(exc, OpFailed) else (2, str(exc), "")
+    except Exception as exc:
+        logger.exception("%s failed unexpectedly", op)
+        code, message, reason = 2, f"unexpected error: {first_line(exc)}", ""
+    else:
+        emit("success", "", node_id, "", {"op": op, **fields})
+        return 0
+    logger.error("%s %s: %s", op, node_id, message)
+    emit("error", message, node_id, reason, {"op": op, **nothing})
+    return code
 
 
 def seed_node_id(env: Mapping[str, str]) -> str:
@@ -108,6 +150,31 @@ def discover_and_check_env(
     if missing:
         raise InputError(f"missing required env for engine {engine!r}: {', '.join(missing)}")
     return engine, adapter_cls
+
+
+# What an adapter must declare for an op that needs it, in the words of a refusal.
+_CAPABILITIES: dict[type, str] = {
+    TableIntrospection: "read a table's columns (table_columns)",
+    EmptyReads: "tell the types of a read without a row (fetch_empty)",
+}
+
+
+def signed_in[T](
+    env: Mapping[str, str], discover: Discover, capability: type, do: Callable[[Any], T]
+) -> T:
+    """What *do* returns for an adapter signed in to the warehouse, which is closed after it."""
+    engine, adapter_cls = discover_and_check_env(env, discover)
+    declares: bool = issubclass(adapter_cls, capability)
+    if not declares:
+        raise InputError(f"the {engine!r} adapter cannot {_CAPABILITIES[capability]}")
+    try:
+        adapter = adapter_cls.from_env()
+    except Exception as exc:
+        raise OpFailed(f"warehouse_unreachable: {first_line(exc)}", "warehouse_unreachable") from exc
+    try:
+        return do(adapter)
+    finally:
+        close_quietly(adapter)
 
 
 def close_quietly(adapter: Any) -> None:

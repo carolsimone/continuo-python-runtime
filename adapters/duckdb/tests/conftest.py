@@ -98,6 +98,10 @@ class FakeLakeGateway(LakeGateway):
     def explain_read(self, sql):
         self._do("explain_read", sql)
 
+    def fetch_arrow_empty(self, sql):
+        self._do("fetch_arrow_empty", sql)
+        return self.fetch_result
+
     def fetch_arrow(self, sql):
         self._do("fetch_arrow", sql)
         return self.fetch_result

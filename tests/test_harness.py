@@ -86,6 +86,20 @@ def test_script_print_cannot_corrupt_stdout(harness_repo, capsys):
     assert "noise" not in out
 
 
+def test_a_print_while_the_result_is_converted_cannot_corrupt_stdout(harness_repo, capsys):
+    # The result is the script's own object, so its code runs when it becomes an Arrow table.
+    (harness_repo / "scripts" / "t.py").write_text(
+        "class Lazy:\n"
+        "    def __init__(self, table):\n        self.table = table\n"
+        "    def __arrow_c_stream__(self, requested_schema=None):\n"
+        "        print('noise')\n        return self.table.__arrow_c_stream__(requested_schema)\n\n"
+        "def run(ctx):\n    return Lazy(ctx.read('ids'))\n"
+    )
+    ad = FakeWarehouseAdapter({"select id from analytics.a": pa.table({"id": [1]})})
+    assert run_node(_env(harness_repo), adapter=ad) == 0
+    assert "noise" not in capsys.readouterr().out
+
+
 def test_unknown_node_id_is_contract_error(harness_repo, capsys):
     env = _env(harness_repo) | {"NODE_ID": "python-node.svc.analytics.nope"}
     assert run_node(env, adapter=FakeWarehouseAdapter()) == 1
@@ -617,7 +631,7 @@ def test_ensure_import_paths_is_idempotent(tmp_path):
 
 
 def test_run_node_on_csv_node_never_calls_load_script(monkeypatch, tmp_path, capsys):
-    """A python-csv node must be produced via produce_csv, not load_script/_execute_script."""
+    """A python-csv node must be produced via produce_csv, not load_script/execute_script."""
     import continuo_python_runtime.harness as harness_mod
     from continuo_python_runtime.csv_source import CsvSourceReader
 

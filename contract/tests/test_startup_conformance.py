@@ -54,6 +54,10 @@ class _RetryingWarehouse:
         self._sock = sock
 
     @classmethod
+    def required_env(cls):
+        return ["REFERENCE_HOST"]
+
+    @classmethod
     def from_env(cls):
         for attempt in range(1, 6):
             try:
@@ -132,6 +136,18 @@ def test_the_suite_catches_an_adapter_with_an_unknown_drop_semantics(warehouse_a
     with pytest.raises(AssertionError, match="tombstone"):
         StartupConformance().test_declares_a_drop_semantics(
             warehouse_address, _from_env_of(_UndeclaredDropSemanticsWarehouse, monkeypatch)
+        )
+
+
+def test_the_suite_catches_a_login_variable_that_required_env_does_not_lead_to(warehouse_address, monkeypatch):
+    class _OtherWords(_RetryingWarehouse):
+        @classmethod
+        def required_env(cls):
+            return ["REFERENCEHOST"]
+
+    with pytest.raises(AssertionError, match=r"the login takes \['REFERENCE_HOST', 'REFERENCE_PORT'\]"):
+        StartupConformance().test_required_env_leads_to_every_variable_of_the_login(
+            warehouse_address, _from_env_of(_OtherWords, monkeypatch)
         )
 
 

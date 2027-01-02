@@ -80,6 +80,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependent,
     Dependents,
     DependentsRemoval,
+    EmptyReads,
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
@@ -307,6 +308,48 @@ def _merge_statement(
     return statement + f" WHEN NOT MATCHED THEN INSERT ({col_list}) VALUES ({values})"
 
 
+# A type as Trino names it in the description of an answer: ``decimal(10,2)``,
+# ``varchar(3)``, ``timestamp(6) with time zone``.
+_TYPE_NAME = re.compile(r"(?P<base>[a-z]+)(?:\((?P<first>\d+)(?:,\s*(?P<second>\d+))?\))?(?P<zone> with time zone)?")
+_ARROW_TYPES: "dict[str, pa.DataType]" = {
+    "boolean": pa.bool_(),
+    "tinyint": pa.int8(),
+    "smallint": pa.int16(),
+    "integer": pa.int32(),
+    "bigint": pa.int64(),
+    "real": pa.float32(),
+    "double": pa.float64(),
+    "varchar": pa.string(),
+    "char": pa.string(),
+    "varbinary": pa.binary(),
+    "date": pa.date32(),
+    "time": pa.time64("us"),
+    "timestamp": pa.timestamp("us"),
+    "timestamp with time zone": pa.timestamp("us", tz="UTC"),
+}
+
+
+def _arrow_type_of(type_name: str) -> "pa.DataType":
+    """The Arrow type of a type as Trino names it; ``null`` for one that has none here (``uuid``, ``array(...)``)."""
+    match = _TYPE_NAME.fullmatch(type_name)
+    if match is None:
+        return pa.null()
+    if match["base"] == "decimal" and match["second"] is not None:
+        return pa.decimal128(int(match["first"]), int(match["second"]))
+    return _ARROW_TYPES.get(match["base"] + (match["zone"] or ""), pa.null())
+
+
+def _ensure_unique_names(colnames: Sequence[str]) -> None:
+    """Raise ``ValueError`` naming every name that *colnames* holds twice (``SELECT 1 AS id, 2 AS id``).
+
+    Building a dict column-wise would otherwise silently drop all but the last
+    of them, corrupting the result instead of surfacing an error.
+    """
+    duplicates = {name for name in colnames if colnames.count(name) > 1}
+    if duplicates:
+        raise ValueError(f"duplicate column name(s) in SELECT result: {sorted(duplicates)!r}")
+
+
 def _arrow_table_from_rows(colnames: list[str], rows: list[Any]) -> "pa.Table":
     """Build a column-wise Arrow table from cursor description names and fetched rows.
 
@@ -319,20 +362,9 @@ def _arrow_table_from_rows(colnames: list[str], rows: list[Any]) -> "pa.Table":
     Raises
     ------
     ValueError
-        If *colnames* contains duplicates (e.g. ``SELECT 1 AS id, 2 AS id``):
-        building a dict column-wise would otherwise silently drop all but the
-        last occurrence, corrupting the result instead of surfacing an error.
+        If *colnames* contains duplicates.
     """
-    seen: set[str] = set()
-    duplicates: set[str] = set()
-    for name in colnames:
-        if name in seen:
-            duplicates.add(name)
-        seen.add(name)
-    if duplicates:
-        raise ValueError(
-            f"duplicate column name(s) in SELECT result: {sorted(duplicates)!r}"
-        )
+    _ensure_unique_names(colnames)
     if not rows:
         return pa.table({name: pa.nulls(0) for name in colnames})
     by_column = list(zip(*rows))
@@ -393,7 +425,7 @@ def _is_unreachable(exc: BaseException) -> bool:
     return False
 
 
-class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
+class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval, EmptyReads):
     """WarehouseAdapter speaking Trino (Iceberg connector) over the trino DBAPI."""
 
     drop_semantics = "late_binding"
@@ -514,8 +546,10 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
         params: "list[Any] | None" = None,
         *,
         table: str | None = None,
-    ) -> tuple[list[Any], list[str]]:
-        """Run one statement, report it as one timed query, and return its rows and column names.
+    ) -> tuple[list[Any], list[Any]]:
+        """Run one statement, report it as one timed query, and return its rows and described columns.
+
+        A described column has its ``name`` and, as ``type_code``, its type as Trino names it.
 
         The trino DBAPI is lazy: execute() only starts the query, so the results
         must be consumed for DDL/DML to actually take effect, and the query's
@@ -535,7 +569,7 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
                     answer.rows = len(rows)
                 elif cur.rowcount >= 0:
                     answer.rows = cur.rowcount
-            return rows, [column.name for column in cur.description or ()]
+            return rows, list(cur.description or ())
         finally:
             cur.close()
 
@@ -697,8 +731,18 @@ class TrinoAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRem
 
     def fetch(self, sql: str) -> "pa.Table":
         """Execute one declared read and return the result as an Arrow table."""
-        rows, colnames = self._query("SELECT", sql)
-        return _arrow_table_from_rows(colnames, rows)
+        rows, described = self._query("SELECT", sql)
+        return _arrow_table_from_rows([column.name for column in described], rows)
+
+    def fetch_empty(self, sql: str) -> "pa.Table":
+        """The columns of one declared read with the types Trino states, and no row.
+
+        The gate and the wrap are those of :meth:`check_binds`, for the same reason.
+        """
+        ensure_single_read(sql, dialect="trino")
+        _, described = self._query("SELECT", f"SELECT * FROM (\n{sql}\n) AS __no_rows__ WHERE 1 = 0")
+        _ensure_unique_names([column.name for column in described])
+        return pa.table({column.name: pa.nulls(0, _arrow_type_of(column.type_code)) for column in described})
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
         """Names, nullability and types of ``schema.table`` from ``information_schema.columns``.

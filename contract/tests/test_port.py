@@ -182,6 +182,19 @@ def test_single_entry_point_group_and_single_discovery():
     assert {n for n in public if n.endswith("Adapter")} == {"WarehouseAdapter"}
 
 
+@pytest.mark.parametrize("required, expected", [
+    (["POSTGRES_HOST", "POSTGRES_DB"], ["POSTGRES_DB", "POSTGRES_HOST", "POSTGRES_PASSWORD"]),
+    (["PGHOST"], ["PGHOST"]),  # no first word, so PGPASSWORD must be required too
+    (["PGHOST", "PGPASSWORD"], ["PGHOST", "PGPASSWORD"]),
+    ([], []),
+])
+def test_the_variables_of_a_login_are_the_required_ones_and_those_with_the_same_first_word(required, expected):
+    from continuo_engine_contract.port import login_variables
+
+    names = ["PATH", "PGHOST", "PGPASSWORD", "POSTGRESQL_X", "POSTGRES_DB", "POSTGRES_HOST", "POSTGRES_PASSWORD"]
+    assert login_variables(required, names) == expected
+
+
 def test_ensure_table_signature_declares_config_keyword_only():
     """The port itself declares the physical-layout config parameter.
 

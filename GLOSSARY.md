@@ -44,7 +44,7 @@ Any job this runtime carries out against the warehouse for continuo: a validatio
 _Avoid_: Validation op (for a job that checks no candidate release)
 
 **Validation op**:
-A warehouse op that checks a candidate release's nodes in its candidate schema: creating or dropping the schema, building a node's empty table in it, checking that a node's query binds, or the seed check of a changed seed.
+A warehouse op that checks a candidate release's nodes in its candidate schema: creating or dropping the schema, building a node's empty table in it, checking that a node's query binds, asking a Python node's script which types it gives, or the seed check of a changed seed.
 _Avoid_: Validation (on its own), leg (a leg is a whole part of the release check)
 
 ### Engines

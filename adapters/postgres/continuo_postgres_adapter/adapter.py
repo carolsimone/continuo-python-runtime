@@ -51,6 +51,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     AppendCapable,
     DependentsIntrospection,
     Dependents,
+    EmptyReads,
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
@@ -433,6 +434,55 @@ def _on_conflict(columns: Sequence[str], primary_key: Sequence[str]) -> "pg_sql.
     return pg_sql.SQL("ON CONFLICT ({}) DO UPDATE SET {}").format(target, assignments)
 
 
+# The Arrow type of a read's column by the OID of its type, which the server sends
+# with every answer. A domain arrives as the type it is made of.
+_ARROW_TYPES: dict[int, pa.DataType] = {
+    16: pa.bool_(),
+    17: pa.binary(),
+    18: pa.string(),  # "char"
+    19: pa.string(),  # name
+    20: pa.int64(),
+    21: pa.int16(),
+    23: pa.int32(),
+    25: pa.string(),  # text
+    700: pa.float32(),
+    701: pa.float64(),
+    1042: pa.string(),  # character(n)
+    1043: pa.string(),  # character varying
+    1082: pa.date32(),
+    1083: pa.time64("us"),
+    1114: pa.timestamp("us"),
+    1184: pa.timestamp("us", tz="UTC"),
+}
+_NUMERIC_OID = 1700
+
+
+def _arrow_type_of(column: Any) -> "pa.DataType":
+    """The Arrow type of one column of ``cursor.description``; ``null`` when there is none.
+
+    A calculated ``numeric`` has no precision and no scale on postgres, which
+    means "no limit", and Arrow has no number without one. Arrow's 38 digits are
+    the other limit: postgres takes 1,000, and a scale below 0 or above the precision.
+    """
+    if column.type_code == _NUMERIC_OID:
+        precision, scale = column.precision, column.scale
+        if precision is None or scale is None or not 0 <= scale <= precision <= 38:
+            return pa.null()
+        return pa.decimal128(precision, scale)
+    return _ARROW_TYPES.get(column.type_code, pa.null())
+
+
+def _ensure_unique_names(colnames: Sequence[str]) -> None:
+    """Raise ``ValueError`` naming every name that *colnames* holds twice (``SELECT 1 AS id, 2 AS id``).
+
+    Building a dict column-wise would otherwise silently drop all but the last
+    of them, corrupting the result instead of surfacing an error.
+    """
+    duplicates = {name for name in colnames if colnames.count(name) > 1}
+    if duplicates:
+        raise ValueError(f"duplicate column name(s) in SELECT result: {sorted(duplicates)!r}")
+
+
 def _arrow_table_from_rows(colnames: list[str], rows: list[tuple[Any, ...]]) -> "pa.Table":
     """Build a column-wise Arrow table from cursor description names and fetched rows.
 
@@ -445,20 +495,9 @@ def _arrow_table_from_rows(colnames: list[str], rows: list[tuple[Any, ...]]) -> 
     Raises
     ------
     ValueError
-        If *colnames* contains duplicates (e.g. ``SELECT 1 AS id, 2 AS id``):
-        building a dict column-wise would otherwise silently drop all but the
-        last occurrence, corrupting the result instead of surfacing an error.
+        If *colnames* contains duplicates.
     """
-    seen: set[str] = set()
-    duplicates: set[str] = set()
-    for name in colnames:
-        if name in seen:
-            duplicates.add(name)
-        seen.add(name)
-    if duplicates:
-        raise ValueError(
-            f"duplicate column name(s) in SELECT result: {sorted(duplicates)!r}"
-        )
+    _ensure_unique_names(colnames)
     if not rows:
         return pa.table({name: pa.nulls(0) for name in colnames})
     by_column = list(zip(*rows))
@@ -530,7 +569,7 @@ class _TimedCursor:
             self.table = table
 
 
-class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection):
+class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsIntrospection, EmptyReads):
     """WarehouseAdapter speaking postgres over a psycopg2 connection."""
 
     drop_semantics = "cascade"
@@ -805,6 +844,25 @@ class PostgresAdapter(WarehouseAdapter, AppendCapable, UpsertCapable, Dependents
                 self._conn.rollback()
                 raise
         return table
+
+    def fetch_empty(self, sql: str) -> "pa.Table":
+        """The columns of one declared read with the types the server states, and no row.
+
+        The server describes the columns of every answer, an empty one too. The
+        gate and the wrap are those of :meth:`check_binds`, for the same reason.
+        """
+        ensure_single_read(sql, dialect="postgres")
+        inner = sql.strip().rstrip(";").strip()
+        with self._cursor(declared_read=True) as cur:
+            try:
+                cur.execute(f"SELECT * FROM (\n{inner}\n) AS __no_rows__ WHERE 1 = 0")
+                described = list(cur.description or ())
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        _ensure_unique_names([column.name for column in described])
+        return pa.table({column.name: pa.nulls(0, _arrow_type_of(column)) for column in described})
 
     def table_columns(self, schema: str, table: str) -> list[LiveColumn]:
         """Names, nullability and types of ``schema.table``, as this role sees them.

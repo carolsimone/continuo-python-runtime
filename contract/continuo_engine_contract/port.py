@@ -20,6 +20,8 @@ declares a capability must implement all of it to be instantiated.
 a drop of a table would destroy or leave reading a missing table.
 ``DependentsRemoval`` extends it for a ``late_binding`` engine: it drops the
 listed objects an operator acknowledged, which such an engine's drop leaves.
+``EmptyReads`` is one more: it tells the columns and types of a read without a row,
+so a release check can run a Python node's script before any data is there.
 
 Every adapter also declares ``drop_semantics``: what dropping a table does to
 the objects that read it. It decides the rules continuo applies to a seed's
@@ -34,7 +36,7 @@ discovery — not configuration — selects the adapter.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -85,7 +87,14 @@ class WarehouseAdapter(ABC):
     @classmethod
     @abstractmethod
     def required_env(cls) -> list[str]:
-        """Names of env vars that must be non-empty before connecting."""
+        """Names of env vars that must be non-empty before connecting.
+
+        Any other variable :meth:`from_env` signs in with, such as a password that
+        may be empty, starts with the first word of one of these, as
+        ``POSTGRES_PASSWORD`` does beside ``POSTGRES_HOST``. The runtime takes all
+        of them (:func:`login_variables`) out of the environment before it runs a
+        team's script without the warehouse's login. ``StartupConformance`` checks it.
+        """
 
     @classmethod
     @abstractmethod
@@ -319,6 +328,42 @@ class TableIntrospection(ABC):
         """
 
 
+class EmptyReads(ABC):
+    """An engine that tells the columns and types a declared read gives, without a row.
+
+    :meth:`WarehouseAdapter.fetch` may take a column's type from the values it
+    got, so a read that matched no row may give columns without a type. This
+    capability asks the engine instead. ``EmptyReadsConformance`` in
+    ``continuo_engine_contract.testing.conformance`` holds the cases every
+    engine must meet.
+    """
+
+    @abstractmethod
+    def fetch_empty(self, sql: str) -> "pyarrow.Table":
+        """An Arrow table with the columns of one declared read, their types, and no row.
+
+        No row of the tables *sql* reads is scanned or returned. The names and
+        their order are those :meth:`WarehouseAdapter.fetch` gives, and a name
+        that is there twice raises ``ValueError`` as it does there. Each type is
+        the one the engine states for the column, never a guess:
+
+        * a whole number as the integer of its size (``INTEGER`` is ``int32``,
+          ``BIGINT`` is ``int64``), and a floating point number as ``float32``
+          or ``float64``;
+        * a number with a precision and a scale as ``decimal128`` with both;
+        * text of every kind as a string, without its length, which Arrow has no
+          place for;
+        * a date as ``date32``, and a timestamp with or without a time zone as it is.
+
+        A column whose type the engine states without a size (a calculated
+        ``numeric`` on postgres), or that Arrow or the adapter has no type for,
+        has Arrow's ``null`` type: the caller reads it as "not known".
+
+        *sql* is a single read query, established as :meth:`check_binds
+        <WarehouseAdapter.check_binds>` does, and it can end in a ``--`` comment.
+        """
+
+
 class AppendCapable(TableIntrospection):
     """An engine that can add rows to a table and keep the rows already there.
 
@@ -489,6 +534,18 @@ class DependentsRemoval(DependentsIntrospection):
         Engine-specific. Raises when the object cannot be dropped, including an
         object of a kind this engine does not drop. Drops nothing else.
         """
+
+
+def login_variables(required: Iterable[str], names: Iterable[str]) -> list[str]:
+    """Those of *names* that an adapter whose ``required_env`` is *required* signs in with.
+
+    They are the required ones and every one with the same first word, up to the
+    first ``_``: all of ``POSTGRES_*`` for ``POSTGRES_HOST``. A required name without a
+    ``_`` (``PGHOST``) stands for itself alone.
+    """
+    required = set(required)
+    words = tuple(name.split("_", 1)[0] + "_" for name in required if "_" in name)
+    return [name for name in names if name in required or name.startswith(words)]
 
 
 def discover_adapter() -> tuple[str, type[WarehouseAdapter]]:

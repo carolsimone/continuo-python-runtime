@@ -8,6 +8,7 @@ import os
 import uuid
 
 import psycopg2
+import pyarrow as pa
 import pytest
 
 from continuo_engine_contract.testing.conformance import (
@@ -20,6 +21,7 @@ from continuo_engine_contract.testing.conformance import (
     ConformanceBase,
     DependentsConformance,
     EmptyBuildConformance,
+    EmptyReadsConformance,
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
@@ -90,6 +92,28 @@ class TestPostgresQueryTiming(QueryTimingConformance):
 
 class TestPostgresIntrospection(IntrospectionConformance):
     pass
+
+
+class TestPostgresEmptyReads(EmptyReadsConformance):
+    @pytest.mark.parametrize("value, expected", [
+        ("1::numeric(10,2) * 2", pa.null()),  # a calculated number has no size, which means no limit
+        ("1::numeric(1000,2)", pa.null()),
+        ("gen_random_uuid()", pa.null()),
+        ("'{}'::jsonb", pa.null()),
+        ("ARRAY[1, 2]", pa.null()),
+        ("1::smallint", pa.int16()),
+        ("1::real", pa.float32()),
+        ("now()", pa.timestamp("us", tz="UTC")),
+        ("'x'::information_schema.sql_identifier", pa.string()),  # a domain is the type it is made of
+    ])
+    def test_a_type_of_postgres_alone(self, adapter, value, expected):
+        assert adapter.fetch_empty(f"SELECT {value} AS c").schema.field("c").type == expected
+
+    def test_a_column_that_rounds_to_hundreds_has_no_arrow_type(self, adapter, schema):
+        adapter.ensure_schema(schema)
+        with adapter._conn.cursor() as cur:
+            cur.execute(f'CREATE TABLE "{schema}".rounded (c numeric(3,-2))')
+        assert adapter.fetch_empty(f'SELECT c FROM "{schema}".rounded').schema.field("c").type == pa.null()
 
 
 class TestPostgresLoad(LoadConformance):

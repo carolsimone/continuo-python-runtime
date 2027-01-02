@@ -1,7 +1,7 @@
 """SQL type parsing and Arrow type mapping.
 
 Parses SQL type strings into a canonical representation and provides mapping
-to PyArrow types for schema generation.
+to PyArrow types for schema generation, and back.
 """
 
 from __future__ import annotations
@@ -142,3 +142,31 @@ def arrow_type(t: SqlType) -> pa.DataType:
         return pa.bool_()
     else:
         raise ValueError(f"unknown SQL type base: {t.base}")
+
+
+def contract_type(t: pa.DataType) -> str | None:
+    """The type a contract names for an Arrow type, or None when it has no name for it.
+
+    The smallest one that holds every value: a contract has no whole number
+    below ``INTEGER`` and no floating point number but ``DOUBLE PRECISION``. Arrow
+    keeps no length with a text, so every text is ``TEXT``.
+    """
+    if pa.types.is_dictionary(t):
+        return contract_type(t.value_type)
+    if pa.types.is_boolean(t):
+        return "BOOLEAN"
+    if pa.types.is_signed_integer(t):
+        return "BIGINT" if t.bit_width > 32 else "INTEGER"
+    if pa.types.is_unsigned_integer(t):
+        return {8: "INTEGER", 16: "INTEGER", 32: "BIGINT"}.get(t.bit_width)
+    if pa.types.is_floating(t):
+        return "DOUBLE PRECISION"
+    if pa.types.is_decimal(t):
+        return f"NUMERIC({t.precision},{t.scale})" if 0 <= t.scale <= t.precision <= 38 else None
+    if pa.types.is_string(t) or pa.types.is_large_string(t) or pa.types.is_string_view(t):
+        return "TEXT"
+    if pa.types.is_date(t):
+        return "DATE"
+    if pa.types.is_timestamp(t) and t.tz is None:
+        return "TIMESTAMP"
+    return None

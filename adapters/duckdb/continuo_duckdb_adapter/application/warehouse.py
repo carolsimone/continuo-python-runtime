@@ -17,6 +17,7 @@ from continuo_engine_contract.port import (  # type: ignore[import-untyped]
     Dependent,
     Dependents,
     DependentsRemoval,
+    EmptyReads,
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
@@ -59,7 +60,14 @@ def _columns(raw: list[dict]) -> list[ColumnDefinition]:
     return [ColumnDefinition.from_mapping(entry) for entry in raw]
 
 
-class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
+def _ensure_unique_names(names: Sequence[str]) -> None:
+    """Raise ``ValueError`` naming every column name that *names* holds twice."""
+    duplicates = {name for name in names if names.count(name) > 1}
+    if duplicates:
+        raise ValueError(f"duplicate column name(s) in SELECT result: {sorted(duplicates)!r}")
+
+
+class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval, EmptyReads):
     """WarehouseAdapter implemented over a LakeGateway."""
 
     drop_semantics = "late_binding"
@@ -161,14 +169,17 @@ class LakeWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRe
         (single-read parse gate, then a bind check).
         """
         data = self._gateway.fetch_arrow(sql)
-        seen: set[str] = set()
-        duplicates: set[str] = set()
-        for name in data.schema.names:
-            if name in seen:
-                duplicates.add(name)
-            seen.add(name)
-        if duplicates:
-            raise ValueError(f"duplicate column name(s) in SELECT result: {sorted(duplicates)!r}")
+        _ensure_unique_names(data.schema.names)
+        return data
+
+    def fetch_empty(self, sql: str) -> "pa.Table":
+        """The columns of one declared read with DuckDB's own Arrow types, and no row.
+
+        Gated as :meth:`check_binds` is: DuckDB runs every statement of a text it is given.
+        """
+        ensure_single_read(sql, dialect="duckdb")
+        data = self._gateway.fetch_arrow_empty(sql)
+        _ensure_unique_names(data.schema.names)
         return data
 
     @classmethod

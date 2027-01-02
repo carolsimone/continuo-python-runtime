@@ -87,6 +87,10 @@ class LakeGateway(ABC):
     def fetch_arrow(self, sql: str) -> "pyarrow.Table": ...
 
     @abstractmethod
+    def fetch_arrow_empty(self, sql: str) -> "pyarrow.Table":
+        """The columns of one read, with their names and types, and no row; scans no data."""
+
+    @abstractmethod
     def insert_arrow(self, table: QualifiedTable, data: "pyarrow.Table") -> None:
         """Append *data* in its own column order."""
 

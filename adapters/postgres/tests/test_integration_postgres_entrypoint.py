@@ -27,6 +27,7 @@ import psycopg2
 import pytest
 
 from continuo_engine_contract import result
+from continuo_postgres_adapter.adapter import PostgresAdapter
 from continuo_python_runtime.contract.loader import load_contract_dir
 from continuo_python_runtime.hash_inputs import gather_hash_inputs
 from continuo_python_runtime.hashing import hash_parts
@@ -287,3 +288,54 @@ def test_a_run_writes_one_span_per_query_into_continuos_folder(tmp_path: Path, e
         (f"ALTER {t}", None), ("COMMIT", None),
     ]
     assert "select id" not in next((tmp_path / "node-telemetry").iterdir()).read_text().lower()
+
+
+# A script in the two styles a team writes: whole columns, and plain Python numbers.
+_SCRIPT_OF_TWO_STYLES = """import pyarrow as pa
+
+def run(ctx):
+    t = ctx.read("orders")
+    return pa.table({
+        "amount": t["amount"],
+        "total": t.group_by("code").aggregate([("amount", "sum")])["amount_sum"],
+        "twice": t["twice"],
+        "twice_total": t.group_by("code").aggregate([("twice", "sum")])["twice_sum"],
+        "plain": [amount * 2 for amount in t["amount"].to_pylist()],
+    })
+"""
+
+
+def test_script_types_tells_what_a_script_gives_on_the_candidate_table(tmp_path: Path, estate, write_contract):
+    """Production's column is still DECIMAL(3,0), the candidate's is DECIMAL(10,0): the script's type follows the candidate."""
+    s, _ = estate
+    adapter = PostgresAdapter(_connect())
+    candidate = f"_candidate_{uuid.uuid4().hex[:10]}"
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "t.py").write_text(_SCRIPT_OF_TWO_STYLES)
+    write_contract(
+        tmp_path / "contracts",
+        schema=s, table="t", owner="m", schedule="daily", criticality="SECONDARY", script="scripts/t.py",
+        reads={"orders": f"select code, amount, amount * 2 as twice from {s}.orders"},
+        output_columns=[{"name": name, "type": "NUMERIC(3,0)"} for name in ("amount", "total", "twice", "twice_total", "plain")],
+    )
+    columns = [{"name": "code", "type": "VARCHAR(5)", "nullable": True}]
+    try:
+        for schema, size in ((s, "DECIMAL(3,0)"), (candidate, "DECIMAL(10,0)")):
+            adapter.ensure_schema(schema)
+            adapter.ensure_table(schema, "orders", [*columns, {"name": "amount", "type": size, "nullable": True}], config={})
+        proc = _entrypoint("validation-op", {
+            "VALIDATION_OP": "script_types", "DBT_TARGET_SCHEMA": candidate, "NODE_ID": f"python-node.svc.{s}.t",
+            "CANDIDATE_TABLES": json.dumps([[s, "orders"]]), "CONTRACT_DIR": str(tmp_path / "contracts"),
+        })
+        block = _block(proc)
+        assert proc.returncode == 0, proc.stderr
+        assert {c["name"]: c["data_type"] for c in block["columns"]} == {
+            "amount": "NUMERIC(10,0)", "total": "NUMERIC(38,0)", "twice": None, "twice_total": None, "plain": None}
+        # postgres states no size for a calculated numeric, and the sum of it is no whole number.
+        assert block["columns"][3]["reason"].endswith("no type with a size for orders.twice")
+        assert block["columns"][4]["reason"] == "the script gives no type with no rows"
+        with pytest.raises(LookupError):
+            adapter.table_columns(candidate, "t")
+    finally:
+        adapter.drop_schema(candidate)
+        adapter.close()

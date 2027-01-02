@@ -18,6 +18,7 @@ from continuo_engine_contract.port import (
     Dependent,
     Dependents,
     DependentsRemoval,
+    EmptyReads,
     LiveColumn,
     UpsertCapable,
     WarehouseAdapter,
@@ -31,6 +32,7 @@ from continuo_engine_contract.testing.conformance import (
     DependentsConformance,
     DependentsRemovalConformance,
     EmptyBuildConformance,
+    EmptyReadsConformance,
     IntrospectionConformance,
     LoadConformance,
     QueryTimingConformance,
@@ -41,7 +43,21 @@ from continuo_engine_contract.types import validate_column_type
 from continuo_engine_contract.views import ensure_view_queries, views_to_create_again
 
 
-class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval):
+# What a read of a column is in Arrow, by the contract's name of its type without its size.
+_MEMORY_ARROW = {
+    "INTEGER": pa.int32(), "BIGINT": pa.int64(), "DOUBLE PRECISION": pa.float64(), "VARCHAR": pa.string(),
+    "CHAR": pa.string(), "TEXT": pa.string(), "TIMESTAMP": pa.timestamp("us"), "DATE": pa.date32(), "BOOLEAN": pa.bool_(),
+}
+
+
+def _memory_arrow_type(declared):
+    base, _, size = declared.partition("(")
+    if base in ("NUMERIC", "DECIMAL"):
+        return pa.decimal128(*(int(part) for part in size.rstrip(")").split(",")))
+    return _MEMORY_ARROW[base]
+
+
+class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, DependentsRemoval, EmptyReads):
     """A reference adapter over Python lists: NOT NULL enforced, every write all-or-nothing."""
 
     drop_semantics = "late_binding"
@@ -107,6 +123,21 @@ class _MemoryWarehouse(WarehouseAdapter, AppendCapable, UpsertCapable, Dependent
 
     def fetch(self, sql):
         raise AssertionError("the memory adapter is read through read_rows, never fetch")
+
+    def fetch_empty(self, sql):
+        """The columns of a ``SELECT`` of columns of one table, the only read the suite sends."""
+        ensure_single_read(sql, dialect="postgres")
+        query = sqlglot.parse_one(sql, read="postgres")
+        ref = query.find(exp.Table)
+        source = {column["name"]: column["type"] for column in self.tables[(ref.db, ref.name)]["columns"]}
+        read = [(column.alias_or_name, column.find(exp.Column).name) for column in query.selects]
+        names = [name for name, _ in read]
+        if len(set(names)) != len(names):
+            raise ValueError(f"duplicate column names: {names}")
+        missing = [column for _, column in read if column not in source]
+        if missing:
+            raise ValueError(f"no column {missing}")
+        return pa.table({name: pa.nulls(0, _memory_arrow_type(source[column])) for name, column in read})
 
     def ensure_table(self, schema, table, columns, *, config, primary_key=()):
         self.tables.setdefault(
@@ -248,6 +279,36 @@ class TestMemoryEmptyBuild(_ReadsMemory, EmptyBuildConformance):
 
 class TestMemoryIntrospection(_ReadsMemory, IntrospectionConformance):
     pass
+
+
+class TestMemoryEmptyReads(_ReadsMemory, EmptyReadsConformance):
+    pass
+
+
+class _UntypedEmptyReadsWarehouse(_MemoryWarehouse):
+    """Gives the columns of a read without their types, as a type taken from the values of no row."""
+
+    def fetch_empty(self, sql):
+        return pa.table({name: pa.nulls(0) for name in super().fetch_empty(sql).column_names})
+
+
+class _UnsizedNumberWarehouse(_MemoryWarehouse):
+    """Gives every number the largest size, whatever the size of its column."""
+
+    def fetch_empty(self, sql):
+        data = super().fetch_empty(sql)
+        return pa.table({
+            field.name: pa.nulls(0, pa.decimal128(38, 9) if pa.types.is_decimal(field.type) else field.type)
+            for field in data.schema
+        })
+
+
+@pytest.mark.parametrize(
+    "broken, declared", [(_UntypedEmptyReadsWarehouse, "DATE"), (_UnsizedNumberWarehouse, "NUMERIC(12,2)")]
+)
+def test_the_suite_catches_an_empty_read_with_a_wrong_type(broken, declared):
+    with pytest.raises(AssertionError, match="has the Arrow type"):
+        TestMemoryEmptyReads().test_fetch_empty_gives_the_type_of_a_column(broken(), "conf", declared)
 
 
 class TestMemoryLoad(_ReadsMemory, LoadConformance):

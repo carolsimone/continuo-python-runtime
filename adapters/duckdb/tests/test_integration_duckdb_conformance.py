@@ -6,6 +6,7 @@ startup case puts the catalog behind the refusing port.
 Run the stack first:
     docker compose -f tests/smoke/duckdb-stack/docker-compose.yml up -d --wait
 """
+import pyarrow as pa
 import pytest
 
 from continuo_engine_contract.testing.conformance import (
@@ -63,7 +64,15 @@ class TestDuckDBIntrospection(IntrospectionConformance):
 
 
 class TestDuckDBEmptyReads(EmptyReadsConformance):
-    pass
+    @pytest.mark.parametrize("value, expected", [
+        ("1::DECIMAL(10,2) * 2", pa.decimal128(18, 2)),
+        ("sum(1)", pa.decimal128(38, 0)),  # DuckDB sums whole numbers as HUGEINT
+        ("1::SMALLINT", pa.int16()),
+        ("1::FLOAT", pa.float32()),
+        ("[1, 2]", pa.list_(pa.field("l", pa.int32()))),
+    ])
+    def test_a_type_of_duckdb_alone(self, adapter, value, expected):
+        assert adapter.fetch_empty(f"SELECT {value} AS c").schema.field("c").type == expected
 
 
 class TestDuckDBLoad(LoadConformance):

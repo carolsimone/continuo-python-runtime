@@ -6,6 +6,7 @@ Run the stack first:
 import os
 import uuid
 
+import pyarrow as pa
 import pytest
 
 import trino
@@ -94,7 +95,19 @@ class TestTrinoIntrospection(IntrospectionConformance):
 
 
 class TestTrinoEmptyReads(EmptyReadsConformance):
-    pass
+    @pytest.mark.parametrize("value, expected", [
+        ("DECIMAL '99999999.99' * 2", pa.decimal128(20, 2)),
+        ("uuid()", pa.null()),
+        ("json '{}'", pa.null()),
+        ("ARRAY[1, 2]", pa.null()),
+        ("CAST(ROW(1, 'a') AS ROW(x integer, y varchar))", pa.null()),
+        ("SMALLINT '1'", pa.int16()),
+        ("REAL '1'", pa.float32()),
+        ("TIMESTAMP '2026-01-01 10:00:00.123456 UTC'", pa.timestamp("us", tz="UTC")),
+        ("'a fixed text'", pa.string()),
+    ])
+    def test_a_type_of_trino_alone(self, adapter, value, expected):
+        assert adapter.fetch_empty(f"SELECT {value} AS c").schema.field("c").type == expected
 
 
 class TestTrinoLoad(LoadConformance):

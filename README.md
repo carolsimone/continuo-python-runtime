@@ -696,8 +696,10 @@ them.
 schema. Every op that takes `DBT_TARGET_SCHEMA` (`ensure_schema`, `drop_schema`,
 `build_from_sql`, `build_from_prod`, `build_from_columns`, `check_binds`, which
 creates the schema before its EXPLAIN, `check_seed`, which reads a seed's
-table there and writes nothing, and the three
-[steps around a team's own dbt](#the-steps-around-a-teams-own-dbt)) refuses any other name, with exit 2 and an
+table there and writes nothing, the three
+[steps around a team's own dbt](#the-steps-around-a-teams-own-dbt), and
+[`script_types`](#script_types), which asks for column types there and writes
+nothing) refuses any other name, with exit 2 and an
 `error` block, before it reads any other input or looks for an adapter. A
 candidate schema's name is `_candidate_` followed by one or more ASCII letters,
 digits or underscores, the names continuo gives the schemas of a release check:
@@ -944,6 +946,19 @@ for a text, and a fixed day and time.
 | a Python list of `Decimal`, or pandas with its own types for a decimal column | not known: a list with no rows has no type |
 | `sum(rows) / len(rows)`, `max(rows)`, `rows[0]` | not known: the script fails on no rows |
 
+Both runs can agree and still be wrong, when neither type comes from the column. Such a type
+is "not known" too:
+
+| The script gives | Both runs say | A run with data gives | Why |
+|---|---|---|---|
+| `Decimal(sum(quantities))` | `NUMERIC(1,0)`, for 0 and for 1 | `NUMERIC(5,0)`, for 91200 | Arrow gives a plain `Decimal` the size of its own value |
+| the sum of the paid amounts, in plain Python | `BIGINT`, for the 0 that a sum starts with | `NUMERIC(10,2)` | the made-up order is not paid, so it does not change the number |
+| twice a column that the warehouse states no type with a size for, such as a calculated `numeric` on postgres | `BIGINT` | a `NUMERIC` | Arrow and polars take a column without a type for a whole number |
+
+For the last one, such a column is a number in the run with no rows and has no type in the
+other run, so nothing calculated from it agrees. The rule of the second one also hides some
+right types, such as the one of a number that is always 3.
+
 **A script that fails here is no failure of the op.** Its columns are "not known", with the
 error's first line. A run with data is not affected.
 
@@ -960,6 +975,8 @@ length. The op does not compare anything with the contract.
 
 The connection is closed before the script runs, and the adapter's variables (`POSTGRES_*`,
 `TRINO_*`, `DUCKDB_*`) are out of the environment while it does, so a script cannot write into the warehouse from here.
+For another adapter these are the variables it requires and all with the same first word
+([`required_env`](contract/README.md)).
 What a script does elsewhere, such as in a file, it does here too, twice.
 
 | Situation | `reason` | exit | `message` |

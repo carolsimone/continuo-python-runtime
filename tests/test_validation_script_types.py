@@ -19,8 +19,8 @@ ORDERS = pa.schema([
     ("amount", pa.decimal128(10, 2)),
     ("code", pa.string()),
     ("created_at", pa.timestamp("us")),
-    ("unsized", pa.null()),
 ])
+UNSIZED = pa.schema([*ORDERS, ("unsized", pa.null())])  # with a calculated numeric on postgres
 
 
 def _no_rows(columns):
@@ -115,7 +115,6 @@ def test_a_sum_in_plain_python_is_not_known_because_the_runs_disagree(ask):
 
 @pytest.mark.parametrize("expression, reason", [
     ("[v * 2 for v in t['amount'].to_pylist()]", "the script gives no type with no rows"),
-    ("t['unsized']", "the script gives no type with no rows"),
     ("[sum(t['amount'].to_pylist()) / len(t)]", "the script failed with no rows: run() raised"),
     ("[max(t['amount'].to_pylist())]", "the script failed with no rows: run() raised ValueError"),
     ("[t['amount'].to_pylist()[0]]", "the script failed with no rows: run() raised IndexError"),
@@ -128,6 +127,98 @@ def test_what_a_script_cannot_say_is_not_known_and_no_failure(ask, expression, r
     assert columns["total"]["reason"].startswith(reason)
 
 
+PAID = "(r['amount'] for r in t.to_pylist() if r['code'] == 'paid')"  # the made-up row's code is x
+
+
+@pytest.mark.parametrize("expression", [
+    "[Decimal(sum(t['id'].to_pylist()))]",
+    "[sum((Decimal(v) for v in t['id'].to_pylist()), Decimal(0))]",
+    "[Decimal(len(t))]",
+    f"[sum({PAID}, Decimal('0.00'))]",
+    "[Decimal(sum(t['id'].to_pylist())), Decimal('12.5')]",
+])
+def test_a_size_arrow_took_from_a_plain_decimal_is_not_known(ask, expression):
+    # Arrow makes the column as wide as its values: 0 and 1 are both NUMERIC(1,0), and 91200 is not.
+    _, columns, _ = ask(f"from decimal import Decimal\n{ARROW}    return pa.table({{'total': {expression}}})\n")
+    assert columns["total"]["data_type"] is None
+    assert columns["total"]["reason"].startswith("the size of NUMERIC(")
+    assert columns["total"]["reason"].endswith("is only the one of the value the script gives with no rows")
+
+
+@pytest.mark.parametrize("result", [
+    f"pa.table({{'total': [sum({PAID})]}})",
+    f"pa.table({{'total': [max({PAID}, default=0.0)]}})",
+    f"pl.DataFrame({{'total': [sum({PAID}, Decimal(0))]}})",
+    "pd.DataFrame({'total': [t.to_pandas().query(\"code == 'paid'\")['amount'].sum()]})",
+    "pd.DataFrame({'total': [t.to_pandas().query(\"code == 'paid'\")['amount'].mean()]})",  # NaN
+    f"pa.table({{'total': [float('nan') if not list({PAID}) else 1.5]}})",
+    "pd.DataFrame({'total': [t.to_pandas()['unsized'].sum()]})",  # the made-up row has no value there
+])
+def test_a_number_the_made_up_row_does_not_reach_is_not_known(ask, result):
+    # With a paid order the total is a NUMERIC; both runs give only what the script starts with.
+    body = f"from decimal import Decimal\nimport pandas as pd\nimport polars as pl\n{ARROW}    return {result}\n"
+    _, columns, _ = ask(body, cls=_warehouse(UNSIZED))
+    assert columns["total"] == {"name": "total", "data_type": None, "reason": (
+        "the made-up row does not change this number, which may be only what the script starts with")}
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("[len(t)]", "BIGINT"),
+    ("[sum(t['id'].to_pylist())]", "BIGINT"),
+    ("['all orders']", "TEXT"),
+    ("[any(v > 5 for v in t['id'].to_pylist())]", "BOOLEAN"),
+    ("pa.array([sum(t['amount'].to_pylist())], pa.decimal128(14, 2))", "NUMERIC(14,2)"),
+    ("pa.array([pc.sum(t.filter(pc.equal(t['code'], 'paid'))['amount'])])", "NUMERIC(38,2)"),
+])
+def test_one_row_of_totals_has_the_types_the_script_really_gives(ask, expression, expected):
+    _, columns, _ = ask(f"{ARROW}    return pa.table({{'total': {expression}}})\n")
+    assert columns["total"] == {"name": "total", "data_type": expected, "reason": ""}
+
+
+@pytest.mark.parametrize("result", [
+    "pa.table({'total': pc.multiply(t['unsized'], 2)})",
+    "pa.table({'total': pc.add(t['unsized'], t['amount'])})",
+    "pa.table({'total': pc.if_else(pc.equal(t['code'], 'x'), t['unsized'], 0)})",
+    "pa.table({'total': t.group_by('code').aggregate([('unsized', 'sum')])['unsized_sum']})",
+    "pa.table({'total': t.group_by('code').aggregate([('unsized', 'mean')])['unsized_mean']})",
+    "pl.from_arrow(t).select((pl.col('unsized') * 2).alias('total'))",
+    "pl.from_arrow(t).select(pl.col('unsized').fill_null(0).alias('total'))",
+    "pd.DataFrame({'total': t.to_pandas(types_mapper=pd.ArrowDtype)['unsized'] * 2})",
+    "pa.table({'total': [sum(t['unsized'].to_pylist()), 0]})",  # fails on the made-up row: 0 + None
+])
+def test_a_type_calculated_from_a_column_of_no_known_type_is_not_known(ask, result):
+    # Arrow and polars take a column without a type for a whole number: twice a numeric would be a BIGINT.
+    body = f"import pandas as pd\nimport polars as pl\n{ARROW}    return {result}\n"
+    code, columns, _ = ask(body, cls=_warehouse(UNSIZED))
+    assert (code, columns["total"]["data_type"]) == (0, None)
+    assert columns["total"]["reason"].endswith(
+        "; it can be because the warehouse states no type with a size for orders.unsized")
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("t['amount']", "NUMERIC(10,2)"),
+    ("pc.cast(t['unsized'], pa.decimal128(12, 2))", "NUMERIC(12,2)"),
+    ("pc.cast(t['unsized'], pa.float64())", "DOUBLE PRECISION"),
+    ("pc.is_null(t['unsized'])", "BOOLEAN"),
+])
+def test_a_column_of_no_known_type_leaves_the_others_known(ask, expression, expected):
+    body = f"{ARROW}    return pa.table({{'total': {expression}, 'unsized': t['unsized']}})\n"
+    _, columns, _ = ask(body, cls=_warehouse(UNSIZED))
+    assert columns["total"] == {"name": "total", "data_type": expected, "reason": ""}
+    assert columns["unsized"]["reason"] == "the script gives no type with one made-up row"
+
+
+@pytest.mark.parametrize("result", [
+    "pl.from_arrow(t).group_by('code').agg(pl.col('amount').sum().alias('total'), pl.col('id').max().alias('most'))",
+    "t.to_pandas(types_mapper=pd.ArrowDtype).groupby('code', as_index=False)[['amount', 'id']].agg({'amount': 'sum', 'id': 'max'})"
+    ".rename(columns={'amount': 'total', 'id': 'most'})",
+])
+def test_polars_and_pandas_with_arrow_types_give_their_types(ask, result):
+    _, columns, _ = ask(f"import pandas as pd\nimport polars as pl\n{ARROW}    return {result}\n", columns=("total", "most", "code"))
+    assert {name: entry["data_type"] for name, entry in columns.items()} == {
+        "total": "NUMERIC(38,2)", "most": "INTEGER", "code": "TEXT"}
+
+
 def test_a_script_that_fails_on_the_made_up_row_alone_is_not_known(ask):
     body = f"{ARROW}    if len(t): raise RuntimeError('no such code: x')\n    return pa.table({{'total': t['amount']}})\n"
     _, columns, _ = ask(body)
@@ -136,15 +227,24 @@ def test_a_script_that_fails_on_the_made_up_row_alone_is_not_known(ask):
     )
 
 
-@pytest.mark.parametrize("body", [
-    "import sys\n\ndef run(ctx):\n    sys.exit(3)\n",
-    "import nothing_of_that_name\n\ndef run(ctx):\n    return None\n",
-    "def run(ctx):\n    return 'no table'\n",
+@pytest.mark.parametrize("body, error", [
+    ("import sys\n\ndef run(ctx):\n    sys.exit(3)\n", "SystemExit: 3"),
+    ("import nothing_of_that_name\n\ndef run(ctx):\n    return None\n", "script import failed: No module named"),
+    ("def run(ctx):\n    return 'no table'\n", "run() returned str"),
+    # A panic of polars is no Exception, in run and at the import alike.
+    ("import polars as pl\n\ndef run(ctx):\n    raise pl.exceptions.PanicException('index out of bounds')\n",
+     "PanicException: index out of bounds"),
+    ("import polars as pl\n\nraise pl.exceptions.PanicException('at import')\n", "PanicException: at import"),
 ])
-def test_a_script_that_ends_the_process_or_gives_no_table_still_ends_in_a_block(ask, body):
+def test_a_script_that_ends_the_process_or_gives_no_table_still_ends_in_a_block(ask, body, error):
     code, columns, _ = ask(body)
     assert code == 0
-    assert columns["total"]["reason"].startswith("the script failed with no rows: ")
+    assert columns["total"]["reason"].startswith(f"the script failed with no rows: {error}")
+
+
+def test_an_operator_who_interrupts_the_op_stops_it(ask):
+    with pytest.raises(KeyboardInterrupt):
+        ask("def run(ctx):\n    raise KeyboardInterrupt\n")
 
 
 def test_the_contracts_columns_come_first_then_the_ones_it_lacks(ask):
@@ -164,14 +264,18 @@ def test_each_read_is_asked_once_on_the_candidate_tables(ask):
     assert cls.asked[1] == "select * from raw.rates"
 
 
-def test_the_script_runs_without_the_warehouses_login(ask):
-    # The password is optional to the adapter, so it does not name it as required.
+@pytest.mark.parametrize("required", [("WH_HOST",), ("WHHOST", "WHPASSWORD")])
+def test_the_script_runs_without_the_warehouses_login(ask, monkeypatch, required):
+    # WH_PASSWORD is optional to the first adapter, so it does not name it as required.
+    monkeypatch.setenv("WHHOST", "warehouse")
+    monkeypatch.setenv("WHPASSWORD", "secret")
+    monkeypatch.setenv("WHO_ELSE", "the team's own")
     body = ("import os\nimport pyarrow as pa\n\ndef run(ctx):\n"
-            "    left = [name for name in os.environ if name.startswith('WH_')] or ['nothing']\n"
-            "    return pa.table({name: pa.array([1]) for name in left})\n")
-    _, columns, _ = ask(body)
-    assert list(columns) == ["total", "nothing"]
-    assert (os.environ["WH_HOST"], os.environ["WH_PASSWORD"]) == ("warehouse", "secret")
+            "    return pa.table({name: pa.array(['x']) for name in os.environ if name.startswith('WH')})\n")
+    _, columns, _ = ask(body, cls=_warehouse(required_env=required), env={"WHHOST": "warehouse", "WHPASSWORD": "secret"})
+    left = {"WHHOST", "WHPASSWORD"} if required == ("WH_HOST",) else {"WH_HOST", "WH_PASSWORD"}
+    assert set(columns) == {"total", "WHO_ELSE", *left}
+    assert (os.environ["WH_PASSWORD"], os.environ["WHPASSWORD"]) == ("secret", "secret")
 
 
 @pytest.mark.parametrize("files, imported", [

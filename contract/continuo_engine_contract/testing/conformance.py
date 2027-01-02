@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import os
 import socket
 import threading
 import time
@@ -59,6 +60,7 @@ from continuo_engine_contract.port import (
     DROP_SEMANTICS,
     Dependents,
     DependentsIntrospection,
+    login_variables,
 )
 from continuo_engine_contract.queries import (
     OTHER,
@@ -233,7 +235,8 @@ class StartupConformance:
         ``from_env`` opens a connection to).
     ``adapter_from_env``
         A callable ``(host, port) -> adapter`` that points the engine's
-        connection env at *host*:*port* and returns ``from_env()``.
+        connection env at *host*:*port* and returns ``from_env()``. It sets every
+        variable the login needs, a password included.
     """
 
     def test_from_env_waits_out_a_warehouse_that_refuses_at_first(
@@ -258,6 +261,19 @@ class StartupConformance:
             raise AssertionError(
                 f"{type(adapter).__name__}.drop_semantics is {declared!r}, "
                 f"expected one of {sorted(DROP_SEMANTICS)}"
+            )
+
+    def test_required_env_leads_to_every_variable_of_the_login(self, warehouse_address, adapter_from_env):
+        before = dict(os.environ)
+        adapter = adapter_from_env(*warehouse_address)
+        adapter.close()
+        given = [name for name, value in os.environ.items() if before.get(name) != value]
+        required = type(adapter).required_env()
+        stray = sorted(set(given) - set(login_variables(required, given)))
+        if stray:
+            raise AssertionError(
+                f"the login takes {stray}, which {type(adapter).__name__}.required_env() {sorted(required)} "
+                "neither names nor shares the first word with"
             )
 
 

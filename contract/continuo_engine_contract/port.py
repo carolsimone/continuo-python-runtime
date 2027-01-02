@@ -36,7 +36,7 @@ discovery — not configuration — selects the adapter.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -87,7 +87,14 @@ class WarehouseAdapter(ABC):
     @classmethod
     @abstractmethod
     def required_env(cls) -> list[str]:
-        """Names of env vars that must be non-empty before connecting."""
+        """Names of env vars that must be non-empty before connecting.
+
+        Any other variable :meth:`from_env` signs in with, such as a password that
+        may be empty, starts with the first word of one of these, as
+        ``POSTGRES_PASSWORD`` does beside ``POSTGRES_HOST``. The runtime takes all
+        of them (:func:`login_variables`) out of the environment before it runs a
+        team's script without the warehouse's login. ``StartupConformance`` checks it.
+        """
 
     @classmethod
     @abstractmethod
@@ -527,6 +534,18 @@ class DependentsRemoval(DependentsIntrospection):
         Engine-specific. Raises when the object cannot be dropped, including an
         object of a kind this engine does not drop. Drops nothing else.
         """
+
+
+def login_variables(required: Iterable[str], names: Iterable[str]) -> list[str]:
+    """Those of *names* that an adapter whose ``required_env`` is *required* signs in with.
+
+    They are the required ones and every one with the same first word, up to the
+    first ``_``: all of ``POSTGRES_*`` for ``POSTGRES_HOST``. A required name without a
+    ``_`` (``PGHOST``) stands for itself alone.
+    """
+    required = set(required)
+    words = tuple(name.split("_", 1)[0] + "_" for name in required if "_" in name)
+    return [name for name in names if name in required or name.startswith(words)]
 
 
 def discover_adapter() -> tuple[str, type[WarehouseAdapter]]:

@@ -32,6 +32,25 @@ leaves no partial change. `fetch()` executes a single
 read and commits (or rolls back on error), never leaving an open transaction
 dangling.
 
+## The types of a read without a row
+
+`PostgresAdapter` is an `EmptyReads`: `fetch_empty(sql)` gives the columns of a read as an Arrow
+table of 0 rows, each with the type the server states for it. It wraps the read in
+`SELECT * FROM (...) WHERE 1 = 0`, so no row is read. `fetch()` takes the types from the values
+instead, so for a read that matched no row it gives columns without a type.
+
+| Column | Arrow type |
+|---|---|
+| a whole or floating point number, `boolean`, `date`, `time`, `bytea` | the one of the same kind and size |
+| `numeric(p,s)` with at most 38 digits and a scale from 0 to `p` | `decimal128(p, s)` |
+| a calculated `numeric` (`amount * 2`, `sum(amount)`), or any other without a size | `null`: postgres states no size, which means no limit |
+| `text`, `character varying`, `character`, `name` | `string`, without the length |
+| `timestamp`, `timestamp with time zone` | microseconds, the second one in UTC |
+| a domain | the one of the type it is made of |
+| `uuid`, `json`, `jsonb`, `interval`, an array, an enum and every other type | `null` |
+
+`null` means "not known" to the caller, the runtime's `script_types` op.
+
 ## A load builds a new table
 
 `load()` replaces the table of a `replace` node in one transaction, always `READ COMMITTED`:

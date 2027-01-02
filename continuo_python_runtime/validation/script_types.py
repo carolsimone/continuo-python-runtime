@@ -8,10 +8,20 @@ says nothing about the script. This op asks the script itself:
 2. It points each declared read at the candidate tables of ``CANDIDATE_TABLES`` in
    ``DBT_TARGET_SCHEMA`` and asks the warehouse for the read's columns and types,
    without a row (``EmptyReads.fetch_empty``).
-3. It runs the script **twice** on that: with no rows, and with one made-up row
-   (:func:`made_up_row`). A type counts only when both results agree on it. One
-   run is not enough: ``sum([])`` is the whole number 0 in Python, whatever the
-   column holds.
+3. It runs the script **twice** on that: with no rows (:func:`no_rows`), and with one
+   made-up row (:func:`made_up_row`). A type counts only when both results agree on
+   it. One run is not enough: ``sum([])`` is the whole number 0 in Python, whatever
+   the column holds.
+
+Both runs can agree and still be wrong, when neither type comes from the column.
+Such a type is "not known" too:
+
+* A column the warehouse states no type for has another type in each run, so nothing
+  calculated from it agrees.
+* A plain ``Decimal`` gets its size from its own value: 0 and 1 are both
+  ``NUMERIC(1,0)``, and a real sum is larger.
+* A number that the made-up row does not change can be what the script starts with:
+  the 0 of a sum over the paid orders, when the made-up order is not paid.
 
 The op tells facts only. It does not compare them with the contract, and it
 writes nothing: the connection is closed before the script runs, and the
@@ -37,7 +47,6 @@ import datetime
 import logging
 import os
 import sys
-from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -45,7 +54,11 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa  # type: ignore[import-untyped]
-from continuo_engine_contract.port import EmptyReads, discover_adapter  # type: ignore[import-untyped]
+from continuo_engine_contract.port import (  # type: ignore[import-untyped]
+    EmptyReads,
+    discover_adapter,
+    login_variables,
+)
 
 from continuo_python_runtime.content_check import check_image_contract
 from continuo_python_runtime.context import RunContext
@@ -73,6 +86,11 @@ _OP = "script_types"
 # The two runs, in the words of a reason.
 _NO_ROWS, _ONE_ROW = "with no rows", "with one made-up row"
 
+# What a column of no known type is in the run with no rows. Most often it is a
+# calculated number, and nearly all its digits are after the point, so a sum or a
+# product with a column of a known size still gets a size that shows it.
+_STAND_IN = pa.decimal128(10, 9)
+
 _DAY = datetime.date(2026, 1, 1)
 _TEN_O_CLOCK = datetime.time(10)
 # One value for each kind of Arrow type, the same for every warehouse. A decimal
@@ -93,6 +111,16 @@ _VALUES: tuple[tuple[Callable[[pa.DataType], bool], Callable[[pa.DataType], Any]
         lambda t: datetime.datetime.combine(_DAY, _TEN_O_CLOCK, datetime.timezone.utc if t.tz else None),
     ),
 )
+
+
+def no_rows(columns: pa.Table) -> pa.Table:
+    """A table of the same columns with no rows, where a column of no known type is a number.
+
+    In :func:`made_up_row` such a column has no type, and Arrow and polars then
+    calculate with it as with a whole number. In the same shape in both runs, twice
+    a calculated ``numeric`` of postgres would be a ``BIGINT``.
+    """
+    return pa.table({f.name: pa.nulls(0, _STAND_IN if pa.types.is_null(f.type) else f.type) for f in columns.schema})
 
 
 def made_up_row(columns: pa.Table) -> pa.Table:
@@ -129,11 +157,14 @@ def _script_types(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
         env, discover, EmptyReads, lambda adapter: {name: _columns_of(adapter, name, sql) for name, sql in reads.items()}
     )
     with _without_login(adapter_cls.required_env()):
-        no_rows = _ask(node, app_root, empty, _NO_ROWS)
-        one_row = _ask(node, app_root, {name: made_up_row(table) for name, table in empty.items()}, _ONE_ROW)
+        none = _ask(node, app_root, {name: no_rows(table) for name, table in empty.items()}, _NO_ROWS)
+        one = _ask(node, app_root, {name: made_up_row(table) for name, table in empty.items()}, _ONE_ROW)
     declared = [column.name for column in node.output_columns]
-    others = [name for name in dict.fromkeys([*no_rows.types, *one_row.types]) if name not in declared]
-    return {"columns": [_agreed(name, no_rows, one_row) for name in [*declared, *others]]}
+    given = dict.fromkeys([*none.table.column_names, *one.table.column_names])
+    untyped = [f"{name}.{f.name}" for name, table in empty.items() for f in table.schema if pa.types.is_null(f.type)]
+    return {"columns": [
+        _agreed(name, none, one, untyped) for name in [*declared, *(name for name in given if name not in declared)]
+    ]}
 
 
 def _node(env: Mapping[str, str]) -> tuple[Node, Path]:
@@ -175,26 +206,26 @@ class _Given:
 
 @dataclass(frozen=True)
 class _Answer:
-    """What the script gave in one run: the type of each column, or why it gave nothing."""
+    """What the script gave in one run: its result, or why there is none."""
 
     run: str
-    types: Mapping[str, pa.DataType] = field(default_factory=dict)
+    table: pa.Table = field(default_factory=lambda: pa.table({}))
     error: str = ""
-    # How often each name is there. A run refuses a result that has a name twice.
-    times: Mapping[str, int] = field(default_factory=dict)
 
     def unknown(self, name: str) -> str:
         """Why this run alone leaves the type of *name* open, or ``""`` when it names one."""
         if self.error:
             return f"the script failed {self.run}: {self.error}"
-        if name not in self.types:
+        times = self.table.column_names.count(name)
+        if times == 0:
             return f"the script does not give this column {self.run}"
-        if self.times[name] > 1:
-            return f"the script gives this column {self.times[name]} times {self.run}"
-        if pa.types.is_null(self.types[name]):
+        if times > 1:  # a run with data refuses such a result
+            return f"the script gives this column {times} times {self.run}"
+        given = self.table.schema.field(name).type
+        if pa.types.is_null(given):
             return f"the script gives no type {self.run}"
-        if contract_type(self.types[name]) is None:
-            return f"a contract has no type for {self.types[name]}"
+        if contract_type(given) is None:
+            return f"a contract has no type for {given}"
         return ""
 
 
@@ -210,36 +241,56 @@ def _ask(node: Node, app_root: Path, inputs: Mapping[str, pa.Table], run: str) -
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 module = load_script(node, app_root)
-            schema = execute_script(module, context).schema
+            return _Answer(run, table=execute_script(module, context))
         except ContractError as exc:
             raise InputError(exc.sentinel_message()) from exc
-        except (Exception, SystemExit) as exc:
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # sys.exit and a panic of polars are no Exception
             logger.info("the script of %s failed %s", node.relation, run, exc_info=True)
-            return _Answer(run, error=first_line(exc))
-    return _Answer(run, types={column.name: column.type for column in schema}, times=Counter(schema.names))
+            line = first_line(exc)
+            return _Answer(run, error=line if isinstance(exc, Exception) else f"{type(exc).__name__}: {line}")
 
 
-def _agreed(name: str, no_rows: _Answer, one_row: _Answer) -> dict[str, Any]:
-    """One entry of the block: the type both runs give, or why it is not known."""
-    reason = no_rows.unknown(name) or one_row.unknown(name)
-    if reason:
-        return {"name": name, "data_type": None, "reason": reason}
-    empty, filled = contract_type(no_rows.types[name]), contract_type(one_row.types[name])
-    if empty != filled:
-        return {"name": name, "data_type": None, "reason": f"{empty} {_NO_ROWS}, {filled} {_ONE_ROW}"}
-    return {"name": name, "data_type": empty, "reason": ""}
+def _agreed(name: str, none: _Answer, one: _Answer, untyped: list[str]) -> dict[str, Any]:
+    """One entry of the block: the type both runs give, or why it is not known.
+
+    *untyped* names the input columns of no known type. They can be the cause
+    when the runs differ or one of them fails.
+    """
+    cause = f"; it can be because the warehouse states no type with a size for {', '.join(untyped)}" if untyped else ""
+    data_type, reason = None, none.unknown(name) or one.unknown(name)
+    if none.error or one.error:
+        reason += cause
+    elif not reason:
+        empty, filled = none.table.column(name), one.table.column(name)
+        data_type, other = contract_type(empty.type), contract_type(filled.type)
+        reason = f"{data_type} {_NO_ROWS}, {other} {_ONE_ROW}{cause}" if data_type != other else _doubt(empty, filled)
+    return {"name": name, "data_type": None if reason else data_type, "reason": reason}
+
+
+def _doubt(empty: pa.ChunkedArray, filled: pa.ChunkedArray) -> str:
+    """Why a number's type can be wrong although both runs give it, or ``""``.
+
+    *empty* is the column with no rows in the input, *filled* with the made-up row.
+    Only a value that is there without any input can mislead: it is the script's own.
+    """
+    values, t = empty.to_pylist(), empty.type
+    if pa.types.is_decimal(t) and pa.array(values).type == t:
+        return f"the size of {contract_type(t)} is only the one of the value the script gives {_NO_ROWS}"
+    # pandas writes "no average" as a float without a value, whatever the column is.
+    own = bool(values) if pa.types.is_floating(t) else any(value is not None for value in values)
+    is_number = pa.types.is_integer(t) or pa.types.is_floating(t) or pa.types.is_decimal(t)
+    # Compared as text, where a NaN equals a NaN.
+    if is_number and own and str(values) == str(filled.to_pylist()):
+        return "the made-up row does not change this number, which may be only what the script starts with"
+    return ""
 
 
 @contextlib.contextmanager
 def _without_login(required_names: list[str]) -> Iterator[None]:
-    """Take the variables the adapter signs in with out of the process's environment.
-
-    An adapter names only the ones it cannot do without, and its password may be
-    none of them (``POSTGRES_PASSWORD``), so every variable with the first word of
-    a required one goes: all of ``POSTGRES_*``.
-    """
-    words = tuple({name.split("_", 1)[0] + "_" for name in required_names})
-    taken = {name: os.environ.pop(name) for name in list(os.environ) if name.startswith(words)}
+    """Take the variables the adapter signs in with out of the process's environment."""
+    taken = {name: os.environ.pop(name) for name in login_variables(required_names, list(os.environ))}
     try:
         yield
     finally:

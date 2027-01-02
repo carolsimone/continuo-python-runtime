@@ -299,6 +299,7 @@ def run(ctx):
         "amount": t["amount"],
         "total": t.group_by("code").aggregate([("amount", "sum")])["amount_sum"],
         "twice": t["twice"],
+        "twice_total": t.group_by("code").aggregate([("twice", "sum")])["twice_sum"],
         "plain": [amount * 2 for amount in t["amount"].to_pylist()],
     })
 """
@@ -315,7 +316,7 @@ def test_script_types_tells_what_a_script_gives_on_the_candidate_table(tmp_path:
         tmp_path / "contracts",
         schema=s, table="t", owner="m", schedule="daily", criticality="SECONDARY", script="scripts/t.py",
         reads={"orders": f"select code, amount, amount * 2 as twice from {s}.orders"},
-        output_columns=[{"name": name, "type": "NUMERIC(3,0)"} for name in ("amount", "total", "twice", "plain")],
+        output_columns=[{"name": name, "type": "NUMERIC(3,0)"} for name in ("amount", "total", "twice", "twice_total", "plain")],
     )
     columns = [{"name": "code", "type": "VARCHAR(5)", "nullable": True}]
     try:
@@ -329,8 +330,10 @@ def test_script_types_tells_what_a_script_gives_on_the_candidate_table(tmp_path:
         block = _block(proc)
         assert proc.returncode == 0, proc.stderr
         assert {c["name"]: c["data_type"] for c in block["columns"]} == {
-            "amount": "NUMERIC(10,0)", "total": "NUMERIC(38,0)", "twice": None, "plain": None}
-        assert block["columns"][3]["reason"] == "the script gives no type with no rows"
+            "amount": "NUMERIC(10,0)", "total": "NUMERIC(38,0)", "twice": None, "twice_total": None, "plain": None}
+        # postgres states no size for a calculated numeric, and the sum of it is no whole number.
+        assert block["columns"][3]["reason"].endswith("no type with a size for orders.twice")
+        assert block["columns"][4]["reason"] == "the script gives no type with no rows"
         with pytest.raises(LookupError):
             adapter.table_columns(candidate, "t")
     finally:

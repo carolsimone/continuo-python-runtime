@@ -179,56 +179,10 @@ def test_returned_schema_restores_declared_nullability():
     assert out.schema.field("email").nullable is True
 
 
-# --- Finding 2: pandas duck-typed DataFrame must be detected before the
-# __arrow_c_stream__ branch, since pandas 3.x DataFrames implement both. ---
+def test_to_arrow_leaves_the_index_of_a_pandas_frame_out():
+    """A pandas frame is an ``__arrow_c_stream__`` object too, and that way its index would be one more column."""
+    import pandas as pd
 
-
-def test_to_arrow_prefers_pandas_branch_over_arrow_c_stream(monkeypatch):
-    """Simulates a pandas-3.x-like object exposing both a pandas duck-type
-    fingerprint and __arrow_c_stream__ (as real pandas 3.x DataFrames do).
-    pandas itself is not installed in this venv, so a fake 'pandas' module is
-    injected into sys.modules to make the lazy `import pandas` succeed, and
-    `pyarrow.Table.from_pandas` is mocked so we don't need a real DataFrame.
-    This verifies the duck-typed pandas branch is tried *before* the generic
-    __arrow_c_stream__ branch, per the ordering fix for Finding 2 -- the
-    fake object's __arrow_c_stream__ must never be invoked.
-    """
-    import sys
-    from unittest import mock
-
-    calls = []
-
-    class FakeDataFrame:
-        def __arrow_c_stream__(self, requested_schema=None):
-            calls.append("arrow_c_stream")
-            raise AssertionError(
-                "generic __arrow_c_stream__ branch must not run for pandas-like objects"
-            )
-
-    FakeDataFrame.__module__ = "pandas.core.frame"
-    FakeDataFrame.__qualname__ = "DataFrame"
-    FakeDataFrame.__name__ = "DataFrame"
-
-    obj = FakeDataFrame()
-
-    fake_pandas_module = mock.MagicMock()
-    monkeypatch.setitem(sys.modules, "pandas", fake_pandas_module)
-
-    sentinel_table = _t(id=[1])
-    from_pandas_mock = mock.Mock(return_value=sentinel_table)
-
-    # pyarrow.Table is a Cython extension type: its attributes can't be
-    # patched directly (immutable type), so rebind the module-level `Table`
-    # name on the `pyarrow` package to a stand-in class instead. `to_arrow`
-    # still does `isinstance(obj, pa.Table)` first, which correctly
-    # evaluates to False for our fake pandas object against this stand-in.
-    class FakeTable:
-        from_pandas = staticmethod(from_pandas_mock)
-
-    monkeypatch.setattr(pa, "Table", FakeTable)
-
-    result = to_arrow(obj)
-
-    from_pandas_mock.assert_called_once_with(obj, preserve_index=False)
-    assert result is sentinel_table
-    assert calls == []
+    frame = pd.DataFrame({"id": [1, 1, 2], "amount": [1.0, 2.0, 3.0]}).groupby("id").sum()
+    assert pa.table(frame).column_names == ["amount", "id"]
+    assert to_arrow(frame).to_pydict() == {"amount": [3.0, 3.0]}

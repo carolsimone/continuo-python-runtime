@@ -30,7 +30,8 @@ with `continuo-engine-contract[testing]`.
 
 - Every adapter MUST satisfy the engine contract, declare a `drop_semantics`,
   and pass `StartupConformance` (`from_env` waits out a warehouse that refuses
-  connections at first, and `drop_semantics` is declared), `EmptyBuildConformance`
+  connections at first, `drop_semantics` is declared, and `required_env` leads to
+  every variable of the login), `EmptyBuildConformance`
   (`build_empty_from_sql` takes SQL that ends in a comment), `CheckBindsConformance`
   (`check_binds` takes one read query and nothing else, and a last `;` where
   `fetch` does), `LoadConformance`

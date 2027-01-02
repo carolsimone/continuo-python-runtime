@@ -91,6 +91,23 @@ regex) admits spellings Trino does not recognize as type names: `TEXT`,
 rejected anything injection-shaped. Every other grammar token is valid Trino DDL
 unchanged.
 
+## The types of a read without a row
+
+`TrinoAdapter` is an `EmptyReads`: `fetch_empty(sql)` gives the columns of a read as an Arrow
+table of 0 rows, each with the type Trino states for it. It wraps the read in
+`SELECT * FROM (...) WHERE 1 = 0`, so no row is read. `fetch()` takes the types from the values
+instead, so for a read that matched no row it gives columns without a type.
+
+| Column | Arrow type |
+|---|---|
+| a whole or floating point number, `boolean`, `date`, `time`, `varbinary` | the one of the same kind and size |
+| `decimal(p,s)`, a calculated one too (Trino always states a size) | `decimal128(p, s)` |
+| `varchar`, `char`, with or without a length | `string`, without the length |
+| `timestamp(n)`, `timestamp(n) with time zone` | microseconds, the second one in UTC |
+| `uuid`, `json`, `array`, `map`, `row`, an interval and every other type | `null` |
+
+`null` means "not known" to the caller, the runtime's `script_types` op.
+
 ## Dependents of a table
 
 Trino declares `drop_semantics = "late_binding"`: a drop of a table destroys

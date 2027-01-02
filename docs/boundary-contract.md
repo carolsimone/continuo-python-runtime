@@ -742,6 +742,11 @@ executor runs it as a Kubernetes Job:
   code do not change these spans, with one exception: OpenTelemetry cannot be
   imported when `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` holds a value other than a
   non-negative integer, and the run then logs a warning and writes no telemetry.
+- **Types of a script**: continuo also runs `continuo-runtime validation-op` in this
+  image, with `VALIDATION_OP=script_types`, to ask a `python-node`'s script which columns and
+  types it gives. The script then runs twice, on an input with no rows and on one made-up
+  row, with no login to the warehouse; an error it raises there fails nothing. The README's
+  `script_types` section has the inputs and the block.
 - **Packages**: `continuo-runtime packages` prints every distribution
   installed in the image as one JSON object, `{normalised name: version}`,
   sorted by name, and nothing else on stdout. `pack --image` runs it to fill

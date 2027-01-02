@@ -4,9 +4,9 @@
 :class:`CheckBindsConformance` and :class:`LoadConformance`, which every adapter runs,
 :class:`QueryTimingConformance`, for an adapter that times its
 queries, plus one test class per
-capability (:class:`IntrospectionConformance`, :class:`AppendConformance`,
-:class:`UpsertConformance`, :class:`DependentsConformance` and
-:class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
+capability (:class:`IntrospectionConformance`, :class:`EmptyReadsConformance`,
+:class:`AppendConformance`, :class:`UpsertConformance`, :class:`DependentsConformance`
+and :class:`DependentsRemovalConformance`). An adapter's integration suite subclasses
 ``StartupConformance``, ``EmptyBuildConformance``, ``CheckBindsConformance``, ``LoadConformance``,
 ``QueryTimingConformance`` when
 it reports its queries through :func:`continuo_engine_contract.queries.timed_query`,
@@ -44,7 +44,7 @@ import socket
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -508,6 +508,81 @@ class IntrospectionConformance(ConformanceBase):
 
 def _column(name: str, type_: str, nullable: bool = True) -> dict[str, Any]:
     return {"name": name, "type": type_, "nullable": nullable}
+
+
+# Every type a contract can name, and what a read of such a column is in Arrow.
+# A timestamp is checked without its unit, which each engine chooses.
+EMPTY_READ_TYPES: dict[str, Callable[[Any], bool]] = {
+    "INTEGER": pa.types.is_int32,
+    "BIGINT": pa.types.is_int64,
+    "DOUBLE PRECISION": pa.types.is_float64,
+    "NUMERIC(12,2)": lambda t: t == pa.decimal128(12, 2),
+    "NUMERIC(38,10)": lambda t: t == pa.decimal128(38, 10),
+    "DECIMAL(3,0)": lambda t: t == pa.decimal128(3, 0),
+    "VARCHAR(10)": lambda t: pa.types.is_string(t) or pa.types.is_large_string(t),
+    "CHAR(3)": lambda t: pa.types.is_string(t) or pa.types.is_large_string(t),
+    "TEXT": lambda t: pa.types.is_string(t) or pa.types.is_large_string(t),
+    "TIMESTAMP": lambda t: pa.types.is_timestamp(t) and t.tz is None,
+    "DATE": pa.types.is_date32,
+    "BOOLEAN": pa.types.is_boolean,
+}
+
+
+class EmptyReadsConformance(ConformanceBase):
+    """For an adapter that is an ``EmptyReads``."""
+
+    def _ref(self, schema: str, table: str) -> str:
+        return f"{quote(schema)}.{quote(table)}"
+
+    def _loaded(self, adapter: Any, schema: str) -> str:
+        """A table of ``COLUMNS`` with one row, as a reference for a read."""
+        rows = [(1, "Zürich", 10)]
+        adapter.load(schema, "conf_source", table_of(ARROW, rows), columns=COLUMNS, config={})
+        return self._ref(schema, "conf_source")
+
+    @pytest.mark.parametrize("declared", sorted(EMPTY_READ_TYPES))
+    def test_fetch_empty_gives_the_type_of_a_column(self, adapter, schema, declared):
+        table = self.new_table(adapter, schema, [_column("c", declared)])
+        data = adapter.fetch_empty(f"SELECT {quote('c')} FROM {self._ref(schema, table)}")
+        got = data.schema.field("c").type
+        if not EMPTY_READ_TYPES[declared](got):
+            raise AssertionError(f"a read of a {declared} column has the Arrow type {got}")
+
+    def test_fetch_empty_gives_no_row_of_a_table_that_holds_rows(self, adapter, schema):
+        source = self._loaded(adapter, schema)
+        data = adapter.fetch_empty(f"SELECT {quote('id')}, {quote('name')} FROM {source}")
+        if data.num_rows != 0 or data.column_names != ["id", "name"]:
+            raise AssertionError(f"fetch_empty gave {data.num_rows} rows of {data.column_names}")
+
+    def test_fetch_empty_takes_sql_that_ends_in_a_line_comment(self, adapter, schema):
+        source = self._loaded(adapter, schema)
+        data = adapter.fetch_empty(f"SELECT {quote('id')}\nFROM {source} -- the last line")
+        if data.column_names != ["id"]:
+            raise AssertionError(f"fetch_empty gave the columns {data.column_names}")
+
+    def test_fetch_empty_keeps_the_names_as_the_read_writes_them(self, adapter, schema):
+        source = self._loaded(adapter, schema)
+        names = list(AWKWARD_NAMES)
+        select = ", ".join(f"{quote('id')} AS {quote(name)}" for name in names)
+        data = adapter.fetch_empty(f"SELECT {select} FROM {source}")
+        if data.column_names != names:
+            raise AssertionError(f"fetch_empty gave the columns {data.column_names}, expected {names}")
+
+    def test_fetch_empty_refuses_a_name_that_is_there_twice(self, adapter, schema):
+        source = self._loaded(adapter, schema)
+        with pytest.raises(ValueError, match="duplicate"):
+            adapter.fetch_empty(f"SELECT {quote('id')}, {quote('score')} AS {quote('id')} FROM {source}")
+
+    def test_fetch_empty_of_a_missing_column_raises(self, adapter, schema):
+        source = self._loaded(adapter, schema)
+        with pytest.raises(Exception, match="missing_column"):
+            adapter.fetch_empty(f"SELECT {quote('missing_column')} FROM {source}")
+
+    def test_fetch_empty_refuses_two_statements(self, adapter, schema):
+        source = self._loaded(adapter, schema)
+        with pytest.raises(ValueError):
+            adapter.fetch_empty(f"SELECT 1) AS x; DROP TABLE {source}; SELECT * FROM (SELECT 1")
+        self.expect_rows(adapter, schema, "conf_source", NAMES, [(1, "Zürich", 10)])
 
 
 def _money(precision: int, scale: int, *values: str | None) -> Any:

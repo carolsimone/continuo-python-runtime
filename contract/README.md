@@ -5,7 +5,7 @@ validation runner alike — and every engine adapter library. Nine modules:
 
 | Module | What it holds |
 |---|---|
-| `continuo_engine_contract.port` | The `WarehouseAdapter` port — one port covering both the data plane (`fetch`/`ensure_table`/`load`) and validation (engine-specific empty-table DDL) — the opt-in write capabilities (`TableIntrospection`, `AppendCapable`, `UpsertCapable`, with `LiveColumn`), `DependentsIntrospection` (with `Dependent` and `Dependents`) and `DependentsRemoval` (with `DroppedDependents` and `FailedDrop`), the `drop_semantics` every adapter declares, plus entry-point discovery |
+| `continuo_engine_contract.port` | The `WarehouseAdapter` port — one port covering both the data plane (`fetch`/`ensure_table`/`load`) and validation (engine-specific empty-table DDL) — the opt-in write capabilities (`TableIntrospection`, `AppendCapable`, `UpsertCapable`, with `LiveColumn`), `EmptyReads`, `DependentsIntrospection` (with `Dependent` and `Dependents`) and `DependentsRemoval` (with `DroppedDependents` and `FailedDrop`), the `drop_semantics` every adapter declares, plus entry-point discovery |
 | `continuo_engine_contract.keys` | `ensure_unique_key` and `DuplicateKeyError`: the primary-key check `UpsertCapable.upsert` runs before any engine sees the rows |
 | `continuo_engine_contract.types` | The SQL column-type grammar that DDL-emitting methods validate against |
 | `continuo_engine_contract.sql` | `ensure_single_read`, the parse-backed gate `check_binds` runs before it lets a declared read near an engine |
@@ -13,7 +13,7 @@ validation runner alike — and every engine adapter library. Nine modules:
 | `continuo_engine_contract.config` | `ensure_known_keys`, the fail-closed gate `build_empty_from_columns` runs before it lets a node's physical-layout `config` block reach DDL |
 | `continuo_engine_contract.queries` | `timed_query`, the context manager an adapter wraps each query in, and `listening_to_queries`, through which the runtime hears each one twice: as a `SentQuery` (id, system, kind, table, when it was sent) and, once it ended, as a `TimedQuery` (the same, with when it was answered, rows, failed) |
 | `continuo_engine_contract.result` | The sentinel-framed result-block wire format the runner emits and the k8s-controller parses |
-| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `EmptyBuildConformance`, which every adapter runs too (`build_empty_from_sql` takes SQL that ends in a comment; fixtures `adapter` and `schema`), `CheckBindsConformance`, which every adapter runs too (`check_binds` takes one read query and nothing else, and a last `;` where `fetch` does; the same fixtures), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the owned views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of`, `catalog_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
+| `continuo_engine_contract.testing.conformance` | The pytest conformance suite that an adapter's integration tests subclass: `StartupConformance`, which every adapter runs (`from_env` waits out a warehouse that refuses connections at first and the adapter declares a `drop_semantics`; fixtures `warehouse_address` and `adapter_from_env`), `EmptyBuildConformance`, which every adapter runs too (`build_empty_from_sql` takes SQL that ends in a comment; fixtures `adapter` and `schema`), `CheckBindsConformance`, which every adapter runs too (`check_binds` takes one read query and nothing else, and a last `;` where `fetch` does; the same fixtures), `LoadConformance`, which every adapter runs too (`load` ends with exactly the table its columns describe after every kind of contract change, and creates the owned views again; fixtures `adapter` and `schema`, hooks `shape_of`, `relations_of`, `catalog_of` and `create_view_from`), `QueryTimingConformance`, for an adapter that times its queries (fixtures `adapter` and `schema`), and the capabilities' `IntrospectionConformance`, `EmptyReadsConformance`, `AppendConformance`, `UpsertConformance`, `DependentsConformance`, `DependentsRemovalConformance` (fixtures `adapter` and `schema`; the two dependents classes create views through the overridable `create_view` and `create_union_view` hooks of `ViewsConformanceBase`). Needs the `testing` extra |
 
 Each `continuo-python-runtime-<engine>` library depends on this package and
 implements the port.
@@ -119,7 +119,7 @@ Every adapter also declares the class attribute `drop_semantics`, with no
 default: `"cascade"` when dropping a table destroys the objects that read it,
 `"late_binding"` when they survive and fail on their next read. Continuo's rules
 for a seed's full refresh follow it.
-Four capability interfaces are opt-in on top of the port. An adapter that
+Five capability interfaces are opt-in on top of the port. An adapter that
 also inherits `AppendCapable` (`table_columns`, `has_rows`, `append`) or `UpsertCapable`
 (`table_columns`, `has_rows`, `_upsert`; the port's own `upsert` checks key uniqueness
 first) can run `append` / `upsert` nodes; an adapter that inherits neither
@@ -130,6 +130,9 @@ and scale, never translated), and `has_rows` whether it holds a row, reading at
 most one; both raise `LookupError` for a missing table. continuo's seed check
 (`check_seed`) reads a changed seed's candidate table through both. `ensure_table` takes an optional
 keyword-only `primary_key`, passed only for upsert nodes. An adapter that
+inherits `EmptyReads` (`fetch_empty`) tells the columns and types of a read without a row, as
+an Arrow table of 0 rows, and gives Arrow's `null` for a type the engine states no size for or
+Arrow has no place for; the runtime's `script_types` op needs it. An adapter that
 inherits `DependentsIntrospection` (`dependents`) lists every object a drop of
 a table would destroy or leave reading a missing table, at its depth, and gives
 none for a missing table or schema. A `late_binding` adapter that also inherits

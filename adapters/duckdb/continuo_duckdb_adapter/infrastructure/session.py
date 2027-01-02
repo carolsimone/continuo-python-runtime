@@ -376,6 +376,15 @@ class DuckLakeSession(LakeGateway):
             answer.rows = data.num_rows
         return data
 
+    def fetch_arrow_empty(self, sql: str) -> "pa.Table":
+        # The names come from the read itself: put inside another query, a name
+        # that is there twice gets a number (id, id_1).
+        with self._guarded(conflicts=False), timed_query("SELECT", system=_SYSTEM) as answer:
+            read = self._con.sql(sql)
+            data = read.filter("1 = 0").to_arrow_table().rename_columns(read.columns)
+            answer.rows = data.num_rows
+        return data
+
     def insert_arrow(self, table: QualifiedTable, data: "pa.Table") -> None:
         view = f"__continuo_load_{uuid.uuid4().hex}"
         with self._guarded():

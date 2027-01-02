@@ -176,7 +176,7 @@ def build_adapter() -> Any:
     return cls.from_env()
 
 
-def _execute_script(module: ModuleType, ctx: RunContext) -> Any:
+def execute_script(module: ModuleType, ctx: RunContext) -> Any:
     """Run ``module.run(ctx)`` with stdout redirected to stderr.
 
     Raises:
@@ -242,7 +242,7 @@ def _produce_from_script(
         module = load_script(node, app_root)
     ctx = RunContext(node, adapter)
     code_starts()
-    return to_arrow(_execute_script(module, ctx))
+    return to_arrow(execute_script(module, ctx))
 
 
 def _produce_from_csv(

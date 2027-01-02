@@ -95,7 +95,7 @@ sentinel markers, the framing, and the field names inside the block — is
 **frozen**. The additions are an optional `reason` key, written after
 `unique_id` only when an outcome has a machine-readable code (for example
 `image_contract_mismatch`), and the op's own keys that the `warehouse_check`, `tables_exist`,
-`check_seed`, `write_empty_sql`, `copy_if_exists`, `read_columns`, `dependents_check`, `probe_views` and
+`check_seed`, `write_empty_sql`, `copy_if_exists`, `read_columns`, `script_types`, `dependents_check`, `probe_views` and
 `drop_dependents` ops write after `reason`; a
 block without either keeps its bytes,
 and the sentinels, `schema_version` and the five standard keys do not change. Reuse
@@ -919,6 +919,56 @@ table) or `columns` (`read_columns`: a list of `{name, data_type, nullable}`).
 | the copy failed | none | 1 | `could not copy <schema>.<table>: <the driver's first line>` |
 | `read_columns` found no table or view | `table_not_built` | 1 | `the project's dbt command ended well but built no table or view <table> in the candidate schema <schema>: ...` |
 | a missing or malformed input, SQL that is not one read query, a listed table whose schema's name is not found in the SQL, a file that cannot be read or written, no adapter, an adapter with no `table_columns`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
+
+### `script_types`
+
+The table of a Python node is always created from its contract, so the table says
+nothing about the script. This op asks the script itself which columns and types it
+gives, without any data. It runs the team's script, so it runs in the **team's own
+image**, and it changes nothing in the warehouse.
+
+1. It reads the node's contract and script from the image, as a run does.
+2. It points each query of `readQueries` at the candidate tables and asks the warehouse for
+   the query's columns and types, without a row.
+3. It runs the script **twice** on that: with no rows, and with one made-up row. A type
+   counts only when both results agree on it.
+
+Two runs are needed because of plain Python: `sum([])` is the whole number 0, whatever the
+column holds. The made-up row comes from the types alone, the same for every warehouse: the
+largest value for a decimal, `1` for a whole number, `0.5` for a floating point number, `x`
+for a text, and a fixed day and time.
+
+| Script | What the op knows |
+|---|---|
+| whole columns in pyarrow or polars, or pandas with Arrow types | the type, such as `NUMERIC(38,2)` for a sum |
+| a Python list of `Decimal`, or pandas with its own types for a decimal column | not known: a list with no rows has no type |
+| `sum(rows) / len(rows)`, `max(rows)`, `rows[0]` | not known: the script fails on no rows |
+
+**A script that fails here is no failure of the op.** Its columns are "not known", with the
+error's first line. A run with data is not affected.
+
+| Variable | Meaning |
+|---|---|
+| `DBT_TARGET_SCHEMA` | the candidate schema |
+| `CANDIDATE_TABLES` | the tables to read from it, as for every op that takes a node's SQL |
+| `NODE_ID`, `CONTRACT_DIR`, `APP_ROOT`, `CONTENT_HASH` | as for a run |
+
+The block has `op` and `columns`, a list of `{name, data_type, reason}`: the contract's columns
+in their order, then any other the script gives. `data_type` is written as a contract writes it,
+or `null` when it is not known, and `reason` says why. A text is always `TEXT`: Arrow keeps no
+length. The op does not compare anything with the contract.
+
+The connection is closed before the script runs, and the adapter's variables (`POSTGRES_*`,
+`TRINO_*`, `DUCKDB_*`) are out of the environment while it does, so a script cannot write into the warehouse from here.
+What a script does elsewhere, such as in a file, it does here too, twice.
+
+| Situation | `reason` | exit | `message` |
+|---|---|---|---|
+| the op ran to its end, also when the script failed | none | 0 | empty |
+| the connection failed | `warehouse_unreachable` | 1 | `warehouse_unreachable: <the driver's first line>` |
+| a query failed, such as one that names a column that is gone | `read_failed` | 1 | `the read '<name>' failed: <the driver's first line>` |
+| the image does not hold the release's content | `image_contract_mismatch` | 1 | as for a run |
+| a missing or malformed input, a `python-api` or `python-csv` node, a query that is not one read query, no adapter, an adapter that is not an `EmptyReads`, missing adapter env, an unexpected error | none | 2 | what is wrong, or `unexpected error: ...` |
 
 ## Dependents check, view probe and dependents drop
 

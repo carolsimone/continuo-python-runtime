@@ -30,7 +30,7 @@ that is not one read query or hides the schema of a listed table, no adapter, mi
 """
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from continuo_engine_contract.port import (  # type: ignore[import-untyped]
@@ -45,57 +45,23 @@ from continuo_python_runtime.validation.candidate_sql import move_to_candidate_s
 from continuo_python_runtime.validation.warehouse_read import (
     Discover,
     InputError,
-    close_quietly,
-    discover_and_check_env,
-    emit,
+    OpFailed,
     first_line,
+    required,
+    run_node_op,
+    signed_in,
 )
 
 logger = logging.getLogger("validation_empty_run")
 
 
-class _Failed(Exception):
-    """The op ran and failed: *message*, with the block's *reason*."""
-
-    def __init__(self, message: str, reason: str = "") -> None:
-        super().__init__(message)
-        self.reason = reason
-
-
-def _required(env: Mapping[str, str], name: str) -> str:
-    if not env.get(name):
-        raise InputError(f"missing required env var {name}")
-    return env[name]
-
-
-def _run(op: str, env: Mapping[str, str], nothing: dict[str, Any], do: Callable[[], dict[str, Any]]) -> int:
-    """Run *do*, which returns the op's own keys; print the op's one block and return its exit code.
-
-    A failed op's block carries *nothing*, the keys of an op that answered nothing.
-    """
-    node_id = env.get("NODE_ID") or f"{env.get('DBT_TARGET_SCHEMA', '')}.{env.get('TABLE_NAME', '')}"
-    try:
-        fields = do()
-    except (_Failed, InputError, ValueError) as exc:
-        code, message, reason = (1, str(exc), exc.reason) if isinstance(exc, _Failed) else (2, str(exc), "")
-    except Exception as exc:
-        logger.exception("%s failed unexpectedly", op)
-        code, message, reason = 2, f"unexpected error: {first_line(exc)}", ""
-    else:
-        emit("success", "", node_id, "", {"op": op, **fields})
-        return 0
-    logger.error("%s %s: %s", op, node_id, message)
-    emit("error", message, node_id, reason, {"op": op, **nothing})
-    return code
-
-
 def run_write_empty_sql(env: Mapping[str, str], discover: Discover = discover_adapter) -> int:
     """Run ``write_empty_sql`` against *env*; print its one block and return the exit code."""
-    return _run("write_empty_sql", env, {}, lambda: _write_empty_sql(env, discover))
+    return run_node_op("write_empty_sql", env, {}, lambda: _write_empty_sql(env, discover))
 
 
 def _write_empty_sql(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
-    schema, path = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "EMPTY_SQL_PATH")
+    schema, path = required(env, "DBT_TARGET_SCHEMA"), required(env, "EMPTY_SQL_PATH")
     sql, tables = read_local_file(env, "CANDIDATE_SQL_PATH"), candidate_tables(env)
     try:
         engine, _ = discover()
@@ -115,12 +81,12 @@ def _write_empty_sql(env: Mapping[str, str], discover: Discover) -> dict[str, An
 
 def run_copy_if_exists(env: Mapping[str, str], discover: Discover = discover_adapter) -> int:
     """Run ``copy_if_exists`` against *env*; print its one block and return the exit code."""
-    return _run("copy_if_exists", env, {"copied": False}, lambda: _copy_if_exists(env, discover))
+    return run_node_op("copy_if_exists", env, {"copied": False}, lambda: _copy_if_exists(env, discover))
 
 
 def _copy_if_exists(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
-    schema, table = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "TABLE_NAME")
-    prod_schema = _required(env, "PROD_SCHEMA")
+    schema, table = required(env, "DBT_TARGET_SCHEMA"), required(env, "TABLE_NAME")
+    prod_schema = required(env, "PROD_SCHEMA")
 
     def _copy(adapter: Any) -> dict[str, Any]:
         if _columns(adapter, prod_schema, table) is None:
@@ -129,42 +95,27 @@ def _copy_if_exists(env: Mapping[str, str], discover: Discover) -> dict[str, Any
         try:
             adapter.build_empty_from_prod(schema, prod_schema, table)
         except Exception as exc:
-            raise _Failed(f"could not copy {prod_schema}.{table}: {first_line(exc)}") from exc
+            raise OpFailed(f"could not copy {prod_schema}.{table}: {first_line(exc)}") from exc
         return {"copied": True}
 
-    return _signed_in(env, discover, _copy)
+    return signed_in(env, discover, TableIntrospection, _copy)
 
 
 def run_read_columns(env: Mapping[str, str], discover: Discover = discover_adapter) -> int:
     """Run ``read_columns`` against *env*; print its one block and return the exit code."""
-    return _run("read_columns", env, {"columns": []}, lambda: _read_columns(env, discover))
+    return run_node_op("read_columns", env, {"columns": []}, lambda: _read_columns(env, discover))
 
 
 def _read_columns(env: Mapping[str, str], discover: Discover) -> dict[str, Any]:
-    schema, table = _required(env, "DBT_TARGET_SCHEMA"), _required(env, "TABLE_NAME")
-    columns = _signed_in(env, discover, lambda adapter: _columns(adapter, schema, table))
+    schema, table = required(env, "DBT_TARGET_SCHEMA"), required(env, "TABLE_NAME")
+    columns = signed_in(env, discover, TableIntrospection, lambda adapter: _columns(adapter, schema, table))
     if columns is None:
-        raise _Failed(
+        raise OpFailed(
             f"the project's dbt command ended well but built no table or view {table} in the candidate "
             f"schema {schema}: it selected no node, or gave the table another name or place",
             "table_not_built",
         )
     return {"columns": [{"name": c.name, "data_type": c.data_type, "nullable": c.nullable} for c in columns]}
-
-
-def _signed_in[T](env: Mapping[str, str], discover: Discover, do: Callable[[Any], T]) -> T:
-    """What *do* returns for an adapter signed in to the warehouse, which is closed after it."""
-    engine, adapter_cls = discover_and_check_env(env, discover)
-    if not issubclass(adapter_cls, TableIntrospection):
-        raise InputError(f"the {engine!r} adapter cannot read a table's columns (table_columns)")
-    try:
-        adapter = adapter_cls.from_env()
-    except Exception as exc:
-        raise _Failed(f"warehouse_unreachable: {first_line(exc)}", "warehouse_unreachable") from exc
-    try:
-        return do(adapter)
-    finally:
-        close_quietly(adapter)
 
 
 def _columns(adapter: TableIntrospection, schema: str, table: str) -> list[LiveColumn] | None:
@@ -174,4 +125,4 @@ def _columns(adapter: TableIntrospection, schema: str, table: str) -> list[LiveC
     except LookupError:
         return None
     except Exception as exc:
-        raise _Failed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc
+        raise OpFailed(f"could not look up {schema}.{table}: {first_line(exc)}") from exc

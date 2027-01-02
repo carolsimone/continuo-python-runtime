@@ -36,7 +36,8 @@ with `continuo-engine-contract[testing]`.
   `fetch` does), `LoadConformance`
   (`load` ends with exactly the table its columns describe) and the
   shared conformance classes for every capability it declares:
-  `IntrospectionConformance` for `TableIntrospection`, `AppendConformance` for
+  `IntrospectionConformance` for `TableIntrospection`, `EmptyReadsConformance`
+  for `EmptyReads`, `AppendConformance` for
   `AppendCapable`, `UpsertConformance` for `UpsertCapable`,
   `DependentsConformance` for `DependentsIntrospection`, and
   `DependentsRemovalConformance` for `DependentsRemoval`. Append and

@@ -617,7 +617,7 @@ def test_ensure_import_paths_is_idempotent(tmp_path):
 
 
 def test_run_node_on_csv_node_never_calls_load_script(monkeypatch, tmp_path, capsys):
-    """A python-csv node must be produced via produce_csv, not load_script/_execute_script."""
+    """A python-csv node must be produced via produce_csv, not load_script/execute_script."""
     import continuo_python_runtime.harness as harness_mod
     from continuo_python_runtime.csv_source import CsvSourceReader
 

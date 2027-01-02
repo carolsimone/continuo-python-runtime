@@ -49,6 +49,9 @@ Dispatches on ``VALIDATION_OP`` env var (default ``build_from_sql``):
   (:mod:`~continuo_python_runtime.validation.empty_run`): the node's SQL on the
   candidate tables and with no rows, written to a file with no login; an empty copy of
   a snapshot's production table; and the columns of the table dbt built.
+- ``script_types``: the columns and types a ``python-node``'s script gives, asked without
+  any data (:mod:`~continuo_python_runtime.validation.script_types`). It runs the team's
+  script, so it runs in the team's own image, and creates nothing.
 - ``drop_dependents``: after a seed's full refresh on a ``late_binding`` engine, drop each object of ``DROP_DEPENDENTS_OBJECTS`` that still
   reads it (``PROD_SCHEMA``.``TABLE_NAME``), deepest first. Needs no
   ``DBT_TARGET_SCHEMA``; on a ``cascade`` engine it drops nothing.
@@ -96,6 +99,7 @@ from continuo_python_runtime.validation import (
     drop_dependents,
     empty_run,
     probe_views,
+    script_types,
     tables_exist,
     warehouse_check,
 )
@@ -184,12 +188,14 @@ _OPS_WITHOUT_A_CANDIDATE_SCHEMA = {
     "tables_exist": tables_exist.run_tables_exist,
 }
 # The ops that read their own inputs in a candidate schema the runner has checked:
-# the seed check and the ops around a team's own dbt run on no rows.
+# the seed check, the ops around a team's own dbt run on no rows and the types a
+# Python node's script gives.
 _OPS_IN_A_CANDIDATE_SCHEMA = {
     "check_seed": check_seed.run_check_seed,
     "write_empty_sql": empty_run.run_write_empty_sql,
     "copy_if_exists": empty_run.run_copy_if_exists,
     "read_columns": empty_run.run_read_columns,
+    "script_types": script_types.run_script_types,
 }
 
 
@@ -208,7 +214,7 @@ def main() -> None:
     changed seed's table in the candidate schema and the seed check file, writes
     nothing, and exits with the code its own module's function returns, as do the
     steps around a team's own dbt (``write_empty_sql``, ``copy_if_exists``,
-    ``read_columns``). The
+    ``read_columns``) and the types of a Python node's script (``script_types``). The
     warehouse check (``warehouse_check``), the question
     which tables the warehouse holds (``tables_exist``) and the ops on a seed's
     dependents (``dependents_check``, ``probe_views``,

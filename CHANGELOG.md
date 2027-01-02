@@ -5,6 +5,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The op `script_types` (`continuo-runtime validation-op` with `VALIDATION_OP=script_types`) tells
+  which columns and types a `python-node`'s script gives, without any data: it asks the warehouse
+  for the types of the node's read queries on the candidate tables, runs the script with no rows and
+  with one made-up row, and names a type only when both results agree. It runs in the team's own
+  image, without the warehouse's login, and writes nothing. A script that fails there fails nothing:
+  its columns are "not known". continuo starts it from a version to come (continuo#1508).
+- For adapter authors: the capability `EmptyReads` with `fetch_empty(sql)`, the columns and types of a
+  read as an Arrow table of 0 rows, and `EmptyReadsConformance`, the cases every engine must meet. An
+  adapter without it works as before, and only `script_types` refuses it. The postgres, trino and
+  duckdb adapters have it.
+
 ## [0.31.0] - 2027-01-01
 
 **TL;DR**

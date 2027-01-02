@@ -69,6 +69,7 @@ class TestDuckDBEmptyReads(EmptyReadsConformance):
         ("sum(1)", pa.decimal128(38, 0)),  # DuckDB sums whole numbers as HUGEINT
         ("1::SMALLINT", pa.int16()),
         ("1::FLOAT", pa.float32()),
+        ("union_value(i := 3)", pa.sparse_union([pa.field("i", pa.int32())])),
         ("[1, 2]", pa.list_(pa.field("l", pa.int32()))),
     ])
     def test_a_type_of_duckdb_alone(self, adapter, value, expected):

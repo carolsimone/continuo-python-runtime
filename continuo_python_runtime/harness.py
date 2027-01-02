@@ -177,19 +177,24 @@ def build_adapter() -> Any:
 
 
 def execute_script(module: ModuleType, ctx: RunContext) -> Any:
-    """Run ``module.run(ctx)`` with stdout redirected to stderr.
+    """Run ``module.run(ctx)`` and return its result as Arrow, with stdout redirected to stderr.
+
+    The conversion is inside the redirect too: a result that is the script's own
+    object (``__arrow_c_stream__``) runs the script's code when it is converted.
 
     Raises:
         HarnessError: Propagated as-is (e.g. a ``ReadError`` from ``ctx.read``).
-        ScriptError: Wraps any other exception raised by user code.
+        ScriptError: Wraps any other exception raised by ``run``, or says that
+            its result is no table.
     """
     with contextlib.redirect_stdout(sys.stderr):
         try:
-            return module.run(ctx)
+            result = module.run(ctx)
         except HarnessError:
             raise
         except Exception as exc:
             raise ScriptError(f"run() raised {exc.__class__.__name__}: {exc}") from exc
+        return to_arrow(result)
 
 
 def _validate_config_early(adapter: Any, node: Node) -> None:
@@ -242,7 +247,7 @@ def _produce_from_script(
         module = load_script(node, app_root)
     ctx = RunContext(node, adapter)
     code_starts()
-    return to_arrow(execute_script(module, ctx))
+    return execute_script(module, ctx)
 
 
 def _produce_from_csv(

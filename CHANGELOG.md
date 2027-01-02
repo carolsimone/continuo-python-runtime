@@ -18,6 +18,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   adapter without it works as before, and only `script_types` refuses it. The postgres, trino and
   duckdb adapters have it.
 
+### Fixed
+
+- What a script prints while its result is turned into an Arrow table no longer reaches stdout, which
+  belongs to the run's result block. That happens when a script returns an object of its own with
+  `__arrow_c_stream__`.
+
 ## [0.31.0] - 2027-01-01
 
 **TL;DR**

@@ -37,6 +37,7 @@ import datetime
 import logging
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -46,7 +47,6 @@ from typing import Any
 import pyarrow as pa  # type: ignore[import-untyped]
 from continuo_engine_contract.port import EmptyReads, discover_adapter  # type: ignore[import-untyped]
 
-from continuo_python_runtime.conform import to_arrow
 from continuo_python_runtime.content_check import check_image_contract
 from continuo_python_runtime.context import RunContext
 from continuo_python_runtime.contract.loader import load_contract_dir
@@ -102,10 +102,14 @@ def made_up_row(columns: pa.Table) -> pa.Table:
     size for) is empty in that row.
     """
 
-    def value(t: pa.DataType) -> Any:
-        return next((make(t) for is_kind, make in _VALUES if is_kind(t)), None)
+    def one(t: pa.DataType) -> pa.Array:
+        for is_kind, make in _VALUES:
+            if is_kind(t):
+                return pa.array([make(t)], t)
+        # Not pa.array([None], t), which some types (a union) have no way to build.
+        return pa.nulls(1, t)
 
-    return pa.table({f.name: pa.array([value(f.type)], f.type) for f in columns.schema})
+    return pa.table({f.name: one(f.type) for f in columns.schema})
 
 
 def run_script_types(env: Mapping[str, str], discover: Discover = discover_adapter) -> int:
@@ -176,6 +180,8 @@ class _Answer:
     run: str
     types: Mapping[str, pa.DataType] = field(default_factory=dict)
     error: str = ""
+    # How often each name is there. A run refuses a result that has a name twice.
+    times: Mapping[str, int] = field(default_factory=dict)
 
     def unknown(self, name: str) -> str:
         """Why this run alone leaves the type of *name* open, or ``""`` when it names one."""
@@ -183,6 +189,8 @@ class _Answer:
             return f"the script failed {self.run}: {self.error}"
         if name not in self.types:
             return f"the script does not give this column {self.run}"
+        if self.times[name] > 1:
+            return f"the script gives this column {self.times[name]} times {self.run}"
         if pa.types.is_null(self.types[name]):
             return f"the script gives no type {self.run}"
         if contract_type(self.types[name]) is None:
@@ -202,13 +210,13 @@ def _ask(node: Node, app_root: Path, inputs: Mapping[str, pa.Table], run: str) -
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 module = load_script(node, app_root)
-            schema = to_arrow(execute_script(module, context)).schema
+            schema = execute_script(module, context).schema
         except ContractError as exc:
             raise InputError(exc.sentinel_message()) from exc
         except (Exception, SystemExit) as exc:
             logger.info("the script of %s failed %s", node.relation, run, exc_info=True)
             return _Answer(run, error=first_line(exc))
-    return _Answer(run, types={column.name: column.type for column in schema})
+    return _Answer(run, types={column.name: column.type for column in schema}, times=Counter(schema.names))
 
 
 def _agreed(name: str, no_rows: _Answer, one_row: _Answer) -> dict[str, Any]:
@@ -246,10 +254,17 @@ def _fresh_modules(app_root: Path) -> Iterator[None]:
     some (numpy) cannot be imported twice in one process.
     """
     before, root = set(sys.modules), app_root.resolve()
+
+    def is_the_teams(module: Any) -> bool:
+        # A folder with no __init__.py is a package with no file, and it holds the
+        # modules imported from it: left behind, it would hand them out again.
+        file = getattr(module, "__file__", None)
+        places = [Path(place) for place in ([file] if file else getattr(module, "__path__", ()))]
+        return any("site-packages" not in p.parts and p.resolve().is_relative_to(root) for p in places)
+
     try:
         yield
     finally:
-        for name in set(sys.modules) - before:
-            file = getattr(sys.modules[name], "__file__", None)
-            if file and "site-packages" not in Path(file).parts and Path(file).resolve().is_relative_to(root):
-                del sys.modules[name]
+        # All are found before one goes: such a package asks its parent for its place.
+        for name in [name for name in set(sys.modules) - before if is_the_teams(sys.modules[name])]:
+            del sys.modules[name]

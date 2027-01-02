@@ -23,6 +23,11 @@ ORDERS = pa.schema([
 ])
 
 
+def _no_rows(columns):
+    """A table of 0 rows; ``Schema.empty_table`` cannot build every type."""
+    return pa.table({column.name: pa.nulls(0, column.type) for column in columns})
+
+
 def _warehouse(columns=ORDERS, *, read_error=None, connect_error=None, required_env=("WH_HOST",)):
     """An adapter class whose every read has *columns*; ``cls.asked`` holds the SQL of each."""
 
@@ -44,7 +49,7 @@ def _warehouse(columns=ORDERS, *, read_error=None, connect_error=None, required_
             type(self).asked.append(sql)
             if read_error is not None:
                 raise read_error
-            return columns.empty_table()
+            return _no_rows(columns)
 
         def close(self):
             type(self).closed += 1
@@ -169,17 +174,45 @@ def test_the_script_runs_without_the_warehouses_login(ask):
     assert (os.environ["WH_HOST"], os.environ["WH_PASSWORD"]) == ("warehouse", "secret")
 
 
-def test_the_second_run_sees_nothing_the_first_one_left_in_a_module(ask):
+@pytest.mark.parametrize("files, imported", [
+    ({"scripts/helper.py": "", "scripts/__init__.py": ""}, "from scripts import helper"),
+    ({"scripts/helper.py": ""}, "from scripts import helper"),  # a folder with no __init__.py is a package too
+    ({"lib/deep/helper.py": ""}, "from lib.deep import helper"),
+    ({"scripts/helper.py": ""}, "import helper"),
+])
+def test_the_second_run_sees_nothing_the_first_one_left_in_a_module(ask, files, imported):
     # A helper that keeps the first input it saw would give no row's types twice.
     helper = "seen = []\n\ndef first(t):\n    seen.append(t)\n    return seen[0]\n"
-    body = ("import pyarrow as pa\nfrom scripts import helper\n\ndef run(ctx):\n"
+    body = (f"import pyarrow as pa\n{imported}\n\ndef run(ctx):\n"
             "    t = helper.first(ctx.read('orders'))\n    return pa.table({'total': [sum(t['amount'].to_pylist())]})\n")
-    _, columns, _ = ask(body, files={"scripts/helper.py": helper, "scripts/__init__.py": ""})
+    _, columns, _ = ask(body, files={name: text or (helper if name.endswith("helper.py") else "") for name, text in files.items()})
     assert columns["total"]["reason"] == "BIGINT with no rows, NUMERIC(10,2) with one made-up row"
 
 
+def test_a_column_of_a_type_with_no_made_up_value_stops_nothing(ask):
+    one_of = pa.sparse_union([pa.field("i", pa.int32()), pa.field("s", pa.string())])
+    cls = _warehouse(pa.schema([*ORDERS, ("one_of", one_of)]))
+    code, columns, _ = ask(f"{ARROW}    return pa.table({{'total': t['amount']}})\n", cls=cls)
+    assert (code, columns["total"]["data_type"]) == (0, "NUMERIC(10,2)")
+
+
+def test_a_column_the_script_gives_twice_is_not_known(ask):
+    # A run refuses such a result, whatever its types are.
+    body = (f"{ARROW}    return pa.Table.from_arrays([t['id'], t['amount'], t['code']], names=['total', 'total', 'code'])\n")
+    _, columns, block = ask(body)
+    assert columns["total"]["data_type"] is None
+    assert columns["total"]["reason"] == "the script gives this column 2 times with no rows"
+    assert [c["name"] for c in block["columns"]] == ["total", "code"] and columns["code"]["data_type"] == "TEXT"
+
+
 def test_what_the_script_prints_stays_off_stdout(ask):
-    code, columns, _ = ask(f"print('at import')\n{ARROW}    print('in run')\n    return pa.table({{'total': t['amount']}})\n")
+    # run_op fails unless stdout holds the block alone. The result may be the script's own
+    # object, whose code runs when it is turned into Arrow.
+    body = (f"print('at import')\n{ARROW}    print('in run')\n    return Lazy(pa.table({{'total': t['amount']}}))\n\n"
+            "class Lazy:\n    def __init__(self, table):\n        self.table = table\n"
+            "    def __arrow_c_stream__(self, requested_schema=None):\n"
+            "        print('in the conversion')\n        return self.table.__arrow_c_stream__(requested_schema)\n")
+    code, columns, _ = ask(body)
     assert code == 0 and columns["total"]["data_type"] == "NUMERIC(10,2)"
 
 
@@ -236,14 +269,16 @@ def test_the_made_up_row_has_the_largest_decimal_and_one_value_of_every_kind():
         ("wide", pa.decimal128(38, 10)), ("i", pa.int64()), ("f", pa.float32()), ("b", pa.bool_()), ("s", pa.string()),
         ("day", pa.date32()), ("at", pa.timestamp("us")), ("zoned", pa.timestamp("us", tz="Europe/Berlin")),
         ("clock", pa.time64("us")), ("raw", pa.binary()), ("unsized", pa.null()), ("list", pa.list_(pa.int64())),
+        ("one_of", pa.sparse_union([pa.field("i", pa.int32()), pa.field("s", pa.string())])),
+        ("span", pa.month_day_nano_interval()), ("pair", pa.struct([("x", pa.int32())])), ("map", pa.map_(pa.string(), pa.int32())),
     ])
-    row = made_up_row(columns.empty_table())
+    row = made_up_row(_no_rows(columns))
     assert row.schema == columns
     (values,) = row.to_pylist()
     assert values["d"] == Decimal("99999999.99") and values["whole"] == 999 and values["below"] == Decimal("0.99")
     assert str(values["wide"]) == "9" * 28 + "." + "9" * 10
     assert values["at"] == datetime.datetime(2026, 1, 1, 10)
-    assert [name for name, value in values.items() if value is None] == ["unsized", "list"]
+    assert [name for name, value in values.items() if value is None] == ["unsized", "list", "one_of", "span", "pair", "map"]
 
 
 @pytest.mark.parametrize("arrow, expected", [
